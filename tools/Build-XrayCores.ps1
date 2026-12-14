@@ -81,7 +81,6 @@ try {
     $taskGit=(Get-Command git -ErrorAction Stop).Source
     $taskPatches=[ordered]@{
         $taskPin.build.fakeDnsPatch=$taskPin.build.fakeDnsPatchSha256
-        $taskPin.build.relayTelemetryPatch=$taskPin.build.relayTelemetryPatchSha256
         $taskPin.build.utlsHandshakePatch=$taskPin.build.utlsHandshakePatchSha256
         $taskPin.build.resolverActivityPatch=$taskPin.build.resolverActivityPatchSha256
         $taskPin.build.udpSafetyPatch=$taskPin.build.udpSafetyPatchSha256
@@ -138,26 +137,17 @@ try {
         }
     }
     $taskSessionFile = Join-Path $taskSource 'common/session/session.go'
-    $taskDispatcherFile = Join-Path $taskSource 'app/dispatcher/default.go'
-    $taskDecisionLine = 'errors.LogInfo(ctx, "Hit route rule: [", route.GetRuleTag(), "] so taking detour [", outTag, "] for [", destination, "]", relay)'
-    $taskDecisionWithProof = @'
-var proof string
-				if inbound := session.InboundFromContext(ctx); inbound != nil && inbound.WayrillApplicationProof != "" {
-					proof = "\twayrill-app=" + inbound.WayrillApplicationProof
-				}
-				errors.LogInfo(ctx, "Hit route rule: [", route.GetRuleTag(), "] so taking detour [", outTag, "] for [", destination, "]", relay, proof)
-'@
-    $taskDecisionWithProof = $taskDecisionWithProof.Replace("`r`n", "`n")
-    foreach ($taskEdit in @(
-        @{Path=$taskSessionFile; Anchor='type Inbound struct {'; Next="type Inbound struct {`n`tWayrillApplicationProof string"},
-        @{Path=$taskDispatcherFile; Anchor=$taskDecisionLine; Next=$taskDecisionWithProof}
-    )) {
-        $taskText = [IO.File]::ReadAllText($taskEdit.Path)
-        if ([regex]::Matches($taskText, [regex]::Escape($taskEdit.Anchor)).Count -ne 1) { throw 'Pinned TUN routing log hook has moved.' }
-        [IO.File]::WriteAllText($taskEdit.Path, $taskText.Replace($taskEdit.Anchor, $taskEdit.Next.TrimEnd()))
-    }
+    $taskText = [IO.File]::ReadAllText($taskSessionFile)
+    if ([regex]::Matches($taskText, 'type Inbound struct {').Count -ne 1) { throw 'Pinned TUN session hook has moved.' }
+    [IO.File]::WriteAllText($taskSessionFile,$taskText.Replace('type Inbound struct {', "type Inbound struct {`n`tWayrillApplicationProof string"))
     $taskHandler=Join-Path $taskSource 'proxy\tun\handler.go'
     $taskText=[IO.File]::ReadAllText($taskHandler)
+    $taskDevice='tunInterface, err := NewTun(t.config)'
+    if ([regex]::Matches($taskText, [regex]::Escape($taskDevice)).Count -ne 1) { throw 'Pinned TUN device factory has moved.' }
+    $taskText=$taskText.Replace($taskDevice, 'tunInterface, err := wayrillDevice(t.config, t.tag)')
+    $taskController='if t.config.AutoOutboundsInterface != "" {'
+    if ([regex]::Matches($taskText, [regex]::Escape($taskController)).Count -ne 1) { throw 'Pinned TUN dialer registration has moved.' }
+    $taskText=$taskText.Replace($taskController, 'if t.config.AutoOutboundsInterface != "" && wayrillOwnsDialer(t.tag) {')
     $taskAnchor="`tctx = session.ContextWithInbound(ctx, &inbound)"
     if([regex]::Matches($taskText,[regex]::Escape($taskAnchor)).Count -ne 1){throw 'Pinned TUN attribution hook has moved.'}
     $taskHook=@'
@@ -192,7 +182,12 @@ var proof string
     $taskWindowsTun=Join-Path $taskSource 'proxy\tun\tun_windows.go'
     $taskWindowsText=[IO.File]::ReadAllText($taskWindowsTun)
     foreach($taskReplacement in @(
+        # The service publishes its journaled capture routes after the adapter
+        # and any ICS handoff are ready. Keep the real prefixes for WFP and DNS.
+        @('type WindowsTun struct {', "type WindowsTun struct {`n`tserviceRoutes bool"),
+        @("if family == windows.AF_INET && route4 || family == windows.AF_INET6 && route6 {`n`t`t`terr = t.luid.SetRoutesForFamily", "if !t.serviceRoutes && (family == windows.AF_INET && route4 || family == windows.AF_INET6 && route6) {`n`t`t`terr = t.luid.SetRoutesForFamily"),
         @('_, _ = windows.WaitForSingleObject(t.readWait, windows.INFINITE)', "if _, err := windows.WaitForSingleObject(t.readWait, windows.INFINITE); err != nil {`n`t`t`treturn nil, err`n`t`t}"),
+        @("if len(dns) > 0 {`n`t`tskipped, err := tunOnlyDNS", "if len(dns) > 0 && updater != nil {`n`t`tskipped, err := tunOnlyDNS"),
         @("retryTimes++`n`tfor _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {", "retryTimes++`n`tfor _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {`n`t`tif wayrillReuseAdapterSettings() {`n`t`t`tcontinue`n`t`t}"),
         @("if address4 || address6 {`n`t`tif err := disableDNSRegistration", "if !wayrillReuseAdapterSettings() && (address4 || address6) {`n`t`tif err := disableDNSRegistration"),
         @("if len(dns) > 0 || route4 || route6 {`n`t`tif err := flushDNSCache", "if !wayrillReuseAdapterSettings() && (len(dns) > 0 || route4 || route6) {`n`t`tif err := flushDNSCache")
@@ -201,14 +196,18 @@ var proof string
         $taskWindowsText=$taskWindowsText.Replace($taskReplacement[0],$taskReplacement[1])
     }
     [IO.File]::WriteAllText($taskWindowsTun,$taskWindowsText)
-    $taskUdpRoutes = Join-Path $taskProject $taskPin.build.tunUdpRoutesPatch
-    if ((Get-FileHash -LiteralPath $taskUdpRoutes).Hash -ne $taskPin.build.tunUdpRoutesPatchSha256) {
-        throw 'TUN UDP routing patch integrity failure.'
+    $taskTunPatches = [ordered]@{
+        $taskPin.build.tunUdpRoutesPatch = $taskPin.build.tunUdpRoutesPatchSha256
+        $taskPin.build.tunTcpLifetimePatch = $taskPin.build.tunTcpLifetimePatchSha256
     }
     try {
         $env:GIT_CEILING_DIRECTORIES = $taskSourceParent
-        & $taskGit -C $taskSource apply --whitespace=error-all $taskUdpRoutes
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot apply the TUN UDP routing patch.' }
+        foreach ($taskPatch in $taskTunPatches.Keys) {
+            $taskFile = Join-Path $taskProject $taskPatch
+            if ((Get-FileHash -LiteralPath $taskFile).Hash -ne $taskTunPatches[$taskPatch]) { throw "TUN patch integrity failure: $taskPatch" }
+            & $taskGit -C $taskSource apply --whitespace=error-all $taskFile
+            if ($LASTEXITCODE -ne 0) { throw "Cannot apply $taskPatch" }
+        }
     } finally {
         $env:GIT_CEILING_DIRECTORIES = $taskOldGitCeiling
     }
@@ -224,6 +223,7 @@ var proof string
         if(@($taskRuntimePackages | Where-Object { $_ -match '^gvisor\.dev/gvisor(?:/|$)' }).Count){throw 'Obsolete gVisor code is linked into the TUN runtime.'}
         if(-not $SkipTests){
             $taskTunTests=@(Get-ChildItem (Join-Path $taskProject 'service/tun-core') -Filter '*_test.go' | ForEach-Object {Join-Path $taskSource ('proxy/tun/'+$_.Name)})
+            $taskTunTests+=@(Get-ChildItem (Join-Path $taskSource 'proxy/freedom') -Filter 'wayrill_*_test.go' | ForEach-Object FullName)
             $taskTunTests+=@(Get-ChildItem (Join-Path $taskProject 'service/core-control') -Filter '*_test.go' | ForEach-Object {Join-Path $taskSource ('main/wayrill_control_'+$_.Name)})
             $taskTunInitializers=@($taskInitializers | Where-Object Name -like '*_test.go' | ForEach-Object {Join-Path $taskSource ('main/wayrill_init_'+$_.Name)})
             Invoke-MaintainedCoreTests -Source $taskSource -Files ($taskTunTests+$taskTunInitializers)
@@ -238,7 +238,11 @@ var proof string
         Write-Host "Both pinned Xray cores built; packaging and manifest updates were not requested."
         return
     }
-    [ordered]@{sha256=$taskHash;sourceCommit=$taskCommit;goVersion=$taskPin.build.goVersion} | ConvertTo-Json | Set-Content (Join-Path $taskProject 'service\daemon\src\tun-core-manifest.json') -Encoding utf8NoBOM
+    $taskPinFile=Join-Path $taskProject 'service\daemon\src\tun-core-manifest.json'
+    $taskPinText=[ordered]@{sha256=$taskHash;sourceCommit=$taskCommit;goVersion=$taskPin.build.goVersion} | ConvertTo-Json
+    if (!(Test-Path -LiteralPath $taskPinFile) -or [IO.File]::ReadAllText($taskPinFile).TrimEnd() -cne $taskPinText) {
+        Set-Content -LiteralPath $taskPinFile -Value $taskPinText -Encoding utf8NoBOM
+    }
     Copy-Item (Join-Path $taskSource 'LICENSE'),(Join-Path $taskProject 'service\tun-core\wayrill_windows.go') -Destination $TunOutputDirectory -Force
     $taskWintun=$taskDependencies.wintun
     $taskWintunZip=Join-Path $taskDownloads ('wintun-'+$taskWintun.version+'.zip')

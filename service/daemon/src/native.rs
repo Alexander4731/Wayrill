@@ -2,10 +2,9 @@ use crate::events::Events;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
     fs::File,
     io::{BufRead, BufReader, Read, Write},
-    os::windows::io::FromRawHandle,
+    os::windows::io::{AsRawHandle, FromRawHandle},
     path::Path,
     ptr,
     sync::{
@@ -299,14 +298,35 @@ fn owner_token_in_session(owner: &str, desktop: Option<u32>) -> Result<Handle> {
                 "The authorized user must be logged on before Xray can be validated or started.",
             )
         })?;
-        restricted_token(token, desktop.is_none())
+        restricted_token(
+            token,
+            if desktop.is_some() {
+                TokenScope::Desktop
+            } else {
+                TokenScope::Worker
+            },
+        )
     }
 }
 // Both identities get the same privilege stripping and noninteractive containment.
 pub(crate) fn restrict_token(token: Handle) -> Result<Handle> {
-    restricted_token(token, true)
+    restricted_token(token, TokenScope::Worker)
 }
-fn restricted_token(token: Handle, session_zero: bool) -> Result<Handle> {
+
+// The fixed adapter command opens a dynamic Windows Filtering Platform
+// session only when leak protection is configured. BFE checks Administrators
+// membership for write transactions. Still strip privileges and use session 0.
+pub(crate) fn restrict_wfp_adapter_token(token: Handle) -> Result<Handle> {
+    restricted_token(token, TokenScope::WfpAdapter)
+}
+
+enum TokenScope {
+    Desktop,
+    Worker,
+    WfpAdapter,
+}
+
+fn restricted_token(token: Handle, scope: TokenScope) -> Result<Handle> {
     unsafe {
         let mut admin = ptr::null_mut();
         if ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admin) == 0 {
@@ -320,7 +340,7 @@ fn restricted_token(token: Handle, session_zero: bool) -> Result<Handle> {
         let ok = CreateRestrictedToken(
             token.0,
             DISABLE_MAX_PRIVILEGE,
-            1,
+            u32::from(!matches!(scope, TokenScope::WfpAdapter)),
             &group,
             0,
             ptr::null(),
@@ -334,7 +354,7 @@ fn restricted_token(token: Handle, session_zero: bool) -> Result<Handle> {
         }
         let restricted = Handle(restricted);
         let session: u32 = 0;
-        if session_zero
+        if !matches!(scope, TokenScope::Desktop)
             && SetTokenInformation(
                 restricted.0,
                 TokenSessionId,
@@ -347,21 +367,98 @@ fn restricted_token(token: Handle, session_zero: bool) -> Result<Handle> {
         Ok(restricted)
     }
 }
-fn pipe_pair() -> Result<(Handle, Handle)> {
+fn pipe_pair(size: u32, inherit: bool) -> Result<(Handle, Handle)> {
     unsafe {
         let mut read = ptr::null_mut();
         let mut write = ptr::null_mut();
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: ptr::null_mut(),
-            bInheritHandle: 1,
+            bInheritHandle: inherit.into(),
         };
-        if CreatePipe(&mut read, &mut write, &sa, 0) == 0 {
+        if CreatePipe(&mut read, &mut write, &sa, size) == 0 {
             return Err(os_error("Create core pipes"));
         }
         Ok((Handle(read), Handle(write)))
     }
 }
+/// One read end and one write end per process. No named endpoint to discover
+/// or reconnect to, and no handles survive in the service after activation.
+pub(crate) struct PacketEnds {
+    rx: Handle,
+    tx: Handle,
+}
+impl PacketEnds {
+    pub fn pair() -> Result<(Self, Self)> {
+        let (rx, peer_tx) = pipe_pair(256 * 1024, false)?;
+        let (peer_rx, tx) = pipe_pair(256 * 1024, false)?;
+        Ok((
+            Self { rx, tx },
+            Self {
+                rx: peer_rx,
+                tx: peer_tx,
+            },
+        ))
+    }
+    // During warm replacement the keeper already exists. Give that exact
+    // child only its adapter ends, never a handle to the service itself.
+    pub fn send_to(&self, keeper: &std::process::Child) -> Result<[usize; 2]> {
+        let child = keeper.as_raw_handle();
+        let rx = duplicate_pipe(&self.rx, child, false)?;
+        let tx = duplicate_pipe(&self.tx, child, false).inspect_err(|_| unsafe {
+            // No request has been sent. Retract the first copy on partial failure.
+            DuplicateHandle(
+                child,
+                rx,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+                0,
+                DUPLICATE_CLOSE_SOURCE,
+            );
+        })?;
+        Ok([rx as usize, tx as usize])
+    }
+
+    // Handle numbers arrive exclusively on the keeper's private stdin.
+    pub fn received([rx, tx]: [usize; 2]) -> Result<Self> {
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+        if rx == tx
+            || [rx, tx]
+                .iter()
+                .any(|&h| unsafe { GetFileType(h as HANDLE) } != FILE_TYPE_PIPE)
+        {
+            return Err(ApiError::new(
+                "ICS_KEEPER",
+                "Invalid adapter packet channel.",
+            ));
+        }
+        Ok(Self {
+            rx: Handle(rx as HANDLE),
+            tx: Handle(tx as HANDLE),
+        })
+    }
+}
+
+fn duplicate_pipe(source: &Handle, target: HANDLE, inherit: bool) -> Result<HANDLE> {
+    let mut copy = ptr::null_mut();
+    if unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            source.0,
+            target,
+            &mut copy,
+            0,
+            inherit.into(),
+            DUPLICATE_SAME_ACCESS,
+        )
+    } == 0
+    {
+        return Err(os_error("Duplicate packet pipe"));
+    }
+    Ok(copy)
+}
+
 fn file(handle: Handle) -> File {
     let raw = handle.0;
     std::mem::forget(handle);
@@ -370,10 +467,23 @@ fn file(handle: Handle) -> File {
 pub struct CoreProcess {
     pub pid: u32,
     pub user_sid: String,
-    process: Handle,
-    job: Handle,
+    child: Arc<Child>,
+    subscription_worker: bool,
     pub lines: Arc<Mutex<Vec<String>>>,
     output: Arc<CoreOutput>,
+}
+struct Child {
+    process: Handle,
+    job: Handle,
+}
+impl Child {
+    fn exit_code(&self) -> Result<Option<u32>> {
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(self.process.0, &mut code) } == 0 {
+            return Err(os_error("Read Xray process state"));
+        }
+        Ok((code != STILL_ACTIVE as u32).then_some(code))
+    }
 }
 impl CoreProcess {
     pub(crate) fn private_reply(&self) -> Result<Option<Value>> {
@@ -397,31 +507,18 @@ impl CoreProcess {
     pub fn started(&self) -> bool {
         self.output.started.load(Ordering::Acquire)
     }
-    pub fn take_routing_lines(&self) -> Vec<String> {
-        self.output.routing.lock().unwrap().drain(..).collect()
-    }
     pub fn exit_code(&self) -> Result<Option<u32>> {
-        unsafe {
-            let mut code = 0;
-            if GetExitCodeProcess(self.process.0, &mut code) == 0 {
-                return Err(os_error("Read Xray process state"));
-            }
-            Ok(if code == STILL_ACTIVE as u32 {
-                None
-            } else {
-                Some(code)
-            })
-        }
+        self.child.exit_code()
     }
     pub fn stop(&self) -> Result<()> {
         unsafe {
             if self.exit_code()?.is_some() {
                 return Ok(());
             }
-            if TerminateJobObject(self.job.0, 0) == 0 {
+            if TerminateJobObject(self.child.job.0, 0) == 0 {
                 return Err(os_error("Stop owned Xray job"));
             }
-            match WaitForSingleObject(self.process.0, 5000) {
+            match WaitForSingleObject(self.child.process.0, 5000) {
                 WAIT_OBJECT_0 => {}
                 WAIT_TIMEOUT => {
                     return Err(ApiError::new("TIMEOUT", "Owned Xray process did not exit."))
@@ -437,6 +534,14 @@ impl Drop for CoreProcess {
         // Wait for job termination before callers release adapters or other
         // resources the worker can still be configuring, including startup errors.
         let _ = self.stop();
+        if self.subscription_worker {
+            crate::diagnostics::job(
+                "subscription-worker",
+                self.pid,
+                &self.child.job,
+                self.exit_code().ok().flatten().map(|v| v as i32),
+            );
+        }
     }
 }
 /// Keep bounded output chunks without splitting a UTF-8 character or trimming
@@ -513,12 +618,10 @@ struct CoreOutput {
     started: AtomicBool,
     // The independent ICS keeper drains this bounded queue through its private
     // status pipe. Other cores deliver decisions directly to the service log.
-    relay_routing: bool,
     // Helper output is a private IPC reply, not a core diagnostic stream.
     helper: bool,
     origin: u32,
     source: &'static str,
-    routing: Mutex<VecDeque<String>>,
 }
 impl CoreOutput {
     fn observe(&self, text: String, events: Option<&Events>, generation: u64) {
@@ -532,8 +635,8 @@ impl CoreOutput {
             }
         }
         if !self.helper
-            && text.contains("core: Xray ")
-            && text.trim_end().ends_with(" started")
+            && ((text.contains("core: Xray ") && text.trim_end().ends_with(" started"))
+                || text.trim_end() == "Wayrill TUN adapter ready")
             && !self.started.swap(true, Ordering::AcqRel)
         {
             crate::diagnostics::process(self.source, self.origin);
@@ -547,16 +650,6 @@ impl CoreOutput {
                     .ingest_from(generation, self.origin, self.source, &text)
             })
         {
-            return;
-        }
-        if !self.helper && self.relay_routing && level == Some("info") && !failed_outbound {
-            if crate::routing_log::decision(&text).is_some() {
-                let mut routing = self.routing.lock().unwrap();
-                if routing.len() == 1000 {
-                    routing.pop_front();
-                }
-                routing.push_back(text);
-            }
             return;
         }
         let mut out = self.lines.lock().unwrap();
@@ -591,17 +684,52 @@ fn collect_output(
     output: Arc<CoreOutput>,
     events: Option<Arc<Events>>,
     generation: u64,
+    monitor: Option<CoreMonitor>,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("wayrill-core-output".into())
         .spawn(move || {
+            let mut trace = crate::diagnostics::core::FatalTrace::default();
             let _ = read_output(input, |text| {
+                if monitor.is_some() && trace.consume(&text) {
+                    return;
+                }
                 output.observe(text, events.as_deref(), generation)
             });
             output.readers_done.fetch_add(1, Ordering::Release);
+            if let Some(monitor) = monitor {
+                // The OS can close stderr just before signaling the process.
+                // Wait only on the reader thread, never in the lifecycle lock.
+                unsafe { WaitForSingleObject(monitor.child.process.0, 1000) };
+                trace.finish(
+                    monitor.component,
+                    output.origin,
+                    &monitor.child.job,
+                    monitor.child.exit_code().ok().flatten(),
+                    output.started.load(Ordering::Acquire),
+                    monitor.soft_limit,
+                );
+            }
         })
         .map_err(|e| ApiError::io("Start core output reader", e))?;
     Ok(())
+}
+
+struct CoreMonitor {
+    child: Arc<Child>,
+    component: &'static str,
+    soft_limit: Option<usize>,
+}
+
+const MIB: usize = 1024 * 1024;
+const DEFAULT_JOB_BYTES: usize = 768 * MIB;
+
+// A routing core can hold thousands of independent sessions. Keep the existing
+// baseline on small machines, and allow bounded bursts only with commit room.
+fn routing_budget(physical: usize, commit_free: usize) -> usize {
+    (physical / 8)
+        .min(commit_free / 4)
+        .clamp(DEFAULT_JOB_BYTES, 2048 * MIB)
 }
 
 pub(crate) fn spawn_desktop(
@@ -652,6 +780,8 @@ pub(crate) fn spawn_with_token(
         events,
         generation,
         TunOptions {
+            packets: None,
+            sharing: None,
             metadata: None,
             dns: DnsIpc::default(),
             reuse_settings: false,
@@ -665,6 +795,8 @@ pub(crate) struct DnsIpc<'a> {
     pub resolver_auth: Option<&'a str>,
 }
 pub(crate) struct TunOptions<'a> {
+    pub packets: Option<&'a PacketEnds>,
+    pub sharing: Option<&'a (String, PacketEnds)>,
     pub metadata: Option<&'a str>,
     pub dns: DnsIpc<'a>,
     pub reuse_settings: bool,
@@ -680,6 +812,8 @@ pub(crate) fn spawn_tun_with_token(
     options: TunOptions<'_>,
 ) -> Result<CoreProcess> {
     let TunOptions {
+        packets,
+        sharing,
         metadata,
         dns: DnsIpc {
             fakedns,
@@ -689,6 +823,18 @@ pub(crate) fn spawn_tun_with_token(
         assets,
     } = options;
     let user_sid = token_sid(token.0)?;
+    let tun = input["inbounds"]
+        .as_array()
+        .is_some_and(|inbounds| inbounds.iter().any(|i| i["protocol"] == "tun"));
+    let component = match arguments {
+        "wayrill-adapter" if events.is_none() => Some("ICS TUN"),
+        "wayrill-adapter" => Some("TUN"),
+        "wayrill-fakedns" => Some("FakeDNS"),
+        "run -format json -config stdin:" => Some("Xray"),
+        _ => None,
+    };
+    let routing =
+        component.is_some() && (events.is_some() || tun) && arguments != "wayrill-adapter";
     unsafe {
         let job = Handle(CreateJobObjectW(ptr::null(), ptr::null()));
         if job.0.is_null() {
@@ -707,11 +853,20 @@ pub(crate) fn spawn_tun_with_token(
             1
         };
         limits.JobMemoryLimit = if arguments == "--subscription-worker" {
-            1536
+            1536 * MIB
+        } else if routing {
+            crate::diagnostics::core::performance().map_or(DEFAULT_JOB_BYTES, |p| {
+                routing_budget(
+                    p.PhysicalTotal * p.PageSize,
+                    p.CommitLimit.saturating_sub(p.CommitTotal) * p.PageSize,
+                )
+            })
         } else {
-            768
-        } * 1024
-            * 1024;
+            DEFAULT_JOB_BYTES
+        };
+        // Reserve space for native allocations and temporary overshoot. Scale
+        // with the job so a large live set doesn't force continuous collection.
+        let soft_limit = component.map(|_| limits.JobMemoryLimit / 4 * 3);
         if SetInformationJobObject(
             job.0,
             JobObjectExtendedLimitInformation,
@@ -721,13 +876,38 @@ pub(crate) fn spawn_tun_with_token(
         {
             return Err(os_error("Set core job limits"));
         }
-        let (stdin_read, stdin_write) = pipe_pair()?;
-        let (stdout_read, stdout_write) = pipe_pair()?;
-        let (stderr_read, stderr_write) = pipe_pair()?;
+        let (stdin_read, stdin_write) = pipe_pair(0, true)?;
+        let (stdout_read, stdout_write) = pipe_pair(0, true)?;
+        let (stderr_read, stderr_write) = pipe_pair(0, true)?;
         for handle in [&stdin_write, &stdout_read, &stderr_read] {
             if SetHandleInformation(handle.0, HANDLE_FLAG_INHERIT, 0) == 0 {
                 return Err(os_error("Restrict pipe inheritance"));
             }
+        }
+        let mut inherited = vec![stdin_read.0, stdout_write.0, stderr_write.0];
+        let mut packet_environment = String::new();
+        // Only these short-lived copies can be inherited. Original pipe ends
+        // may remain staged while the service starts other helpers.
+        let mut packet_handles = Vec::new();
+        for (prefix, ends) in [
+            ("WAYRILL_PACKET", packets),
+            ("WAYRILL_ICS", sharing.map(|s| &s.1)),
+        ] {
+            if let Some(ends) = ends {
+                for (suffix, source) in [("RX", &ends.rx), ("TX", &ends.tx)] {
+                    let copy = Handle(duplicate_pipe(source, GetCurrentProcess(), true)?);
+                    inherited.push(copy.0);
+                    packet_environment
+                        .push_str(&format!("{prefix}_{suffix}={}\0", copy.0 as usize));
+                    packet_handles.push(copy);
+                }
+            }
+        }
+        if let Some((tag, _)) = sharing {
+            if tag.is_empty() || tag.contains('\0') {
+                return Err(ApiError::new("TUN_CONFIG", "Invalid ICS inbound tag."));
+            }
+            packet_environment.push_str(&format!("WAYRILL_ICS_TAG={tag}\0"));
         }
         let mut size = 0;
         InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size);
@@ -737,13 +917,12 @@ pub(crate) fn spawn_tun_with_token(
         if InitializeProcThreadAttributeList(attr, 1, 0, &mut size) == 0 {
             return Err(os_error("Create inherited-handle list"));
         }
-        let inherited = [stdin_read.0, stdout_write.0, stderr_write.0];
         if UpdateProcThreadAttribute(
             attr,
             0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
             inherited.as_ptr().cast(),
-            std::mem::size_of_val(&inherited),
+            std::mem::size_of_val(inherited.as_slice()),
             ptr::null_mut(),
             ptr::null(),
         ) == 0
@@ -775,19 +954,13 @@ pub(crate) fn spawn_tun_with_token(
                     .find(|i| i["tag"].as_str().is_some_and(|t| t.starts_with("wdr-n-")))
                     .and_then(|i| i["port"].as_u64())
                     .map(|port| format!("wayrill-dns://127.0.0.1:{port}"))
-                    .or_else(|| {
-                        input["dns"]["servers"].as_array().and_then(|servers| {
-                            servers
-                                .iter()
-                                .filter_map(|s| s.as_str())
-                                .find(|s| s.starts_with("wayrill-dns://127.0.0.1:"))
-                                .map(str::to_owned)
-                        })
-                    })
             })
             .unwrap_or_default();
+        let gc_environment = soft_limit
+            .map(|limit| format!("GOMEMLIMIT={limit}\0"))
+            .unwrap_or_default();
         let mut environment: Vec<u16> = format!(
-            "SystemRoot={system_root}\0XRAY_LOCATION_ASSET={}\0WAYRILL_TUN_METADATA={}\0WAYRILL_TUN_REUSE_SETTINGS={}\0WAYRILL_FAKEDNS={}\0WAYRILL_RESOLVER_AUTH={}\0WAYRILL_REAL_DNS={real_dns}\0\0",
+            "{gc_environment}{packet_environment}SystemRoot={system_root}\0XRAY_LOCATION_ASSET={}\0WAYRILL_TUN_METADATA={}\0WAYRILL_TUN_REUSE_SETTINGS={}\0WAYRILL_FAKEDNS={}\0WAYRILL_RESOLVER_AUTH={}\0WAYRILL_REAL_DNS={real_dns}\0\0",
             assets.display(),
             metadata.unwrap_or(""),
             if reuse_settings { "1" } else { "0" },
@@ -844,26 +1017,18 @@ pub(crate) fn spawn_tun_with_token(
             ),
             origin: info.dwProcessId,
             helper: helper_output(arguments),
-            source: if input["inbounds"]
-                .as_array()
-                .is_some_and(|inbounds| inbounds.iter().any(|i| i["protocol"] == "tun"))
-            {
+            source: if arguments == "wayrill-adapter" {
                 "TUN"
             } else {
                 "Xray"
             },
-            relay_routing: events.is_none()
-                && input["log"]["loglevel"] == "info"
-                && input["inbounds"]
-                    .as_array()
-                    .is_some_and(|inbounds| inbounds.iter().any(|i| i["protocol"] == "tun")),
             ..Default::default()
         });
         let core = CoreProcess {
             pid: info.dwProcessId,
             user_sid,
-            process,
-            job,
+            child: Arc::new(Child { process, job }),
+            subscription_worker: arguments == "--subscription-worker",
             lines: output.lines.clone(),
             output: output.clone(),
         };
@@ -872,8 +1037,14 @@ pub(crate) fn spawn_tun_with_token(
             output.clone(),
             events.clone(),
             generation,
+            None,
         )?;
-        collect_output(file(stderr_read), output, events, generation)?;
+        let monitor = component.map(|component| CoreMonitor {
+            child: core.child.clone(),
+            component,
+            soft_limit,
+        });
+        collect_output(file(stderr_read), output, events, generation, monitor)?;
         let bytes =
             serde_json::to_vec(input).map_err(|e| ApiError::io("Serialize process input", e))?;
         std::thread::Builder::new()
@@ -907,22 +1078,50 @@ pub fn spawn_core(
         DnsIpc::default(),
     )
 }
+pub(crate) struct PacketRouter {
+    pub host: Option<PacketEnds>,
+    pub sharing: Option<(String, PacketEnds)>,
+    pub metadata: Option<String>,
+}
+
 pub fn spawn_core_with_dns(
     exe: &Path,
     identity: CoreIdentity<'_>,
     config: &Value,
     dns: DnsIpc<'_>,
-    events: Option<Arc<Events>>,
+    events: Arc<Events>,
     generation: u64,
+    router: Option<PacketRouter>,
 ) -> Result<CoreProcess> {
-    spawn_verified_core(
-        exe,
-        identity,
+    let Some(router) = router else {
+        return spawn_verified_core(
+            exe,
+            identity,
+            config,
+            "run -format json -config stdin:",
+            Some(events),
+            generation,
+            dns,
+        );
+    };
+    crate::sockets::validate_udp_buffers(config)?;
+    let assets = exe.parent().unwrap();
+    let binary = crate::tun::worker_executable(assets.parent().unwrap())?;
+    spawn_tun_with_token(
+        &binary,
+        identity.token()?,
         config,
         "run -format json -config stdin:",
-        events,
+        Some(events),
         generation,
-        dns,
+        TunOptions {
+            packets: router.host.as_ref(),
+            sharing: router.sharing.as_ref(),
+            metadata: router.metadata.as_deref(),
+            dns,
+            reuse_settings: false,
+            assets,
+        },
     )
 }
 fn spawn_verified_core(
@@ -944,6 +1143,8 @@ fn spawn_verified_core(
         events,
         generation,
         TunOptions {
+            packets: None,
+            sharing: None,
             metadata: None,
             dns,
             reuse_settings: false,
@@ -1006,7 +1207,6 @@ mod output_tests {
         ] {
             let output = CoreOutput {
                 helper: helper_output(arguments),
-                relay_routing: true,
                 ..Default::default()
             };
             let events = Events::new();
@@ -1016,7 +1216,6 @@ mod output_tests {
             assert_eq!(output.lines.lock().unwrap()[0], reply);
             assert_eq!(output.lines.lock().unwrap().len(), 2);
             assert!(!output.started.load(Ordering::Acquire));
-            assert!(output.routing.lock().unwrap().is_empty());
             assert_eq!(events.sequence(), 0);
         }
         assert!(!helper_output("run -test"));
@@ -1073,29 +1272,6 @@ mod output_tests {
             if kind == "core.log" && payload["message"] == failed)
         );
         assert_eq!(replay.len(), 1);
-    }
-    #[test]
-    fn keeper_output_retains_only_bounded_routing_decisions() {
-        let output = CoreOutput {
-            relay_routing: true,
-            ..Default::default()
-        };
-        output.observe(
-            "2026/10/13 12:01:02 [Info] proxy/socks: account SECRET\r\n".into(),
-            None,
-            1,
-        );
-        for index in 0..1005 {
-            output.observe(format!("2026/10/13 12:01:02.123 [Info] [345] app/dispatcher: Hit route rule: [wrr-1-0] so taking detour [wtr-1] for [tcp:example.org:{index}]\r\n"), None, 1);
-        }
-        let mut rows = output.routing.lock().unwrap();
-        assert_eq!(rows.len(), 1000);
-        assert!(rows.front().unwrap().contains("example.org:5]"));
-        assert!(rows.back().unwrap().contains("example.org:1004]"));
-        assert!(!rows.iter().any(|s| s.contains("SECRET")));
-        assert!(output.lines.lock().unwrap().is_empty());
-        assert_eq!(rows.drain(..).count(), 1000);
-        assert!(rows.is_empty());
     }
     fn chunks(bytes: &[u8]) -> Vec<String> {
         let mut out = Vec::new();

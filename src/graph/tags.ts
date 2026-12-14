@@ -69,7 +69,6 @@ export const generatedTagPrefixes = [
   'wcr-',
   'wte-',
   'wt-',
-  'wtr-',
   'wdr-',
   'wdo-',
   'wi6-',

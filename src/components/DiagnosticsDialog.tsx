@@ -118,10 +118,10 @@ export default function DiagnosticsDialog({
   useLayoutEffect(() => {
     if (!held && output.current) output.current.scrollTop = output.current.scrollHeight;
   }, [text, held]);
-  async function open() {
+  async function open(crashes = false) {
     setTransferError('');
     try {
-      await invoke('diagnostics_open', { source: folderSource });
+      await invoke('diagnostics_open', { source: folderSource, crashes });
     } catch (failure) {
       setTransferError(errorText(failure));
     }
@@ -227,6 +227,18 @@ export default function DiagnosticsDialog({
             disabled={!desktop}
           >
             <FolderOpen size={15} /> Open folder
+          </button>
+          <button
+            className="secondary-button"
+            title={
+              folderSource === 'desktop'
+                ? 'Open desktop crash reports'
+                : 'Open service, Xray and TUN crash reports'
+            }
+            onClick={() => void open(true)}
+            disabled={!desktop}
+          >
+            <FolderOpen size={15} /> Open crash folder
           </button>
         </div>
         {!desktop && <p className="notice">Application logs are available in the Windows app.</p>}

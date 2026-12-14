@@ -1,14 +1,18 @@
 # Wayrill Aquifer
 
-Aquifer manages Linux Xray servers over SSH using Wayrill graphs. It is part of the Wayrill source/bundle and can also be built and run separately as `wayrill-aquifer.exe`. It uses WebView2 and an installed WinSCP, without installing a local routing service, driver or VPN adapter. Install WinSCP separately, or extract its portable package with both `WinSCP.exe` and `WinSCP.com` in the same folder. Aquifer does not bundle or download WinSCP.
+Aquifer is Wayrill’s server editor for Linux Xray installations. Open it from **Tools → Wayrill Aquifer**, or start `wayrill-aquifer.exe` separately. The Windows client needs WebView2 and WinSCP. It can work without the local routing service or a VPN adapter.
 
-## Use
+## First connection
 
-1. On **Servers**, choose **Import servers**, then select **WinSCP** or **PuTTY**. Search by name or SSH address and check the profiles you want to manage. Drag cards by their grip or use the order buttons. Aquifer remembers the list and its order. Use **Settings → WinSCP setup** to select a portable executable or INI file.
-2. Choose **Open graph** on a server card. Discovery prefers `xray.service` and the standard config paths. Set a specific path in **Edit server** to open another file by default. **Refresh from server** rereads the file open in the graph. **File → Open Xray config…** supports local JSON/JSONC.
-3. The left node library adds nodes by click or drag. Simple outbounds/DNS servers edit in Properties; complex nodes use structured editors. Core settings controls native server options and the API. User sets connect to compatible inbound Users inputs.
-4. Stash contains outbounds, policy groups and proxy chains. Add to graph places hidden definitions; Locate on graph focuses existing cards.
-5. Check and server-side validation precede explicit Apply confirmation. Deployment backs up configuration and its companion and automatically restores them on failure. See [deployment](docs/CONFIG-DEPLOYMENT.md).
+1. Install WinSCP separately, or keep both `WinSCP.exe` and `WinSCP.com` together in the portable folder. Pick the executable and profile store in **Settings → WinSCP setup**. Verify the host key and account before using Aquifer.
+2. On **Servers**, select **Import servers** and choose saved WinSCP or PuTTY profiles. Drag by the grip or use the order buttons to arrange the cards. ## Monitor the server
+
+**Refresh all** checks status without opening each graph.
+3. Use **Open graph** for the selected server. Check the configuration path before editing. **Refresh from server** rereads the open file. **File → Open Xray config…** works with local JSON or JSONC.
+4. Add nodes by clicking or dragging from the library. Use Properties for a quick edit, User sets for inbound accounts, and Stash for reusable outbounds, groups and chains.
+5. Run **Check** and review server-side validation. Confirm the change in **Apply**. Check server health and test a new client connection. If the session drops, follow the [deployment recovery procedure](docs/CONFIG-DEPLOYMENT.md) before submitting another change.
+
+## What a server read restores
 
 Aquifer saves `config.wayrill.json` beside `config.json`, with names adjusted for other configs. It restores layouts only after verifying that their executable graph compiles to the downloaded Xray config. Dedicated API plumbing remains in Core settings. The runtime graph/compiler remains the export source of truth.
 
@@ -19,9 +23,11 @@ Aquifer follows the public listener through Nginx to the Xray transport. This
 includes Nginx listeners reached through an Xray TLS fallback. Reading the
 server again refreshes the card after external Nginx changes.
 
+## Private forwarding and ingress
+
 Use **Server → Private port forwarding** to give authorized Wayrill clients
 access to local TCP services behind NAT. One viewer profile can reach several
-publishers through the same relay. See the [setup guide](../docs/guide/private-forwarding.md).
+publishers through the same relay. See the [setup guide](https://github.com/eliotcougar/Wayrill/blob/main/docs/guide/private-forwarding.md).
 
 | Nginx configuration | Routes Aquifer recognizes |
 | --- | --- |
@@ -33,7 +39,9 @@ publishers through the same relay. See the [setup guide](../docs/guide/private-f
 See the [Xray Nginx examples](https://github.com/XTLS/Xray-examples) and
 [Nginx stream proxy documentation](https://nginx.org/en/docs/stream/ngx_stream_proxy_module.html).
 
-The Routing filter editor uses the same ordering controls as Wayrill. Drag a rule by its grip, or use Alt+Up/Down to reorder it; the first matching rule wins. Expand the domain or IP field for longer lists. The Outputs tab names and orders graph connections and selects their outbound or policy group. Changing a destination updates the rules using that output; deleting a used output asks before removing its rules. Display names and output order are saved in the companion file, keeping native Xray JSON free of editor metadata. Unmatched traffic continues to use Xray's first outbound.
+## Edit server routes
+
+The Routing filter editor uses the same ordering controls as Wayrill. Drag a rule by its grip, or use Alt+Up/Down to reorder it. The first matching rule wins. Expand the domain or IP field for longer lists. The Outputs tab names and orders graph connections and selects their outbound or policy group. Changing a destination updates the rules using that output. Deleting a used output asks before removing its rules. Display names and output order are saved in the companion file, keeping native Xray JSON free of editor metadata. Unmatched traffic continues to use Xray's first outbound.
 
 **Refresh all** checks the saved servers for reboot requirements, replaced Xray
 executables, and installable updates from their cached APT indexes. **Server
@@ -41,6 +49,8 @@ status** opens one server’s full status and maintenance controls. To refresh t
 APT indexes, use **Refresh package lists** in that dialog. An existing root
 login is used directly. Fixed administrative jobs otherwise use noninteractive
 sudo. Closing Aquifer does not cancel a submitted package or deployment job.
+
+## Profile links and authentication
 
 Aquifer opens connections through WinSCP and reads the linked profile each time.
 PuTTY imports read SSH sessions saved by the current Windows user. Set an
@@ -96,4 +106,4 @@ Deployment currently requires an active supported systemd service and one explic
 
 ## License and provenance
 
-See [third-party notices](THIRD_PARTY_NOTICES.md) and [MIT license](LICENSE). The package contains corresponding libavoid source archives and licenses. `vendor-source.json` records the original graph baseline; current shared modules live in the parent packages directory. Private server snapshots, test profiles and historical machine-specific QA reports are excluded from published source.
+See [third-party notices](THIRD_PARTY_NOTICES.md) and [MIT license](LICENSE). The package contains corresponding libavoid source archives and licenses. Shared graph modules live in the parent packages directory. Private server snapshots, test profiles and historical machine-specific QA reports are excluded from published source.

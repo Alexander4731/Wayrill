@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::io::Read;
 pub use wayrill_diagnostics::{flush, log};
 use wayrill_protocol::{ApiError, Result};
+pub(crate) mod core;
 macro_rules! error {
     ($($argument:tt)*) => {{
         let message = format!($($argument)*);
@@ -77,6 +78,11 @@ pub fn sampling_due() -> bool {
     true
 }
 pub fn process(component: &str, pid: u32) {
+    if let Some(value) = process_counters(component, pid) {
+        log("resources", "info", &value.to_string());
+    }
+}
+fn process_counters(component: &str, pid: u32) -> Option<Value> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::{ProcessStatus::*, Threading::*};
     // SAFETY: query-only access to an observed owned process; the handle is
@@ -88,7 +94,7 @@ pub fn process(component: &str, pid: u32) {
             pid,
         ));
         if handle.0.is_null() {
-            return;
+            return None;
         }
         let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
         memory.cb = std::mem::size_of_val(&memory) as u32;
@@ -107,18 +113,22 @@ pub fn process(component: &str, pid: u32) {
             || GetProcessHandleCount(handle.0, &mut handles) == 0
             || GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) == 0
         {
-            return;
+            return None;
         }
         let ticks = |value: FILETIME| {
             (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
         };
         json!({"process":component,"pid":pid,"created":ticks(created),"privateBytes":memory.PrivateUsage,
+            "peakPrivateBytes":memory.PeakPagefileUsage,
             "workingSetBytes":memory.WorkingSetSize,"peakWorkingSetBytes":memory.PeakWorkingSetSize,
             "handles":handles,"cpuKernel100ns":ticks(kernel),"cpuUser100ns":ticks(user)})
     };
-    log("resources", "info", &value.to_string());
+    Some(value)
 }
 pub fn snapshot(snapshot: &Value) {
+    if let Some(system) = core::system_memory() {
+        log("resources", "info", &system.to_string());
+    }
     process("service", std::process::id());
     for (component, pid) in [
         ("xray", &snapshot["core"]["pid"]),
@@ -134,6 +144,15 @@ pub fn snapshot(snapshot: &Value) {
 }
 
 pub fn job(component: &str, pid: u32, job: &crate::native::Handle, exit_code: Option<i32>) {
+    if let Some(mut value) = job_memory(job) {
+        value["process"] = json!(component);
+        value["pid"] = json!(pid);
+        value["exitCode"] = json!(exit_code);
+        log("resources", "info", &value.to_string());
+    }
+}
+
+fn job_memory(job: &crate::native::Handle) -> Option<Value> {
     use windows_sys::Win32::System::JobObjects::*;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     // SAFETY: borrowed owned job; the fixed output struct and size agree.
@@ -147,6 +166,8 @@ pub fn job(component: &str, pid: u32, job: &crate::native::Handle, exit_code: Op
         )
     } != 0
     {
-        log("resources","info",&json!({"process":component,"pid":pid,"exitCode":exit_code,"jobPeakBytes":limits.PeakJobMemoryUsed,"jobLimitBytes":limits.JobMemoryLimit}).to_string());
+        Some(json!({"jobPeakBytes":limits.PeakJobMemoryUsed,"jobLimitBytes":limits.JobMemoryLimit}))
+    } else {
+        None
     }
 }

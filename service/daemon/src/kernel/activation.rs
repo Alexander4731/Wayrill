@@ -3,8 +3,6 @@ use super::*;
 struct LiveUpdate {
     old_main: Value,
     new_main: Value,
-    old_workers: crate::tun::live::Routes,
-    new_workers: crate::tun::live::Routes,
     session: Option<crate::routing_log::Session>,
     attempted: bool,
 }
@@ -175,7 +173,7 @@ impl<'a> KernelActivation<'a> {
             && !self
                 .kernel
                 .tun
-                .can_replace(&self.config, self.capture.as_ref())?
+                .can_keep_running(&self.config, self.capture.as_ref())?
         {
             return Ok(None);
         }
@@ -192,9 +190,7 @@ impl<'a> KernelActivation<'a> {
         let runtime = config;
         let control = self.kernel.control.as_ref().unwrap();
         let Some(routes) =
-            self.kernel
-                .tun
-                .live_routes(&runtime, &control.config, self.capture.as_ref())
+            crate::tun::live::live_routes(&runtime, &control.config, self.capture.as_ref())
         else {
             return Ok(None);
         };
@@ -208,7 +204,7 @@ impl<'a> KernelActivation<'a> {
                 .as_ref()
                 .map(|p| p.rules())
                 .unwrap_or(&[]),
-            routes.relays,
+            routes.rules,
             &runtime,
             &control.config,
         ));
@@ -219,26 +215,9 @@ impl<'a> KernelActivation<'a> {
             }
             return Err(error);
         }
-        let identity = if self.kernel.startup.enabled() {
-            CoreIdentity::LocalService
-        } else {
-            CoreIdentity::Owner(&self.kernel.owner)
-        };
-        if let Err(error) = self
-            .kernel
-            .tun
-            .live_probe(&self.kernel.exe, identity, &routes.next)
-        {
-            if matches!(error.code.as_str(), "LIVE_UNSUPPORTED" | "LIVE_UPDATE") {
-                return Ok(None);
-            }
-            return Err(error);
-        }
         Ok(Some(LiveUpdate {
             old_main: control.config["routing"].clone(),
             new_main,
-            old_workers: routes.previous,
-            new_workers: routes.next,
             session,
             attempted: false,
         }))
@@ -423,14 +402,6 @@ impl crate::activation::Activation for KernelActivation<'_> {
                 self.kernel.identity(),
                 Some(&live.new_main),
             )?;
-            let identity = if self.kernel.startup.enabled() {
-                CoreIdentity::LocalService
-            } else {
-                CoreIdentity::Owner(&self.kernel.owner)
-            };
-            self.kernel
-                .tun
-                .live_apply(&self.kernel.exe, identity, &live.new_workers)?;
             self.kernel
                 .control
                 .as_mut()
@@ -532,24 +503,11 @@ impl crate::activation::Activation for KernelActivation<'_> {
             } else {
                 (|| {
                     let control = self.kernel.control.as_ref().unwrap();
-                    let main = control.call(
+                    control.call(
                         &self.kernel.exe,
                         self.kernel.identity(),
                         Some(&live.old_main),
-                    );
-                    let identity = if self.kernel.startup.enabled() {
-                        CoreIdentity::LocalService
-                    } else {
-                        CoreIdentity::Owner(&self.kernel.owner)
-                    };
-                    let workers =
-                        self.kernel
-                            .tun
-                            .restore_live(&self.kernel.exe, identity, &live.old_workers);
-                    let mut cleanup = Cleanup::default();
-                    cleanup.record("main routing rollback", main);
-                    cleanup.record("TUN routing rollback", workers);
-                    cleanup.finish()?;
+                    )?;
                     self.kernel
                         .control
                         .as_mut()

@@ -82,6 +82,12 @@ const wayrillRoutingIdentityDomain = "wayrill-tun-routing-identity-v1\x00"
 // Failure closes this flow before dispatch; it must not masquerade as an empty
 // process identity and accidentally select the ordinary unmatched route.
 func wayrillProcessIdentity(ctx context.Context, source, destination net.Destination, inbound *session.Inbound) (string, error) {
+	// A shared client's translated source can look like a local socket.
+	// Its private adapter channel is authoritative, even with host TUN active.
+	if inbound != nil && sharedInbound(inbound.Tag) {
+		inbound.WayrillShared = true
+		return "", nil
+	}
 	endpoint := os.Getenv("WAYRILL_TUN_METADATA")
 	if endpoint == "" {
 		return "", nil
@@ -118,6 +124,9 @@ func wayrillProcessIdentity(ctx context.Context, source, destination net.Destina
 		if source.Address.Family().IsIP() {
 			src, ok := netip.AddrFromSlice(source.Address.IP())
 			if ok && prefix.Contains(src.Unmap()) && src != prefix.Addr() && src != prefix.Addr().Next() {
+				if inbound != nil {
+					inbound.WayrillShared = true
+				}
 				return "wr-ics6", nil
 			}
 		}

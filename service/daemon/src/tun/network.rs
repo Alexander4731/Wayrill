@@ -290,10 +290,8 @@ impl PreparedUplinks {
             return Ok(Self(Vec::new()));
         };
         let mut uplinks = Vec::new();
-        for source in std::iter::once(primary).chain(primary.shared.as_deref()) {
-            let tag = source.worker["inbounds"][0]["tag"]
-                .as_str()
-                .ok_or_else(|| invalid("TUN tag missing."))?;
+        for source in std::iter::once(&primary.primary).chain(primary.secondary.as_ref()) {
+            let tag = source.tag.as_str();
             let input = config["inbounds"]
                 .as_array()
                 .into_iter()

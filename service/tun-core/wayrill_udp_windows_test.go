@@ -602,8 +602,8 @@ func TestWayrillUDPDispatchUsesAttributedRoute(t *testing.T) {
 	deliveries := make(chan udpTestDelivery, 16)
 	closed := make(chan uint64, 16)
 	om := udpTestOutbounds{handlers: make(map[string]*udpTestOutbound)}
-	policyRelay := session.WayrillRelayTagPrefix + "policy"
-	for _, tag := range []string{"direct", "dns", policyRelay, "nat"} {
+	policyTarget := "policy"
+	for _, tag := range []string{"direct", "dns", policyTarget, "nat"} {
 		om.handlers[tag] = &udpTestOutbound{tag: tag, next: &next, deliveries: deliveries, closed: closed}
 	}
 	instance := new(core.Instance)
@@ -627,7 +627,7 @@ func TestWayrillUDPDispatchUsesAttributedRoute(t *testing.T) {
 	rules := []*router.RoutingRule{
 		{TargetTag: &router.RoutingRule_Tag{Tag: "dns"}, RuleTag: "child-dns",
 			UserEmail: []string{mask}, PortList: &net.PortList{Range: []*net.PortRange{{From: 53, To: 53}}}},
-		{TargetTag: &router.RoutingRule_Tag{Tag: policyRelay}, RuleTag: "child-policy",
+		{TargetTag: &router.RoutingRule_Tag{Tag: policyTarget}, RuleTag: "child-policy",
 			UserEmail: []string{mask}, PortList: &net.PortList{Range: []*net.PortRange{{From: 450, To: 451}}}},
 		{TargetTag: &router.RoutingRule_Tag{Tag: "dns"}, RuleTag: "child-fakedns",
 			UserEmail: []string{mask}, Domain: domains},
@@ -693,7 +693,7 @@ func TestWayrillUDPDispatchUsesAttributedRoute(t *testing.T) {
 	if a, b := deliver(448, "direct", ""), deliver(449, "direct", ""); a.association == b.association {
 		t.Fatal("ambiguous owners shared a UDP association")
 	}
-	if a, b := deliver(450, policyRelay, proof), deliver(451, policyRelay, proof); a.association == b.association {
+	if a, b := deliver(450, policyTarget, proof), deliver(451, policyTarget, proof); a.association == b.association {
 		t.Fatal("distinct destinations skipped the main core's policy selection")
 	}
 	a := deliverTo(net.UDPDestination(fakeIP, 452), "dns", proof)
@@ -753,6 +753,10 @@ func TestWayrillUDPDispatchUsesAttributedRoute(t *testing.T) {
 		t.Fatalf("rebound tuple retained the previous owner's route: %+v", got)
 	}
 	replaceDNSOwner.Store(false)
+	expireDNSOwner()
+	if got := deliver(53, "dns", proof); got.owner.PID != 42 || got.association == child.association {
+		t.Fatalf("first post-expiry packet did not take the new owner's route: %+v", got)
+	}
 	if err := r.ReloadRules(&router.Config{Rule: rules[len(rules)-1:]}, false); err != nil {
 		t.Fatal(err)
 	}

@@ -25,6 +25,7 @@ fn flow() -> Flow {
 fn selected() -> Decision {
     Decision {
         kind: Kind::Selected,
+        udp_bound: 0,
         process: Some(ProcessKey {
             pid: 41,
             started: 100,
@@ -46,6 +47,7 @@ fn udp_shared_bind_ambiguity_is_independent_of_destination() {
             remote_port: 0,
             pid: 41,
             module: None,
+            udp_bound: 0,
             state: 0,
         },
         OwnerRow {
@@ -61,6 +63,7 @@ fn udp_shared_bind_ambiguity_is_independent_of_destination() {
                 remote_port: 0,
                 pid: 41,
                 module: None,
+                udp_bound: 0,
                 state: 0,
             }
         },

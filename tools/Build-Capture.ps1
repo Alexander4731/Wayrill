@@ -58,7 +58,12 @@ try {
  Compress-Archive -LiteralPath @(Get-ChildItem -LiteralPath $taskSource -Force|Select-Object -ExpandProperty FullName) -DestinationPath $taskArchive -Force
 
  $taskFiles=@(Get-ChildItem -LiteralPath $taskOutput -File|Sort-Object Name|ForEach-Object{[ordered]@{path=$_.Name;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})
- ConvertTo-Json -InputObject $taskFiles -Depth 4|Set-Content -LiteralPath (Join-Path $taskProject 'service\daemon\src\attribution-manifest.json') -Encoding utf8NoBOM
+ # Cargo tracks the timestamp of this embedded file even when its bytes match.
+ $taskPinFile=Join-Path $taskProject 'service\daemon\src\attribution-manifest.json'
+ $taskPinText=ConvertTo-Json -InputObject $taskFiles -Depth 4
+ if (!(Test-Path -LiteralPath $taskPinFile) -or [IO.File]::ReadAllText($taskPinFile).TrimEnd() -cne $taskPinText) {
+  Set-Content -LiteralPath $taskPinFile -Value $taskPinText -Encoding utf8NoBOM
+ }
 
  [ordered]@{attribution='Rust';files=$taskFiles.Count;bytes=(Get-ChildItem -LiteralPath $taskOutput -File|Measure-Object Length -Sum).Sum;sourceArchive=$taskArchive}|ConvertTo-Json -Compress
 } finally {

@@ -1,0 +1,84 @@
+package tun
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func TestAdapterReplyScope(t *testing.T) {
+	for _, pair := range [][2]string{{"10.90.0.1", "198.51.100.7"}, {"fd90::2", "2001:db8::1"}} {
+		local, remote := netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])
+		frame := func(proto byte, reply bool) []byte {
+			a, b := local, remote
+			var src, dst uint16 = 50000, 443
+			if reply {
+				a, b, src, dst = b, a, dst, src
+			}
+			buf := make([]byte, 64)
+			n := putIPHeader(buf, proto, a, b)
+			binary.BigEndian.PutUint16(buf[n:], src)
+			binary.BigEndian.PutUint16(buf[n+2:], dst)
+			setIPLength(buf[:n], n+24)
+			return buf[:n+24]
+		}
+		var r replyScope
+		reply := frame(protoTCP, true)
+		if r.accept(reply) {
+			t.Fatal("accepted unsolicited TCP")
+		}
+		r.observe(frame(protoTCP, false))
+		if !r.accept(reply) || r.accept(append(reply, 0)) {
+			t.Fatal("incorrect TCP frame bounds")
+		}
+		reply[len(reply)-24]++
+		if r.accept(reply) {
+			t.Fatal("accepted wrong TCP peer")
+		}
+		r.observe(frame(protoUDP, false))
+		reply = frame(protoUDP, true)
+		reply[len(reply)-24]++
+		if !r.accept(reply) {
+			t.Fatal("rejected FullCone response")
+		}
+		reply[len(reply)-21]++
+		if r.accept(reply) {
+			t.Fatal("accepted wrong UDP endpoint")
+		}
+		reply[len(reply)-21]--
+		r.order.Front().Value.(*replyEntry).last = time.Now().Add(-time.Hour)
+		if r.accept(reply) {
+			t.Fatal("accepted expired endpoint")
+		}
+	}
+}
+
+func TestAdapterOnlyAcceptsContiguousReplyFragments(t *testing.T) {
+	local, peer := netip.MustParseAddr("10.90.0.1"), netip.MustParseAddr("203.0.113.4")
+	var r replyScope
+	b := make([]byte, 44)
+	putIPHeader(b, protoUDP, local, peer)
+	setIPLength(b[:20], len(b))
+	binary.BigEndian.PutUint16(b[20:], 50000)
+	r.observe(b)
+	putIPHeader(b, protoUDP, peer, local)
+	setIPLength(b[:20], len(b))
+	binary.BigEndian.PutUint16(b[22:], 50000)
+	b[7] = 3
+	if r.accept(b) {
+		t.Fatal("orphan fragment")
+	}
+	b[6], b[7] = 32, 0
+	if !r.accept(b) {
+		t.Fatal("authorized first fragment")
+	}
+	b[6], b[7] = 0, 2
+	if r.accept(b) {
+		t.Fatal("overlap")
+	}
+	b[7] = 3
+	if !r.accept(b) || r.accept(b) {
+		t.Fatal("final fragment must be accepted once")
+	}
+}

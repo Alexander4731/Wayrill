@@ -8,6 +8,15 @@ only the routes you actually use.
 Open it with the toolbar's **Stash** button or
 **File → Configuration stash / import…**.
 
+## Choose the right kind of route
+
+- A **server** is one connection definition. Test it individually before using it in a group or chain.
+- A **policy group** chooses one eligible exit for a connection. Use it when several servers can do the same job. Decide what should happen when none qualifies.
+- A **proxy chain** uses an ordered sequence of hops for one route. Each hop must be reachable from the previous one.
+- A **subscription** refreshes the profiles that a group or chain can use. A [Pool invitation](join-pool.md) can also supply a graph, filters and device-specific choices.
+
+For example, to use the fastest eligible server from a changing list, import the subscription, create a policy group with that list as its source, preview the candidates and connect an Observatory. Use **Block** as fallback if failure should never send traffic Direct.
+
 ## Add and organize servers
 
 In **Outbounds**, choose **Add outbound**, select the protocol and destination
@@ -102,9 +111,7 @@ live bandwidth meter. Random and round-robin serve different selection needs.
 
 Connect the group's optional **Observation** point to an Observatory. Automatic
 subjects include connected outbounds and policy candidates. Reuse a common
-Observatory where the probe settings should match. Separate observatories with
-different settings are supported in separate execution subgraphs; Xray provides
-one shared observation provider per core process.
+Observatory where the probe settings should match. The router has one observation provider. Separate cards feeding that router need compatible probe settings. Host and ICS TUN now share the router.
 
 Regular outbounds and chains can also connect to an Observatory to keep their
 card's availability/delay current. This connection survives compatible replacement.

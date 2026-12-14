@@ -49,9 +49,8 @@ The encoding changes representation, not identity strength. It is not a secret.
 | `wri-` | Fragmentation inner transport |
 | `wds-`, `wdg-` | DNS server or parallel query group, and global DNS query source |
 | `wte-`, `wti`, `wtu` | Test outbound root, HTTP test inbound, UDP test inbound |
-| `wtr-` | Private TUN relay |
 | `wdr-`, `wdr-n-`, `wdo-` | DNS resolver, native resolver, DNS outbound relay |
-| `wi6-` | Shared IPv6 relay copied into the host worker |
+| `wi6-` | Shared IPv6 rule scoped to the host TUN |
 | `wrr-` | Runtime routing-log rule identity |
 | `wa-`, `wl-`, `wt-` | Control, local-only and telemetry outbounds |
 

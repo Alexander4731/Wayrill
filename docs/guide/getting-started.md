@@ -1,134 +1,42 @@
-# Getting started
+# Your first connection
 
-This guide takes you from installation to a working connection, then shows how
-to capture apps that do not use a proxy. It describes the **Wayrill beta for
-Windows 10 and 11 on x64**.
+A new graph contains **Local proxy → Direct**. A program that connects to that proxy will use the PC’s normal internet connection. Other programs will keep doing what they did before. This makes it possible to test Wayrill on one app before changing Windows networking.
 
-Have a working server profile or subscription URL ready if you want to use a
-remote proxy. You can also try the Direct examples using your existing Internet
-connection. Wayrill does not supply servers or subscriptions.
+| What you have | Where to begin |
+| --- | --- |
+| A Wayrill Pool invitation | [Join the Pool](join-pool.md). The invitation supplies a graph and the server choices. |
+| A subscription URL, server link or configuration file | Follow the walkthrough below. |
+| An existing Wayrill backup | [Restore the backup](backups.md), then check the selected network interfaces. |
+| No server yet | Try the local proxy with Direct. Wayrill supplies the routing software. You supply any remote servers. |
 
 ## Install Wayrill
 
-1. Download the **Windows x64 setup executable** from
-   [Releases](https://github.com/eliotcougar/Wayrill/releases).
-   Use the complete installer: it includes the desktop app, networking service
-   and matching core components.
-2. Run setup and approve the administrator prompt. The installer is unsigned,
-   so Windows may display a publisher or reputation warning. The desktop itself
-   runs under your normal Windows account.
-3. On a fresh or clean installation, choose any additional resource files.
-   **Original (XTLS)** is included and works offline; regional sets download from
-   the Internet if selected. Upgrades keep your files and skip this step. You can
-   [manage resources](resources-defaults.md) later.
-4. Open Wayrill. On a new workspace, the graph contains **Local proxy** connected
-   to **Direct**. It is a starting configuration, not an active remote connection.
+Download the Windows x64 setup executable from [GitHub Releases](https://github.com/eliotcougar/Wayrill/releases) for Windows 10 or 11. Approve the installer so it can register the networking service. The editor runs under your normal account. Windows may warn that the installer is unsigned.
 
-The desktop requires Microsoft Edge WebView2. Setup checks for the runtime and
-provides its installation when needed.
+Keep **Original (XTLS)** for a first run. It is bundled. Choose additional regional lists if your rules need them and you are online. You can change these under [General settings](resources-defaults.md) later. Already have Wayrill? Read [Upgrading](upgrades.md) first.
 
-If you already have a development build, export a [backup](backups.md), then use
-**Install over existing version**. **Clean install** reinstalls the application
-files; it does not mean “erase my configuration.” Removing saved user data is a
-separate uninstaller choice.
+## Try one app
 
-Setup closes and reopens Aquifer and Pool when they have no unfinished edits or
-active work. Save or finish your work if either tool asks setup to wait. When
-upgrading from an older version that cannot check for unsaved work, confirm
-that work is saved in interactive setup, or close the tools before unattended
-setup.
+1. Open the graph and check the listener address. The default **Mixed** proxy accepts HTTP and SOCKS on `127.0.0.1:10808`. If the port is occupied, choose an unused port and use that same port in the client.
+2. Click **Check**, review the messages, then **Validate** to have the core check the generated configuration. Close the results and click **Start**.
+3. In an app with its own proxy settings, select HTTP or SOCKS5, enter `127.0.0.1` as the host and `10808` as the port. For SOCKS, let the proxy resolve names if the app offers that option.
+4. Open a new connection. In **View → Traffic statistics**, check that data passes through Local proxy. Seeing your usual public IP is expected with Direct.
 
-To run setup automatically, pass `--unattended` from the intended Windows
-user's desktop. Setup shows a progress page and closes it on success. Pass
-`--silent` for quiet installation. Both modes require elevation, start the
-service, and restore the previous desktop window state. Desktop apps that
-were closed stay closed.
+If you prefer to test with a browser that follows Windows settings, use **Settings → System traffic capture → Windows proxy**. Choose the graph’s local listener and the scope you intend to change. This can affect other programs too. [Compare capture options](capture.md) before enabling system-wide settings.
 
-To upgrade from the app, open **Help → Check for updates…**. **Install update**
-downloads the Windows installer, verifies its SHA-256 checksum against GitHub's
-release metadata, and shows setup progress in a separate window. Setup closes
-that window when the update completes. Windows can still ask for administrator
-approval. **View on GitHub** opens the release notes and downloads.
+## Switch to your server
 
-By default, Wayrill downloads the installer through its running connection.
-To use the Windows internet connection, turn on **Download updates directly**.
-The same checkbox is available under **Settings → General settings… → Updates**.
+1. Open **Stash → Import / add subscription**. For a subscription, choose **Subscription URL**, enter the group and URL, then **Add & download**. For a link, choose **Paste configurations → Import into stash**. Use **Import file** for a saved file.
+2. Check the download path. A subscription fetched through Wayrill needs an already working route. Review **Refresh automatically** and **Remove unreachable servers** before the first download, especially on an unreliable network.
+3. In **Outbounds**, test the server. A successful delay measurement tells you the test destination responded through that profile.
+4. Close Stash. Right-click **Direct** on the canvas, choose **Replace → Select from Stash…**, select the profile and click **Replace**. If the graph is running, this switches the route immediately. If stopped, check the graph and click **Start**.
+5. Make a fresh request in the same app. Compare the exit IP with the result for your server. An existing browser connection may keep its previous route.
 
-## Import a profile or subscription
+## Capture programs that ignore the proxy
 
-1. Click **Stash** on the main toolbar, or open
-   **File → Configuration stash / import…**.
-2. Choose **Import / add subscription**.
-3. For a subscription, select **Subscription URL**, enter a group name and URL,
-   and choose **Add & download**. For a share link or configuration text, select
-   **Paste configurations** and use **Import into stash**. **Import file** is
-   available in the Stash window for files.
-4. Find the imported server under **Outbounds**. Run its delay test to check
-   that the profile works on your network.
+Back up the working graph first. Open **File → Load Example → TUN → Direct**. The example includes a DNS path. Select a working uplink, inspect the DNS settings and replace Direct on the traffic path with your server. Keep a working path to the DNS resolver and to the server itself.
 
-Subscription downloads can use **Direct connection** or **Running Wayrill proxy**.
-The latter needs an already working Wayrill proxy; it cannot establish the first
-connection on its own. If the subscription is blocked on your network, import
-one working profile first or download the subscription separately and import it
-from a file.
-
-New URL subscriptions start with **Refresh automatically** and **Remove
-unreachable servers** enabled. Review those choices before downloading; turn off
-removal if you want to keep the full downloaded list while you investigate
-connectivity. The
-[Stash guide](stash.md) explains testing, protected entries and refresh behavior.
-
-## Make your first proxy connection
-
-The initial **Local proxy** accepts both HTTP and SOCKS on `127.0.0.1:10808`.
-Its Direct outbound currently uses the normal upstream connection.
-
-1. Close Stash, right-click **Direct** on the graph and choose
-   **Replace → Select from Stash…**.
-2. Select your working profile, then click **Replace** at the bottom of Stash.
-   The connections stay attached to the replacement.
-3. Click **Check**. Correct any errors. When only warnings remain, the results
-   window enables **Validate**; use it to check the generated core configuration.
-4. Close the results and click **Start**. Wait for routing to show **Running**.
-5. Open **Settings → System traffic capture… → Windows proxy**. Choose
-   **Per-user** scope, **Graph input** mode and the Local proxy inbound, then
-   click **Set**.
-6. Open a new page in a browser that uses Windows proxy settings. You can instead
-   configure one app directly: HTTP or SOCKS proxy, address `127.0.0.1`, port
-   `10808`.
-
-Check/Validate verifies the configuration; it does not contact every server or
-start routing. An outbound test checks the server path, while opening a page
-through the configured app checks that the app is actually using it.
-
-A proxy listener does not automatically capture every app. If a browser works
-but another program does not follow the route, use TUN or configure that
-program's own proxy settings.
-
-## Capture this PC with TUN
-
-TUN is useful when you want applications to follow the graph without setting a
-proxy in each one. Wayrill creates and manages its own Windows adapter.
-
-1. Finish the first connection above and keep the working profile in Stash.
-   Back up any graph you want to keep, then press **Stop**.
-2. Choose **File → Load Example → TUN → Direct**. Loading an example replaces
-   the draft graph; it does not start capture. Undo is available.
-3. Right-click Direct and replace it with your profile from Stash.
-4. Open the TUN node. Start with **Automatic · current Windows route** for
-   **Uplink**, or deliberately choose the physical adapter providing Internet
-   access. The starter includes a connected DNS handler and real DNS server.
-5. Run **Check → Validate**, then **Start**. Wait for **Running** and try a new
-   connection from an app.
-
-You do not need to enable Windows proxy settings for this TUN setup. Wayrill
-manages the adapter, routes and configured adapter DNS through its service.
-If another VPN or Windows Internet Connection Sharing is present, read
-[Windows capture](capture.md) and [Internet sharing](sharing.md) before combining
-them with this setup.
-
-Start with one capture mechanism. Add Proxy or sharing paths when you
-have a specific reason to use them together.
+Check and validate the graph. Choose **Apply** if already running or **Start** otherwise. Remove the test proxy from the app and open a new connection. You do not need to turn on Windows proxy for TUN. Read [Windows capture](capture.md) and [Internet sharing](sharing.md) before combining multiple capture methods.
 
 ## Add routing rules and verify them
 
@@ -155,19 +63,19 @@ with remote servers use fictional profiles that you must replace.
 | Restart | Restart the current configuration when the draft already matches. |
 | Replace an outbound while routing runs | Switch that active route immediately, leaving unrelated draft edits unapplied. |
 | Stop | End routing and restore Windows settings still owned by Wayrill. |
-| Close the window | Hide the editor in the tray; routing continues. |
-| File → Close Wayrill | Exit the editor; service-owned routing can continue. |
+| Close the window | Hide the editor in the tray. Routing continues. |
+| File → Close Wayrill | Exit the editor. Service-owned routing can continue. |
 
 If you manually entered a proxy in another app, remove it there after stopping
 Wayrill. An app cannot connect to a local proxy that is no longer listening.
 
 The Windows controller service remains available while routing is stopped.
-Windows Services showing it as Running does not mean that your graph is active;
-use Wayrill's routing status to check that.
+Windows Services showing it as Running does not mean that your graph is active.
+Use Wayrill's routing status to check that.
 
 After verifying a working setup, **Settings → Startup…** can enable **Start
 routing at boot before sign-in**. It uses the applied configuration. A Stop
-cancels the current run; with this option enabled, the next Windows boot starts
+cancels the current run. With this option enabled, the next Windows boot starts
 a new run. [Back up](backups.md) the setup before making larger changes.
 
 If something fails, use [Troubleshooting](troubleshooting.md) to distinguish a

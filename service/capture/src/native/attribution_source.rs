@@ -6,7 +6,7 @@ use super::{
     service_catalog,
 };
 use crate::{
-    attribution::AttributionSnapshot,
+    attribution::{AttributionSnapshot, SocketTables},
     policy::SharedPolicy,
     process::{Decision, Kind, ProcessKey, ProcessTree},
     process_decisions::ProcessDecisions,
@@ -81,16 +81,17 @@ impl AttributionSource {
     }
     /// Serial ownership construction. Callers publish only the completed immutable
     /// snapshot, and keep failed native refreshes from authorizing new flows.
-    pub fn read(
+    pub(crate) fn read(
         &mut self,
         rules: Option<Arc<SharedPolicy>>,
         excluded: &[ProcessKey],
+        tables: SocketTables,
         flush: bool,
     ) -> Result<AttributionSnapshot> {
         let read_at = clock::milliseconds();
         self.tree.set_rules(rules.clone(), excluded.iter().copied());
         self.refresh_processes(rules.as_deref(), read_at, flush, ACTIVE_PROCESS_READ_MS)?;
-        let sockets = self.read_sockets(rules.as_deref(), read_at, flush);
+        let sockets = self.read_sockets(rules.as_deref(), tables, read_at, flush);
         if sockets.is_err() {
             self.last_service_read = 0;
         }
@@ -203,6 +204,7 @@ impl AttributionSource {
     fn read_sockets(
         &mut self,
         rules: Option<&SharedPolicy>,
+        tables: SocketTables,
         read_at: u64,
         flush: bool,
     ) -> Result<AttributionSnapshot> {
@@ -238,9 +240,12 @@ impl AttributionSource {
         );
         let module_hosts = services.filter(|s| s.has_selected_hosts());
         let (mut tcp, mut udp) = (Vec::new(), Vec::new());
-        for six in [false, true] {
-            tcp.extend(owners::read(6, six, module_hosts)?);
-            udp.extend(owners::read(17, six, module_hosts)?);
+        for (protocol, rows) in [(6, &mut tcp), (17, &mut udp)] {
+            for six in [false, true] {
+                if tables.contains(SocketTables::table(protocol, six)) {
+                    rows.extend(owners::read(protocol, six, module_hosts)?);
+                }
+            }
         }
         AttributionSnapshot::new(
             &tcp,

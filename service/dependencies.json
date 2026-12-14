@@ -2,7 +2,7 @@
   "xray": {
     "version": "26.11.9",
     "prerelease": false,
-    "executableSha256": "9D94E94D04B6D0D08D957684EFEE1F5872B33C249BE7CA790E121FE862260C0E",
+    "executableSha256": "23787D6BB3D15806A41511A8D37FDA18A416B609601920935093AA0FF19C10AE",
     "license": "MPL-2.0",
     "release": "https://github.com/XTLS/Xray-core/releases/tag/v26.11.9",
     "sourceCommit": "676eaf66f8f05d4d558ee7a74b4736623d3feeb9",
@@ -12,8 +12,6 @@
       "goVersion": "1.27.3",
       "fakeDnsPatch": "service/xray-patches/shared-fakedns.patch",
       "fakeDnsPatchSha256": "260D2F888223BD574BB17F187D2971BE6C033CE8EBD5ABB3699FFA625EB6273A",
-      "relayTelemetryPatch": "service/xray-patches/relay-telemetry.patch",
-      "relayTelemetryPatchSha256": "865C6AD73FFF01F5C8B54D88E3FD5F0E88B8A490F4668973A376E1A2E12BEDA1",
       "utlsHandshakePatch": "service/xray-patches/utls-handshake-timeout.patch",
       "utlsHandshakePatchSha256": "E188137511EEB54D000F9B5E524C51AC4CD7831BA267D38E0C08B426AAF6460C",
       "resolverActivityPatch": "service/xray-patches/resolver-activity.patch",
@@ -23,7 +21,9 @@
       "directIPv6RoutePatch": "service/xray-patches/direct-ipv6-route.patch",
       "directIPv6RoutePatchSha256": "74CA9F18BBDFD1BDD5CEFA6D4DE8DE07183BCDDE95B52E058F981FC8474F4E12",
       "tunUdpRoutesPatch": "service/xray-patches/tun-udp-routes.patch",
-      "tunUdpRoutesPatchSha256": "7CD59A7700023DCD079BB63BD5F52B04DB748A6CE69791199DF27062777306EC",
+      "tunUdpRoutesPatchSha256": "85B6BA7F4D9215E187EB40DA7277E465C0912E25B0AC31E7F6673A8D664505BA",
+      "tunTcpLifetimePatch": "service/xray-patches/tun-tcp-lifetime.patch",
+      "tunTcpLifetimePatchSha256": "3F96D52F4419682979B7C16C0013883C6267961DB186CCEC5041021B1E30BC18",
       "initializerFiles": {
         "udp_windows.go": "A8D638AFF1145152469653B1279723E85072847216D0DFECE9FBABE64C48C087",
         "udp_windows_test.go": "535B3D8AA6D34D6D4EC75CDA432B14372C019C3D6F55F7C35140AF207099BBC8"

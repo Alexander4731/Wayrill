@@ -41,7 +41,7 @@ transaction is needed, exactly one `ActivationPlan` is selected:
 | Plan | Changed scope | Inverse |
 | --- | --- | --- |
 | Rename | Owned adapter aliases | Restore old aliases |
-| Rules | Routing tables | Restore the previous tables; use guarded runtime recovery if a control channel fails |
+| Rules | One routing table for all inbounds | Restore the previous table or use guarded runtime recovery if the control channel fails |
 | Replace, preserve network | Runtime cores and required companions | Replace with old runtime using existing owned network |
 | Replace, reconfigure | Runtime and required Windows network ownership | Guarded restoration and old runtime activation |
 
@@ -91,7 +91,7 @@ main core retains healthy workers, so those workers continue to be monitored.
 A subsequent fault retires that scope and is appended to the original error.
 Failure retirement emits its terminal failure after cleanup; it does not briefly
 advertise a successful Stop. Unexpected child exit retains the committed Running intent.
-When a dead relay leaves capture active, an unresolved TUN peer requires fresh
+When the router exits while capture remains active, an unresolved TUN peer requires fresh
 native DNS after retiring capture. Only rollback of the previous live runtime
 uses its resolved hosts. Explicit host rules remain part of the applied graph.
 

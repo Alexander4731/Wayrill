@@ -539,6 +539,8 @@ fn query_core(
         None,
         0,
         native::TunOptions {
+            packets: None,
+            sharing: None,
             metadata: None,
             dns: native::DnsIpc::default(),
             reuse_settings: false,

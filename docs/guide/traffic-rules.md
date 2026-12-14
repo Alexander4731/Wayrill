@@ -36,6 +36,12 @@ HTTPS connection commonly uses TCP and may be recognized as TLS. **No detected
 protocols selected means any protocol**. Name detection depends on the incoming
 traffic and cannot recover every encrypted name or protocol.
 
+## Test a rule before relying on it
+
+Suppose a browser should go Direct for an intranet domain and use a proxy elsewhere. Put the domain exception above the broad browser rule. If the rule should apply **only** when both the browser and the domain match, choose **AND**. With **OR**, all destinations visited by that browser and visits to the domain from any app can match.
+
+Use **Service → Routing playground** to check the route, then verify the real application in the filter’s Traffic log. If you have multiple filters, start at the one attached to the active inbound. A match in a filter attached only to ICS does not describe the browser on the host.
+
 ## Match applications
 
 Host TUN can match executable names, exact paths, folders, child
@@ -103,9 +109,9 @@ chosen output and matched rule. Search destinations, or filter Outputs and Rules
 The **All** checkbox selects or clears a filter's items; **Reset filters** returns
 to the full view. Selections are remembered for each filter.
 
-New rows stay in view while the display runs. **Pause** freezes the display for
-inspection; collection continues into a bounded buffer. Resume shows the latest
-retained entries. Old rows can age out while paused.
+When an application condition matches, inspect **Rule** for the process and, where available, the ancestor that caused the match. If a group was selected, the output can also show which member handled the connection. These details explain the decision. They cannot confirm the destination responded.
+
+Scroll up to read earlier rows without jumping back to the newest request. Return to the bottom to follow new decisions. **Pause** holds the displayed rows while the service keeps a bounded history. Older entries can expire before you resume.
 
 Copy selected text or use Ctrl+C to copy an unmasked destination into a rule.
 Deliberate bulk copy/export uses the configured masking. Display filters and

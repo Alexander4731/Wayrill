@@ -1,30 +1,21 @@
-# First beta: scope and limitations
+# Before relying on Wayrill
 
-**Wayrill** is a public beta for Windows 10 and 11 on x64.
-Download the [complete installer](https://github.com/eliotcougar/Wayrill/releases)
-and follow [Getting started](guide/getting-started.md) for a first connection.
-Servers and subscriptions must be supplied by you.
+Wayrill is a **Windows 10 and 11 x64 public beta**. The [installer](https://github.com/eliotcougar/Wayrill/releases) includes the desktop, service, matched Xray builds, browser integration files, Aquifer, Pool and original XTLS geodata. You supply the server credentials or subscription. WinSCP for Aquifer is a separate install.
 
-The installer includes the desktop, networking service, matching custom cores
-and original XTLS resource files. Fresh and clean installations can download
-additional regional resources; upgrades preserve installed files. It is unsigned;
-Windows may show an unknown-publisher or reputation warning. Release checksums let you compare the
-downloaded bytes, but do not provide an Authenticode publisher identity.
+**Wayrill Pool is a preview and is not ready for production use.** Use test accounts while evaluating publication, permissions and automatic updates. Treat invitation codes and backups as credentials.
 
-## What to expect
+## Check a setup before leaving it unattended
 
-The beta includes graph-based traffic and DNS routing, host TUN, ICS sharing,
-proxy listeners, reusable Stash outbounds/groups/chains, maintenance,
-diagnostics and portable backups. Development validation includes Windows 10
-Hyper-V scenarios and real Windows 11 use. Physical adapter, network and VPN
-combinations need broader testing; there has been no independent security audit.
+1. [Back up](guide/backups.md) a working configuration. Keep an independent path to a remote PC.
+2. Start routing. Test a new connection that should go Direct and one that should use a proxy. Inspect the matched rule and compare the exit IP with the expected server.
+3. If you share a connection, repeat the check from a client device. If you depend on app rules, launch the actual app and check which process matched.
+4. Test the transitions that matter to you, including sleep, an uplink change and a reboot. Verify that **Stop** restores the expected Windows settings. [Startup and close behavior](guide/getting-started.md#understand-apply-stop-and-close) explains what happens at the next sign-in.
 
-Keep a backup of a working setup before major changes. On a remotely managed PC,
-keep an alternative access path when testing capture or sharing.
+The installer is unsigned. A checksum can confirm that the bytes match a release. It does not establish a publisher identity. Review the [upgrade notes](guide/upgrades.md) before migrating older graphs.
 
-## Important boundaries
+## Boundaries
 
-| Area | First-beta behavior |
+| Area | What to expect |
 | --- | --- |
 | Platforms | Windows x64 desktop/service. Linux, macOS, ARM64 and mobile builds are not supplied. |
 | Shared connection | Uses Windows ICS and an accepted native adapter pair. Destination-based routing is supported; per-client IP/MAC selection is unavailable. |
@@ -36,20 +27,20 @@ keep an alternative access path when testing capture or sharing.
 
 Use [Windows capture](guide/capture.md) and [Internet sharing](guide/sharing.md)
 for the required setup and restoration behavior. Test a route with a new
-connection; existing sessions and Windows Internet indicators can be misleading.
+connection. Existing sessions and Windows Internet indicators can be misleading.
 
-Wayrill uses custom Xray executables for Windows integration and shared FakeDNS.
+Wayrill uses custom Xray executables for Windows integration and FakeDNS diagnostics.
 The [customization inventory](development/xray-customizations.md), pinned build
 inputs and corresponding source describe those changes. Component licensing is
-listed in [third-party notices](../THIRD_PARTY_NOTICES.md).
+listed in [third-party notices](https://github.com/eliotcougar/Wayrill/blob/main/THIRD_PARTY_NOTICES.md).
 
 ## Useful beta feedback
 
 Reports are especially helpful for sleep/reboot/uplink recovery, other VPNs,
 sharing transitions, large subscriptions and confusing configuration steps.
 Describe the intended route, the actual behavior and whether it is visible in
-the filter's Traffic log. Include versions, failure time and sanitized logs;
-see [Troubleshooting](guide/troubleshooting.md).
+the filter's Traffic log. Include versions, failure time and sanitized logs.
+See [Troubleshooting](guide/troubleshooting.md).
 
 Routing continues with the editor closed. To deliberately end a run, use Stop.
 If Start at boot before sign-in is enabled, the next Windows boot starts a new

@@ -1,17 +1,17 @@
-# Wayrill Companion (preview)
+# See which routes a browser page uses
 
 Companion is a Manifest V3 extension for Firefox and Chrome-based browsers on Windows. Click
 its toolbar button to inspect domains requested by the **current tab**, including
 subframes and WebSocket handshakes. Expand a domain for request types, counts,
 cache/error counts, and last known Wayrill routes, including Block.
 
-Companion 0.7.1 drops domains after an hour without another request, or when
+Companion drops domains after an hour without another request, or when
 their last request predates the Wayrill service's current run. Hover over the
 connection icon to check the bridge and routing status.
 
 ## Set up from the Windows app
 
-Open **Tools > Browser Companion** in Wayrill. The installer includes the
+Open **Tools → Browser Companion** in Wayrill. The installer includes the
 extension and bridge; downloading a separate package or running PowerShell is
 not required.
 
@@ -112,8 +112,7 @@ records destinations and selected outbounds, without browser tab/request IDs.
 Companion correlates **exact destination hostnames** from this PC's traffic,
 including normalized IP literals. It shows up to three distinct routes from the
 last observed revision per domain, their port and TCP/UDP transport, and the
-matching rule/output trail. The main core may reveal a selected policy member.
-The TUN core reports its graph output.
+matching rule/output trail. When a policy group uses several servers, the popup groups them under the same rule and output. The list describes recent choices. It cannot predict which member the group will choose next.
 
 Internet-sharing clients are excluded, including shared IPv6 handled by the host
 TUN. Their decisions remain in the filters' traffic logs and do not replace this
@@ -121,8 +120,7 @@ PC's retained observations when a TV or another device accesses the same domain.
 
 These are observations across applications and tabs on this PC, not proof of
 which route carried an individual browser request. **Last known** observations
-do not expire with age. A route change or Stop retains the old observation with
-its original time, revision and generation until a new matching decision is observed. Block
+do not expire with age. A route change or Stop may leave an earlier observation visible until a new one arrives. Block
 is identified from the observed outbound's protocol, including renamed outputs;
 a browser request failure alone is not evidence of Block.
 
@@ -173,67 +171,9 @@ the draft will match every request from that domain.
 
 ## Timezone override
 
-Open **Time Zone** next to **Setup** in the Companion. Choose **Main outbound**,
-**Custom outbound** to select a Stash server, chain or policy group, or **Manual**
-to select a timezone from the dropdown. In Firefox, choose **Save timezone**,
-quit Firefox completely, and reopen it when prompted. In Chromium, choose
-**Apply and reload web tabs**. The default is Off. One timezone applies to all
-regular web tabs in that browser session, including newly opened tabs.
+Choose **Time Zone** next to **Setup** to change this browser’s setting. Use **Manual** for a named timezone or choose **Main outbound** or **Custom outbound** for an exit-IP lookup. Firefox requires a full restart. Chromium can reload web tabs. Wayrill stores this choice across routing restarts. The extension does not need debugger permission.
 
-Main probes the applied graph's Main outbound through Wayrill and asks
-`ipwho.is` for its exit-IP timezone. Custom uses the selected saved Stash definition,
-including its chain or policy selection. Apply again after changing the outbound. A policy
-group may later choose a different exit, and individual routing rules may use
-other outbounds; one browser timezone cannot match all those paths. The lookup
-is an IP-geolocation estimate. A failed lookup preserves an existing override.
-
-The Companion configures Wayrill's native override for its own browser. It does
-not use debugger access and shows no debugging banner. The service saves the
-preference separately from routing. Closing the desktop window, restarting routing,
-or opening DevTools leaves the override active. The service restores the saved
-zone when the browser starts, even without Companion and without repeating an outbound lookup. **Off** restores
-the system timezone for that browser. On Firefox, switching Off also requires a
-full browser restart if the override is currently active. On Chromium, Apply
-reloads open web tabs and background restoration retries automatically if the
-service is temporarily unavailable.
-
-The service runs a normal-user adapter that loads a small Rust override into the browser's main
-process. Chromium propagates timezone changes to its renderers, workers and
-iframes through its own notification mechanism. Protected subprocesses are left
-alone. Both x86 and x64 browsers are supported on x64 Windows. Windows groups some IANA
-zones under one native timezone; the popup shows the browser's actual zone name.
-Pages may execute before startup restoration finishes, and an application may
-retain previously created date formatters. The override is scoped to the browser's
-timezone.
-
-You can also configure browsers without the extension in **Tools > Timezone
-spoofing**. That window detects installed browsers and lets you add an executable,
-running application or installed package. Protected apps and apps with their own
-timezone handling may refuse or ignore an override.
-Recognized Electron and Node.js applications use startup initialization, because their
-JavaScript runtimes can cache timezone offsets before a live override arrives.
-Save the setting, wait for **startup timezone prepared**, then fully quit and
-reopen the application. Do this after each change, including switching Off.
-Wayrill sets `TZ` only inside that application's process, before Node initializes;
-it does not change your Windows user or system environment.
-For an installed-package policy, launch the app once so Wayrill can discover its
-executable, then restart it after preparation finishes. A new executable path
-after an app update may also need this discovery/restart step.
-Firefox also uses a startup override and requires a complete restart after changes.
-Custom Stash selection works without an applied graph. With no graph DNS context,
-local name lookups use Windows' configured resolver; a failed DNS path can still
-prevent the exit lookup from completing.
-**Initialization → Automatic** also prepares recognized .NET, Go, Python, JVM and
-Qt runtimes before launch. If another app keeps its old timezone, choose
-**Before the app starts**, save, wait for preparation and completely quit and reopen
-it. Repeat that restart after changing its zone, switching Off or upgrading Wayrill.
-Selecting a shared executable such as `java.exe` or `python.exe` affects every app
-using that executable. Wayrill supports x86, x64, and compatible AnyCPU applications
-on x64 Windows. Native ARM64 apps are currently unsupported.
-WebView2 content can follow its host's live setting. Apps with their own explicit
-timezone handling or previously cached date formatters may still ignore an override.
-The setting does not change server/account timezones or clocks in WSL, containers
-or virtual machines.
+See [Per-app timezones](timezones.md) for startup behavior, scope and troubleshooting.
 
 ## Privacy and limits
 

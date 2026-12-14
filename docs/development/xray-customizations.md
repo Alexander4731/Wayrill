@@ -12,11 +12,12 @@ notes record the state at the time of their review.
 | Item | Current source of truth |
 | --- | --- |
 | Upstream base | Xray **v26.11.9**, commit `676eaf66f8f05d4d558ee7a74b4736623d3feeb9` |
-| Main executable | `xray.exe`; upstream base plus the shared patches and socket initializer |
-| Private worker executable | `wayrill-tun.exe`; main-core changes plus TUN hooks and helper commands |
+| Standard executable | `xray.exe` runs the main graph when neither TUN adapter is active. It includes the shared patches and socket initializer. |
+| TUN-capable executable | `wayrill-tun.exe` adds TUN hooks and helper commands. It runs the restricted main graph with regular TUN, ICS TUN, or both. |
 | Shared FakeDNS authority | Separate restricted process running `wayrill-tun.exe wayrill-fakedns`; not a third independently maintained binary |
-| Patches | [Shared FakeDNS](../../service/xray-patches/shared-fakedns.patch), [relay telemetry](../../service/xray-patches/relay-telemetry.patch), [uTLS handshake timeout](../../service/xray-patches/utls-handshake-timeout.patch), [resolver activity](../../service/xray-patches/resolver-activity.patch), [UDP association and datagram handling](../../service/xray-patches/udp-safety.patch), [Direct IPv6 route availability](../../service/xray-patches/direct-ipv6-route.patch) |
+| Patches | [Shared FakeDNS](../../service/xray-patches/shared-fakedns.patch), [uTLS handshake timeout](../../service/xray-patches/utls-handshake-timeout.patch), [resolver activity](../../service/xray-patches/resolver-activity.patch), [UDP association and datagram handling](../../service/xray-patches/udp-safety.patch), [Direct IPv6 route availability](../../service/xray-patches/direct-ipv6-route.patch) |
 | Private worker patch | [Attributed UDP routing](../../service/xray-patches/tun-udp-routes.patch) |
+| Private worker patch | [TUN TCP lifetime](../../service/xray-patches/tun-tcp-lifetime.patch) |
 | Initializers and additions | [core-init](../../service/core-init), [core-control](../../service/core-control), [tun-core](../../service/tun-core) |
 | Application of every change | [tools/Build-XrayCores.ps1](../../tools/Build-XrayCores.ps1) |
 | Main/source/patch/SDK/Wintun pins | [service/dependencies.json](../../service/dependencies.json) |
@@ -54,20 +55,71 @@ binary patch. The bounded log supplies observations rather than per-tab attribut
 | X03 | Cancellable native DNS lookup entrypoint | Shared | Private optional implementation method; stable `dns.Client` remains unchanged |
 | X04 | Shared FakeDNS mapping transport and remote engine | Shared | Private authenticated implementation; general proposal [#7272](https://github.com/XTLS/Xray-core/pull/7272) is closed, unmerged |
 | X05 | Request-aware native FakeDNS calls | Shared | Private optional capability/call sites; associated with X04 |
-| X06 | Native resolver bridge between cores | Shared | Private protocol and server scheme; not an upstream DNS protocol |
+| X06 | Native resolver for FakeDNS echo requests | Shared | Private protocol and server scheme; not an upstream DNS protocol |
 | X07 | FakeDNS allocator correctness and safe inspection | Shared | Private address-width, publication and locking corrections |
 | X08 | Exact FakeDNS occupancy telemetry | Shared | Private; independent proposal [#7271](https://github.com/XTLS/Xray-core/pull/7271) is closed, unmerged |
 | X09 | TUN process, shared-IPv6 and Windows NAT attribution | Worker | Private Windows integration with Wayrill's separate Rust companion |
 | X10 | Reopen TUN without reapplying owned Windows settings | Worker | Private service-authorized reuse flag and native setup bypass |
 | X11 | Real, upstream-bound ICMP echo through TUN | Worker | Private Windows implementation and packet-stack hooks |
 | X12 | Routing-control and FakeDNS authority commands | Worker | App-owned commands; routing updates use existing upstream gRPC |
-| X13 | Per-flow policy-group selection telemetry | Shared | Private loopback SOCKS relay integration |
+| X13 | Shared-client routing observations | Worker | Adds a source marker to the dispatcher decision |
 | X14 | uTLS handshake deadline | Shared | Uses the implementation from unmerged [#7427](https://github.com/XTLS/Xray-core/pull/7427) |
 | X15 | Per-destination UDP routing with route-scoped FullCone | Worker | Adapts [#7346](https://github.com/XTLS/Xray-core/pull/7346) to the attributed Wayrill dispatcher |
 | X16 | DNS resolver attempt counters | Shared | Uses the existing stats manager and metrics handler. The query counter is a private hook. |
 | X17 | XUDP resumption boundaries and large Direct UDP replies | Shared | Source-pinned fixes for the XUDP server and Freedom packet reader |
 | X18 | Direct IPv6 route availability on Windows | Shared | Checks the native route at Direct egress and resumes after route recovery |
 | X19 | Recovery after a Windows TUN read failure | Worker | Connects unexpected reader termination to Wayrill's existing worker supervision |
+| X20 | Host and ICS packet transport and adapter helpers | Worker | One restricted routing instance, with Wintun ownership isolated in a separate job |
+| X21 | TCP dial lifetime | Worker | Stop abandoned dispatches and avoid redialing the same literal Direct peer |
+
+### X21 — TUN TCP lifetime
+
+When a TUN client connects to a literal IP through Direct, the OS already
+retransmits the SYN during the dial. Retrying that same dial four more times
+can keep thousands of unreachable peers alive long after the client gives up.
+Use one dial for this case. Preserve the normal retry budget for domain names,
+dialer proxies, other inbounds and UDP.
+
+The lightweight stack cancels a pending dispatch on terminal abort, even
+when the reset races dispatch startup. A FIN still permits the peer to read
+the response. The maintained tests cover the dial count and FIN followed by
+reset.
+
+### X20 — TUN and the adapter boundary
+
+Each enabled adapter gets a separate pair of one-way anonymous pipes for
+length-prefixed IP packets. The restricted router runs one TUN stack per
+inbound. Both use the graph's DNS, policy groups and outbounds. Xray matches
+each inbound's own tag against the routing rules, including after live Apply.
+Host packets require local attribution. The ICS adapter identifies shared
+traffic even when Windows has translated the source to a local address.
+Forwarded IPv6 arriving on the host adapter retains its separate client scope.
+
+The adapter receives the original route prefixes so Xray can configure
+Windows Filtering Platform (WFP) leak protection and adapter metrics.
+Wayrill installs its own capture rows after the ICS handoff. Keeping the
+prefixes available to Xray avoids disabling WFP while routes are staged.
+Live rule edits retain the adapter and its WFP session.
+Only the host adapter with an explicit WFP policy retains Administrators
+group membership for the filtering transaction. It runs in session zero
+with token privileges stripped. The router and the ICS packet helper never
+receive that membership.
+
+The privileged `wayrill-adapter` command gets the owned adapter index and
+settings. It opens the existing adapter, checks its index and starts Wintun.
+It has no routing graph, proxy accounts or listener. It admits replies to
+recently captured endpoints, checks the reverse peer for TCP, and allows
+UDP peers to vary for FullCone. Continuation fragments require an accepted
+first fragment and the expected offset. If the router goes away, the helper
+holds the interface until the service retires its job. The service monitors
+both jobs and owns restart and native settings recovery.
+
+The ICS keeper owns Windows sharing and its adapter job independently of
+the host adapter. On startup and compatible replacement the service duplicates
+only the new ICS adapter's pipe ends into that keeper. The keeper passes them
+to its helper and closes its copies. No proxy profile goes to the keeper.
+Only the primary inbound registers the process-wide socket controller.
+The ICS uplink remains explicit on selected Direct outputs and ICMP requests.
 
 ### X19 — TUN reader recovery
 
@@ -101,10 +153,9 @@ servers. The ID identifies its graph branch independently of the transport
 routing tag. User-defined native DNS scripts retain their resolver IDs.
 Xray increments the counter as it enters that resolver, before cache lookup
 or FakeDNS synthesis. Configured resolvers that Xray skips contribute no glow.
-The service reads the counters through the existing authenticated metrics path
-and through the host TUN and ICS workers' private control listeners. The
-internal DNS bridge carries no resolver ID. Sampling keeps independent baselines
-per core and clears them when the applied revision or core generation changes.
+The service reads one set of counters through the authenticated metrics
+path. A change of revision, a new generation, or a missing sample starts a new
+baseline. The internal FakeDNS echo resolver carries no activity ID.
 
 ### X15 — Per-destination UDP routing
 
@@ -114,9 +165,14 @@ service, package, NAT and sniffing context as other TUN flows. After dispatch
 selection, compatible destinations can share a FullCone association through
 plain Direct (`freedom`). Sharing requires the same wire socket, attributed
 origin, process generation and mask, matched rule, outbound, and IP family.
-Redirects, mux/XUDP, proxy chains, policy relays, and rewritten targets use
+Redirects, mux/XUDP, proxy chains and rewritten targets use
 separate associations so each destination keeps its own outbound behavior
 and reply mapping.
+
+The local-destination check can insert a loopback dispatch before Direct.
+The first dispatch retains the original route identity until the second
+selects the actual transport. Only an unchanged destination on an eligible
+Direct route may share. A further dispatch or a different policy stays separate.
 
 The worker asks for attribution in bounded UDP batches. The companion shares
 verified local socket ownership and process ancestry within each fresh native
@@ -136,21 +192,27 @@ local FullCone sockets can still receive unsolicited replies.
 
 Attributed destinations refresh their Windows socket ownership or NAT proof
 within a two-second lease. Outbound dequeue and replies both check the
-destination's current proof. An expired alias can lose queued packets while
-compatible destinations on the same socket continue. A
-changed owner retires the association and discards packets held for its old
-owner. The next packet is dispatched independently. A brief snapshot failure
-withholds traffic and allows a retry on the existing socket. Native ownership
-comes from snapshots, so a rebind between samples can be invisible.
-Each stack limits queued UDP buffer storage to 64 MiB across pending and
-established flows. Rule generation changes reject stale queued packets and
+destination's current proof. A changed owner retires the old association,
+including its queued traffic and late replies. New outbound datagrams held
+after expiry can enter a fresh dispatch if Windows reports a unique local
+socket whose process and bind times predate or equal the first held packet.
+A second snapshot must confirm the same PID, process start and socket bind
+time before forwarding. The service reads the bind time from the Windows
+UDP owner-module table for both address families. Ambiguous ownership,
+forwarded origins and missing timestamps cannot authorize this handoff.
+Snapshots and Windows clock resolution still limit detection of rapid reuse.
+
+Pending and established flows each queue up to 1,024 packets within a shared
+64 MiB stack budget. Rule generation changes reject stale queued packets and
 retired reply writers. Closing the stack cancels pending ownership checks and
 releases its queues.
-TUN downlink UDP bytes are counted after the complete datagram reaches the
-packet sink. A full Wintun ring drops that datagram and preserves the
-association. With inbound downlink statistics enabled, per-inbound
-`udp-drop>>>ring-full` and `udp-drop>>>ownership` counters count discarded
-datagrams. Adapter shutdown and other write errors still terminate the flow.
+
+With statistics enabled, the TUN core counts downlink UDP bytes delivered
+to its packet sink and ownership drops in `udp-drop>>>ownership`. For regular
+TUN, that sink is the packet pipe. If the Wintun send ring is full, the
+adapter allows one short retry per 10 ms and reports persistent losses in
+its log. ICS writes to Wintun directly and retains the per-inbound
+`udp-drop>>>ring-full` counter.
 
 ### X17 — XUDP resumption and Direct UDP replies
 
@@ -177,19 +239,13 @@ The backport changes `transport/internet/tls/tls.go`. A Wayrill regression
 exercises a silent peer with an in-memory connection and tests timeout and
 socket cleanup. [Upstream commit 87bd0381](https://github.com/XTLS/Xray-core/commit/87bd03816a806fbdc8338e541f3720782e3dfb27)
 
-### X13 — Per-flow policy-group selection
+### X13 — Shared-client routing observations
 
-The TUN worker logs the matched rule with an opaque flow ID. For policy-group
-routes, it passes that ID over the existing authenticated loopback SOCKS5 relay.
-The main core logs the actual selected outbound with the same ID. Wayrill joins
-the observations in memory, including when the ICS worker's log arrives late.
-The connector keeps the configured account identity and requires its existing
-secret. Ordinary SOCKS accounts retain their usual authentication and never
-carry a flow ID.
-
-The patch adds the context and SOCKS helpers in `common/session` and
-`proxy/socks`, with call sites in the SOCKS client, server, authentication
-handler and `app/dispatcher/default.go`.
+The router records the matched rule and selected policy member in one
+dispatcher message. The private build appends a `wayrill-ics` marker for a
+shared client. The traffic log uses it to identify the source. Companion
+excludes these observations even when both adapters use the same filter.
+This replaces the former cross-process flow ID and SOCKS modifications.
 
 ### X01 — UDP listener buffers
 
@@ -276,11 +332,11 @@ in generated routing rules.
 
 ### X06 — Native resolver bridge
 
-The runtime-only `wayrill-dns://` server and authenticated native resolver
-handler carry address-family options, `FakeEnable`, TTL and DNS response codes
-between the main core and the TUN worker, including with ordinary DNS. Each
-activation uses a new resolver credential. The worker owns DNS selection and
-fallback. The bridge allows up to eight seconds for listener startup and budgets
+With FakeDNS active, the ICMP path uses an authenticated loopback lookup
+inside the restricted router to resolve a recovered name with `FakeEnable=false`.
+Both TUN stacks use the same DNS client for ordinary queries. Only the
+synthetic-address echo path needs the private `wayrill-dns://` endpoint.
+Each activation gets a new credential. The bridge allows up to eight seconds for listener startup and budgets
 for the configured resolver attempts, bounded by two minutes per request. The
 handler is selected only on generated
 resolver inbound tags (`wdr-n-` followed by an unpadded Base64url identity) and
@@ -324,7 +380,7 @@ is available as an API in the unmodified pinned upstream executable.
 
 ### X09 — TUN attribution
 
-Before native dispatch, the worker calls Wayrill's bounded authenticated loopback
+For local TUN flows, the router calls Wayrill's bounded authenticated loopback
 attribution companion. It assigns the returned routing identity to the inbound
 user and rejects failures rather than silently using ordinary unmatched traffic.
 The companion's policy can explicitly authorize an ambiguous result.
@@ -352,7 +408,7 @@ Added by the builder to `proxy/tun/handler.go`, implemented by
 The private TUN build also carries optional application-match evidence from the
 bridge to the dispatcher's rule decision. The service shows executable names
 and PIDs for the predicates of the winning route in the traffic log. The
-evidence does not enter routing predicates or change the relay account.
+evidence is separate from the predicates used for routing.
 
 ### X10 — Retained adapter settings
 
@@ -485,6 +541,11 @@ Broad upstream test audits remain separate from the contributor build gate.
 | `service/core-init/udp_windows.go` | `main/wayrill_init_udp_windows.go` | X01 |
 | `service/core-init/udp_windows_test.go` | `main/wayrill_init_udp_windows_test.go` | X01 and merged UDP repair tests |
 | `service/core-control/fakedns.go` | `main/wayrill_control_fakedns.go` | X12 |
+| `service/core-control/adapter_windows.go` | `main/wayrill_control_adapter_windows.go` | X20 adapter command |
+| `service/tun-core/wayrill_device_windows.go` | `proxy/tun/wayrill_device_windows.go` | X20 packet transport and Wintun pumps |
+| `service/tun-core/wayrill_replies_windows.go` | `proxy/tun/wayrill_replies_windows.go` | X20 return packet validation |
+| `service/tun-core/wayrill_device_windows_test.go` | `proxy/tun/wayrill_device_windows_test.go` | X20 reply and fragment tests |
+| `service/tun-core/wayrill_tcp_windows_test.go` | `proxy/tun/wayrill_tcp_windows_test.go` | X21 FIN and reset regression |
 | `service/core-control/diagnostics.go` | `main/wayrill_control_diagnostics.go` | X12 isolated routing/DNS diagnostics |
 | `service/core-control/diagnostics_test.go` | `main/wayrill_control_diagnostics_test.go` | X12 matcher, DNS policy/fallback and cancellation tests |
 | `service/core-control/geosite.go` | `main/wayrill_control_geosite.go` | X12 offline reverse GeoSite lookup |
@@ -504,6 +565,7 @@ Broad upstream test audits remain separate from the contributor build gate.
 | Additional upstream file edited by the builder | IDs |
 | --- | --- |
 | `proxy/tun/handler.go` | X09: pre-dispatch identity hook |
+| `proxy/tun/handler.go`, `proxy/tun/tcp_lightweight.go`, `proxy/freedom/freedom.go`, `proxy/freedom/wayrill_tcp_test.go` | X21: [TUN TCP lifetime patch](../../service/xray-patches/tun-tcp-lifetime.patch) |
 | `common/session/session.go`, `app/dispatcher/default.go` | X09: private TUN application-match evidence in dispatcher decisions |
 | `proxy/tun/stack.go` | X11: ownership, echo interception and shutdown |
 | `proxy/tun/tun_windows.go` | X10: native settings reuse |

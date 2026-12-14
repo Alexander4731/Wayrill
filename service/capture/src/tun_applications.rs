@@ -3,7 +3,7 @@
 //! observes identities only: it never captures packets or modifies adapters.
 use crate::{
     address::Address,
-    attribution::AttributionSnapshot,
+    attribution::{AttributionSnapshot, SocketTables},
     nat_sessions::{Index as NatIndex, Origin},
     native::{
         self,
@@ -21,7 +21,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
         Arc, Mutex, RwLock,
     },
     time::Duration,
@@ -98,7 +98,7 @@ pub struct BridgeEndpoint {
 enum Published {
     #[default]
     Starting,
-    Observing(Arc<AttributionSnapshot>),
+    Observing(SocketTables, Arc<AttributionSnapshot>),
     Reconciling,
     Failed(Error),
 }
@@ -127,6 +127,7 @@ impl Rejections {
 
 const INVENTORY_STALL_MS: u64 = 10_000;
 const ACTIVE_INVENTORY_MS: u64 = 3_000;
+const OWNERSHIP_TIMEOUT: Duration = Duration::from_millis(1400);
 
 #[derive(Default)]
 struct InventoryProgress {
@@ -164,8 +165,8 @@ struct State {
     ambiguous_mask: Option<String>,
     published: RwLock<Published>,
     changed: Arc<Notify>,
-    udp_changed: Notify,
-    ownership_requested: AtomicBool,
+    ownership_changed: Notify,
+    requested_tables: AtomicU8,
     snapshot_ready: Notify,
     secret: [u8; 32],
     zero: String,
@@ -206,6 +207,7 @@ struct Identity {
 struct UdpOwner {
     pid: u32,
     started: i64,
+    endpoint: u64,
 }
 
 #[derive(Clone)]
@@ -238,6 +240,7 @@ fn identity_for(
         Some(UdpOwner {
             pid: key.pid,
             started: key.started,
+            endpoint: decision.udp_bound,
         })
     } else {
         None
@@ -259,13 +262,17 @@ fn identity_for(
     }
 }
 impl State {
-    fn snapshot(&self) -> Result<Option<Arc<AttributionSnapshot>>> {
+    fn snapshot(&self, needed: SocketTables) -> Result<Option<Arc<AttributionSnapshot>>> {
         let state = self
             .published
             .read()
             .map_err(|_| Error::invalid("TUN attribution state poisoned."))?;
         match &*state {
-            Published::Observing(snapshot) => Ok(Some(snapshot.clone())),
+            // A table skipped on this pass cannot prove that a socket is
+            // absent. In particular, it must never authorize a NAT lookup.
+            Published::Observing(tables, snapshot) => {
+                Ok(tables.contains(needed).then(|| snapshot.clone()))
+            }
             Published::Starting | Published::Reconciling => Ok(None),
             Published::Failed(error) => Err(Error::invalid(format!(
                 "TUN application attribution failed: {error}"
@@ -290,16 +297,18 @@ impl State {
     }
     async fn find(&self, flow: Flow) -> Result<Identity> {
         let arrived = clock::milliseconds();
+        let deadline = Instant::now() + OWNERSHIP_TIMEOUT;
+        let tables = SocketTables::for_flow(flow);
         let mut reason = "no fresh ownership snapshot";
         loop {
             let ready = self.snapshot_ready.notified();
             let now = clock::milliseconds();
-            if now.saturating_sub(arrived) >= 1400 {
+            if Instant::now() >= deadline {
                 return Err(Error::invalid(format!(
                     "TUN flow ownership could not be established: {reason}."
                 )));
             }
-            let snapshot = self.snapshot()?;
+            let snapshot = self.snapshot(tables)?;
             if let Some(snapshot) = snapshot.filter(|s| s.is_fresh(now, arrived)) {
                 match self.local_ownership(&snapshot, flow) {
                     LocalOwnership::Verified(identity) => return Ok(identity),
@@ -315,23 +324,21 @@ impl State {
                     }
                 }
             }
-            self.request_ownership(false);
-            tokio::select! {
-                _ = ready => {},
-                _ = tokio::time::sleep(Duration::from_millis(40)) => {},
-            }
+            self.request_ownership(tables);
+            // Every completed read wakes all waiters. Polling mid-read
+            // would queue another expensive scan for the very same flows.
+            let _ = timeout_at(deadline, ready).await;
         }
     }
 
-    fn request_ownership(&self, udp: bool) {
+    fn request_ownership(&self, tables: SocketTables) {
         self.inventory
             .requested
             .fetch_max(clock::milliseconds(), Ordering::Release);
-        self.ownership_requested.store(true, Ordering::Release);
-        if udp {
-            self.udp_changed.notify_one();
-        } else {
-            self.changed.notify_one();
+        // The first request wakes the reader. Later requests join its batch
+        // until the reader takes the pending tables in a single swap.
+        if self.requested_tables.fetch_or(tables.0, Ordering::Release) == 0 {
+            self.ownership_changed.notify_one();
         }
     }
 
@@ -389,19 +396,25 @@ impl State {
         proof: &RequestProof,
     ) -> Result<()> {
         let arrived = clock::milliseconds();
+        let deadline = Instant::now() + OWNERSHIP_TIMEOUT;
         let mut encoded = Vec::new();
         let mut pending = Vec::with_capacity(flows.len());
         while !flows.is_empty() {
             let ready = self.snapshot_ready.notified();
+            let tables = flows
+                .iter()
+                .fold(SocketTables::default(), |set, (_, flow)| {
+                    set.union(SocketTables::for_flow(*flow))
+                });
             let now = clock::milliseconds();
-            if now.saturating_sub(arrived) >= 1400 {
+            if Instant::now() >= deadline {
                 self.log_rejection(
                     "UDP ownership could not be established for the remaining destinations.",
                 );
                 break;
             }
             if let Some(snapshot) = self
-                .snapshot()?
+                .snapshot(tables)?
                 .filter(|s| s.read_at > arrived && s.is_fresh(now, arrived))
             {
                 // Reuse local ownership only within this freshly acquired
@@ -458,11 +471,8 @@ impl State {
                 std::mem::swap(&mut flows, &mut pending);
             }
             if !flows.is_empty() {
-                self.request_ownership(true);
-                tokio::select! {
-                    _ = ready => {},
-                    _ = tokio::time::sleep(Duration::from_millis(40)) => {},
-                }
+                self.request_ownership(tables);
+                let _ = timeout_at(deadline, ready).await;
             }
         }
         Ok(())
@@ -478,37 +488,34 @@ impl State {
 async fn wait_for_refresh(
     state: &State,
     stopping: &mut watch::Receiver<bool>,
-    read_at: u64,
+    started: Instant,
 ) -> bool {
+    // Limit foreground reads to 40 Hz. Even after a long scan, leave a
+    // short window for the next batch of requests to arrive together.
+    let next = (started + Duration::from_millis(25)).max(Instant::now() + Duration::from_millis(5));
     let urgent = tokio::select! {
         biased;
         _ = stopping.changed() => return true,
-        _ = state.udp_changed.notified() => true,
+        _ = state.ownership_changed.notified() => true,
         _ = state.changed.notified() => false,
-        _ = tokio::time::sleep(Duration::from_secs(1)) => false,
+        _ = tokio::time::sleep(Duration::from_secs(1)) => return false,
     };
-    let remaining = |minimum: u64| {
-        Duration::from_millis(minimum.saturating_sub(clock::milliseconds().saturating_sub(read_at)))
-    };
+    // ETW bursts are coalesced separately. Either transport can interrupt
+    // an already pending maintenance delay.
     if !urgent {
         tokio::select! {
             biased;
             _ = stopping.changed() => return true,
-            _ = state.udp_changed.notified() => {},
-            _ = tokio::time::sleep(remaining(100)) => return false,
+            _ = state.ownership_changed.notified() => {},
+            _ = tokio::time::sleep_until(started + Duration::from_millis(100)) => return false,
         }
     }
-    // Coalesce native table reads while UDP ownership requests are waiting.
-    tokio::select! {
-        biased;
-        _ = stopping.changed() => true,
-        _ = tokio::time::sleep(remaining(25)) => false,
-    }
+    next > Instant::now() && timeout_at(next, stopping.changed()).await.is_ok()
 }
 
 enum InventoryRead {
     Maintenance,
-    Ownership { flush: bool },
+    Ownership { tables: SocketTables, flush: bool },
 }
 
 fn observe_inventory(
@@ -520,10 +527,16 @@ fn observe_inventory(
 ) -> Result<()> {
     let mut retries = 0;
     while !*stopping.borrow() {
-        let mut read_at = clock::milliseconds();
+        let started = Instant::now();
         let flush = ready.is_some() || retries != 0;
-        let read = if flush || state.ownership_requested.swap(false, Ordering::AcqRel) {
-            InventoryRead::Ownership { flush }
+        let pending = state.requested_tables.swap(0, Ordering::Acquire);
+        let tables = if flush {
+            SocketTables::ALL
+        } else {
+            SocketTables(pending)
+        };
+        let read = if tables != SocketTables::default() {
+            InventoryRead::Ownership { tables, flush }
         } else {
             InventoryRead::Maintenance
         };
@@ -535,11 +548,10 @@ fn observe_inventory(
             .store(completed, Ordering::Release);
         match sample {
             Ok(Some(snapshot)) => {
-                read_at = snapshot.read_at;
                 if snapshot.is_fresh(completed, 0) {
                     state.inventory.usable.store(completed, Ordering::Release);
                 }
-                state.publish(Published::Observing(Arc::new(snapshot)))?;
+                state.publish(Published::Observing(tables, Arc::new(snapshot)))?;
                 if retries != 0 {
                     eprintln!("TUN attribution inventory recovered.");
                     retries = 0;
@@ -574,7 +586,7 @@ fn observe_inventory(
                 break;
             }
         }
-        if runtime.block_on(wait_for_refresh(state, stopping, read_at)) {
+        if runtime.block_on(wait_for_refresh(state, stopping, started)) {
             break;
         }
     }
@@ -631,8 +643,8 @@ impl TunApplications {
             ambiguous_mask,
             published: RwLock::new(Published::default()),
             changed: Arc::new(Notify::new()),
-            udp_changed: Notify::new(),
-            ownership_requested: AtomicBool::new(false),
+            ownership_changed: Notify::new(),
+            requested_tables: AtomicU8::new(0),
             snapshot_ready: Notify::new(),
             secret,
             zero,
@@ -664,9 +676,9 @@ impl TunApplications {
                     &mut ready,
                     |read| match read {
                         InventoryRead::Maintenance => source.maintain_tun(&rules).map(|()| None),
-                        InventoryRead::Ownership { flush } => {
-                            source.read(Some(rules.clone()), &[], flush).map(Some)
-                        }
+                        InventoryRead::Ownership { tables, flush } => source
+                            .read(Some(rules.clone()), &[], tables, flush)
+                            .map(Some),
                     },
                 )
             };
@@ -758,7 +770,7 @@ impl TunApplications {
     }
     pub fn check_health(&self) -> Result<()> {
         // Preserve the actual native error before the generic ended-task check.
-        self.state.snapshot()?;
+        self.state.snapshot(SocketTables::default())?;
         if self.accept.as_ref().is_some_and(|task| task.is_finished())
             || self.refresh.as_ref().is_some_and(|task| task.is_finished())
             || self
@@ -1198,7 +1210,13 @@ mod tests {
                     reads += 1;
                     match reads {
                         1 => {
-                            assert!(matches!(read, InventoryRead::Ownership { flush: true }));
+                            assert!(matches!(
+                                read,
+                                InventoryRead::Ownership {
+                                    tables: SocketTables::ALL,
+                                    flush: true
+                                }
+                            ));
                             snapshot()
                         }
                         2 => {
@@ -1209,7 +1227,13 @@ mod tests {
                             ))
                         }
                         3 => {
-                            assert!(matches!(read, InventoryRead::Ownership { flush: true }));
+                            assert!(matches!(
+                                read,
+                                InventoryRead::Ownership {
+                                    tables: SocketTables::ALL,
+                                    flush: true
+                                }
+                            ));
                             retrying.take().unwrap().send(()).unwrap();
                             resumed.recv_timeout(Duration::from_secs(2)).unwrap();
                             snapshot()
@@ -1220,18 +1244,18 @@ mod tests {
             )
         });
         started.await.unwrap().unwrap();
-        let old = state.snapshot().unwrap().unwrap();
+        let old = state.snapshot(SocketTables::ALL).unwrap().unwrap();
         state.changed.notify_one();
         tokio::time::timeout(Duration::from_secs(2), retry_started)
             .await
             .unwrap()
             .unwrap();
-        assert!(state.snapshot().unwrap().is_none());
+        assert!(state.snapshot(SocketTables::ALL).unwrap().is_none());
         resume.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let ready = state.snapshot_ready.notified();
-                if let Some(current) = state.snapshot().unwrap() {
+                if let Some(current) = state.snapshot(SocketTables::ALL).unwrap() {
                     assert!(!Arc::ptr_eq(&old, &current));
                     break;
                 }
@@ -1306,6 +1330,7 @@ mod tests {
             remote_port: 0,
             pid,
             module: None,
+            udp_bound: 0,
             state: 0,
         });
         let snapshot = Arc::new(
@@ -1325,7 +1350,9 @@ mod tests {
         );
         assert_eq!(snapshot.find(flow).unwrap().kind, Kind::Ambiguous);
         let mut state = lifecycle_state();
-        state.publish(Published::Observing(snapshot)).unwrap();
+        state
+            .publish(Published::Observing(SocketTables::ALL, snapshot))
+            .unwrap();
         assert!(state
             .find(flow)
             .await
@@ -1426,6 +1453,7 @@ mod tests {
             remote_port: 443,
             pid: 123,
             module: None,
+            udp_bound: 0,
             state: 5,
         };
         let empty = AttributionSnapshot::new(&[], &[], |_, _| unreachable!(), 100).unwrap();
@@ -1440,22 +1468,45 @@ mod tests {
         assert_eq!(local.find(flow).unwrap().kind, Kind::Unresolved);
     }
     #[tokio::test]
+    async fn skipped_owner_table_cannot_send_local_traffic_to_nat() {
+        let state = lifecycle_state();
+        let flow = query_flow(6, "::ffff:10.90.0.1", 50000, "203.0.113.1", 443).unwrap();
+        let now = clock::milliseconds() + 2000;
+        *state.nat.write().unwrap() = NatPublished {
+            started: now,
+            read_at: now,
+            index: Some(
+                NatIndex::new([crate::nat_sessions::Session {
+                    external: flow,
+                    source: address("172.30.1.2").unwrap(),
+                    source_port: 53000,
+                    identity: "test/lease".into(),
+                }])
+                .unwrap(),
+            ),
+        };
+        let empty =
+            Arc::new(AttributionSnapshot::new(&[], &[], |_, _| unreachable!(), now).unwrap());
+        let other = SocketTables::table(6, true).union(SocketTables::table(17, false));
+        state
+            .publish(Published::Observing(other, empty.clone()))
+            .unwrap();
+        let lookup = state.find(flow);
+        tokio::pin!(lookup);
+        tokio::select! {
+            _ = state.ownership_changed.notified() => {},
+            _ = &mut lookup => panic!("unread TCP/IPv4 table treated as empty"),
+        }
+        let needed = SocketTables(state.requested_tables.swap(0, Ordering::Acquire));
+        assert!(needed == SocketTables::table(6, false));
+        state.publish(Published::Observing(needed, empty)).unwrap();
+        assert_eq!(lookup.await.unwrap().origin.unwrap().source, "172.30.1.2");
+    }
+
+    #[tokio::test]
     async fn failed_listener_is_unhealthy_even_with_a_cached_snapshot() {
         let (stop, stopping) = watch::channel(false);
-        let state = Arc::new(State {
-            inventory: InventoryProgress::default(),
-            rejections: Rejections::default(),
-            ambiguous_mask: None,
-            published: RwLock::new(Published::default()),
-            changed: Arc::new(Notify::new()),
-            udp_changed: Notify::new(),
-            ownership_requested: AtomicBool::new(false),
-            snapshot_ready: Notify::new(),
-            secret: [0; 32],
-            zero: "0".into(),
-            nat: RwLock::new(NatPublished::default()),
-            nat_changed: Arc::new(Notify::new()),
-        });
+        let state = lifecycle_state();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let accept = tokio::spawn(accept_loop(listener, state.clone(), stopping));
         let mut app = TunApplications {
@@ -1519,8 +1570,8 @@ mod tests {
             ambiguous_mask: None,
             published: RwLock::new(Published::default()),
             changed: Arc::new(Notify::new()),
-            udp_changed: Notify::new(),
-            ownership_requested: AtomicBool::new(false),
+            ownership_changed: Notify::new(),
+            requested_tables: AtomicU8::new(0),
             snapshot_ready: Notify::new(),
             secret: [0; 32],
             zero: "0".into(),
@@ -1552,6 +1603,7 @@ mod tests {
                         remote_port: 0,
                         pid: key.pid,
                         module: None,
+                        udp_bound: 1234567,
                         state: 0,
                     }],
                     |_, _| {
@@ -1565,7 +1617,7 @@ mod tests {
             )
         };
         state
-            .publish(Published::Observing(snapshot(12001, 0)))
+            .publish(Published::Observing(SocketTables::ALL, snapshot(12001, 0)))
             .unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap())
@@ -1578,7 +1630,7 @@ mod tests {
             "firstPass": first_pass,
             "udp": [
                 ["127.0.0.1", 0, "192.0.2.1", 53],
-                ["127.0.0.1", 12001, "192.0.2.1", 53],
+                ["::1", 12001, "2001:db8::1", 53],
                 ["127.0.0.1", 12002, "192.0.2.1", 53],
                 ["127.0.0.1", 12002, "192.0.2.2", 443]
             ]
@@ -1601,14 +1653,16 @@ mod tests {
         reader.get_mut().write_all(first).await.unwrap();
         tokio::task::yield_now().await;
         reader.get_mut().write_all(rest).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(1), state.udp_changed.notified())
+        tokio::time::timeout(Duration::from_secs(1), state.ownership_changed.notified())
             .await
             .unwrap();
+        let requested = SocketTables(state.requested_tables.swap(0, Ordering::Acquire));
+        assert!(requested == SocketTables::table(17, false).union(SocketTables::table(17, true)));
         state
-            .publish(Published::Observing(snapshot(
-                12002,
-                clock::milliseconds() + 1,
-            )))
+            .publish(Published::Observing(
+                requested,
+                snapshot(12002, clock::milliseconds() + 1),
+            ))
             .unwrap();
         if first_pass {
             let mut line = String::new();
@@ -1635,6 +1689,10 @@ mod tests {
             assert_eq!(reply["auth"].as_str().map(str::len), Some(64));
             assert_eq!(reply["payload"]["index"], index);
             assert_eq!(reply["payload"]["identity"]["udpOwner"]["pid"], key.pid);
+            assert_eq!(
+                reply["payload"]["identity"]["udpOwner"]["endpoint"],
+                1234567
+            );
             assert_eq!(
                 reply["payload"]["identity"]["udpOwner"]["started"],
                 key.started

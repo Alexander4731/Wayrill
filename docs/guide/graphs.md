@@ -4,6 +4,12 @@ A graph describes where traffic enters, which rules it meets and how it leaves.
 The canvas is the configuration editor. The running configuration is the version
 that you have successfully started or applied.
 
+## Read a path from left to right
+
+Follow an enabled input’s **Data** link to a filter or outbound. At a filter, look for the first matching rule and follow its named output. Check **Unmatched traffic** too. Then trace **DNS** separately. A successful resolver query does not prove application data took the intended path.
+
+Give nodes recognizable names. Wayrill generates compact internal tags and lets you select references by name. If another configuration needs a specific identifier, use the tag control in **Advanced** where offered. **Reset to automatic** returns to a generated tag. Check any hand-written references after a change.
+
 ## Know the node library
 
 | Group | Purpose |
@@ -45,13 +51,16 @@ Inbounds and Local capture nodes can be disabled without losing their settings
 or links. Their cards are hatched and their links subdued. Check and execution
 use enabled sources.
 
-For an optional activity display, enable **Traffic glow** beside the zoom controls
-or in **Settings → Appearance**. Inbound and Local capture Data points brighten
-with throughput; links and downstream connection points brighten with recent
-routing matches. Shared outbounds do not light unrelated branches. The glow fades
-when idle and pauses for unapplied drafts; resolver and Observation links remain
-unlit. It is a visual aid, not a replacement for traffic statistics or the filter's
-Traffic log.
+Turn on **Traffic glow** beside the zoom controls or **Traffic glow on graph** under **Settings → Appearance**. Read the highlights according to the connection type.
+
+| Highlight | What just happened |
+| --- | --- |
+| Data output on a source | Bytes passed through that inbound or capture source. |
+| Filter path | A connection matched that route. Other branches leading to the same outbound can remain dark. |
+| Purple Resolver path | The core reported activity on that resolver branch. A fallback attempt can light another branch. |
+| Observation | Health checks have no traffic glow. Read the observed values on the node. |
+
+A large transfer over an existing connection can keep the source bright while the rule’s glow fades. An answer from cache may need no upstream query. Check [statistics](testing-statistics.md) for rates and the [Traffic log](traffic-rules.md#inspect-the-traffic-log) for the decision. Activity depends on matching the canvas to the applied configuration.
 
 ## Save an editor, then activate the graph
 

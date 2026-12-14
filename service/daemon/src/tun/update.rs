@@ -41,16 +41,18 @@ pub(super) fn network_key(config: &Value, capture: Option<&crate::capture::Plan>
 }
 
 pub(super) fn compatible(key: &Value, next: &Value) -> bool {
-    key == next
-        && key["inputs"].as_array().is_some_and(|inputs| {
-            !inputs.is_empty()
-                && inputs.iter().all(|i| {
-                    i["settings"].is_object()
-                        && i["settings"]["autoSystemWfpBlockLeak"]
-                            .as_array()
-                            .is_none_or(Vec::is_empty)
-                })
-        })
+    key == next && replaceable(key)
+}
+
+// WFP protection belongs to the worker's session. Only replacing the
+// worker requires releasing it. Live routing edits keep the whole session.
+fn replaceable(key: &Value) -> bool {
+    key["inputs"].as_array().is_some_and(|inputs| {
+        !inputs.is_empty()
+            && inputs
+                .iter()
+                .all(|i| i["settings"].is_object() && !uses_wfp(&i["settings"]))
+    })
 }
 
 pub(super) fn application_provider(
@@ -123,16 +125,30 @@ impl Manager {
         config: &Value,
         capture: Option<&crate::capture::Plan>,
     ) -> Result<bool> {
+        Ok(self.running.as_ref().is_some_and(|r| replaceable(&r.key))
+            && self.can_keep_running(config, capture)?)
+    }
+
+    pub fn can_keep_running(
+        &mut self,
+        config: &Value,
+        capture: Option<&crate::capture::Plan>,
+    ) -> Result<bool> {
         if self.retirement_pending.is_some() {
             return Ok(false);
         }
         let Some(running) = &self.running else {
             return Ok(false);
         };
-        if !compatible(&running.key, &network_key(config, capture)) {
+        if running.key != network_key(config, capture) {
             return Ok(false);
         }
         let (host_name, shared_name) = Self::requested_names(config, capture)?;
+        if host_name.is_some() != self.core.is_some()
+            || shared_name.is_some() != self.keeper.is_some()
+        {
+            return Ok(false);
+        }
         if !self.adapters.preferences()?.reuse_adapters
             && (host_name.is_some_and(|name| self.adapter.as_ref().is_some_and(|a| a.name != name))
                 || shared_name.is_some_and(|name| {
@@ -241,9 +257,6 @@ impl Manager {
         let (host, shared) = Self::requested_names(config, capture)?;
         if let Some(name) = host {
             self.adapter.as_mut().unwrap().rename(name)?;
-            if let Some(control) = &mut self.host_control {
-                Arc::make_mut(&mut control.config)["inbounds"][0]["settings"]["name"] = json!(name);
-            }
             if let Some(settings) = &mut self.adapter_settings {
                 settings["name"] = json!(name);
             }
@@ -258,15 +271,62 @@ impl Manager {
                 .as_mut()
                 .unwrap()
                 .call("rename", json!({"name":name}))?;
-            if let Some(worker) = &mut self.shared_worker {
-                worker["inbounds"][0]["settings"]["name"] = json!(name);
-            }
         }
         Ok(())
     }
 
     pub fn owned_host_index(&self) -> Option<u32> {
         self.adapter.as_ref().map(|a| a.index)
+    }
+
+    // The routing core starts before its privileged adapter. Only a compatible
+    // warm replacement may reuse the previous observer and its authenticated endpoint.
+    pub fn prepare_router(
+        &mut self,
+        plan: Option<&mut Plan>,
+        warm: bool,
+    ) -> Result<Option<native::PacketRouter>> {
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        let mut router = native::PacketRouter {
+            host: None,
+            sharing: None,
+            metadata: None,
+        };
+        if plan.primary.shared_source {
+            router.sharing = Some((plan.primary.tag.clone(), plan.primary.connect()?));
+            return Ok(Some(router));
+        }
+        router.host = Some(plan.primary.connect()?);
+        if let Some(shared) = &mut plan.secondary {
+            router.sharing = Some((shared.tag.clone(), shared.connect()?));
+        }
+        let previous = self.running.as_ref().filter(|r| {
+            warm && self.applications.is_some()
+                && r.applications == plan.applications
+                && compatible(&r.key, &plan.network_key)
+        });
+        let (provider, metadata) = if let Some(metadata) = previous.and_then(|r| r.metadata.clone())
+        {
+            (None, Some(metadata))
+        } else {
+            // Only one ETW observer may own the session. A failed attempt leaves
+            // self.applications empty so rollback cannot reuse its stale secret.
+            drop(self.applications.take());
+            application_provider(
+                &self.host_attribution,
+                plan.applications.clone(),
+                plan.sharing_options.as_ref(),
+            )?
+        };
+        let metadata = metadata.ok_or_else(|| invalid("Missing TUN application observer."))?;
+        plan.pending = Some(PendingObserver {
+            provider,
+            metadata: metadata.clone(),
+        });
+        router.metadata = Some(metadata);
+        Ok(Some(router))
     }
 
     pub fn replace(
@@ -281,8 +341,8 @@ impl Manager {
             .as_ref()
             .ok_or_else(|| invalid("TUN update has no live network lease."))?;
         if !compatible(&running.key, &plan.network_key)
-            || self.uplink.as_ref() != Some(&plan.uplink)
-            || running.uplink != network::snapshot(&plan.uplink)?
+            || self.uplink.as_ref() != Some(&plan.primary.uplink)
+            || running.uplink != network::snapshot(&plan.primary.uplink)?
         {
             return Err(invalid(
                 "TUN network topology changed during Apply; recovery is required.",
@@ -291,11 +351,9 @@ impl Manager {
         if let Some(guard) = &self.uplink_guard {
             guard.check()?;
         }
-        plan.release_relay();
         let options = plan.sharing_options.take();
-        if plan.shared_source {
-            self.replace_shared(plan, options.as_ref(), generation)?;
-            return Ok(());
+        if plan.primary.shared_source {
+            return self.replace_shared(plan.primary, options.as_ref());
         }
         let adapter = self
             .adapter
@@ -308,50 +366,19 @@ impl Manager {
         if !adapter.identity_ready()? || !configuration::ready(adapter.index, previous_settings)? {
             return Err(invalid("The owned host TUN settings changed during Apply."));
         }
-        plan.worker["inbounds"][0]["settings"]["name"] = json!(adapter.name);
-        let settings = plan.worker["inbounds"][0]["settings"].clone();
-        let service = exe.parent().unwrap().parent().unwrap();
-        let unchanged_applications = running.applications == plan.applications
-            && (running.applications.is_none() || self.applications.is_some());
-        let previous_metadata = running.metadata.clone();
-        let worker_exe = worker_executable(service)?;
-        let token = scoped_token()?;
-        // Only close the old packet session. Its adapter, routes, forwarding
-        // guard, sharing keeper and advertisements remain owned and enabled.
+        let settings = plan.primary.adapter_settings.clone();
+        let pending = plan.take_observer()?;
         if let Some(core) = self.core.take() {
             core.stop()?;
         }
-        let (applications, metadata) = if unchanged_applications {
-            (None, previous_metadata)
-        } else {
-            // Process observation has one owned ETW session. Retire the old
-            // packet consumer and provider before acquiring that observer again.
-            // Keep its authored checkpoint until replacement succeeds. A missing
-            // provider invalidates reuse, including during candidate rollback.
-            drop(self.applications.take());
-            application_provider(
-                &self.host_attribution,
-                plan.applications.clone(),
-                options.as_ref(),
-            )?
-        };
-        let control = crate::live::Control::for_worker(&plan.worker)?;
-        let core = native::spawn_tun_with_token(
-            &worker_exe,
-            token,
-            &control.config,
-            "run -format json -config stdin:",
+        let core = launch_adapter(
+            exe,
+            adapter,
+            &settings,
+            true,
+            plan.primary.take_packets()?,
             Some(events),
             generation,
-            native::TunOptions {
-                metadata: metadata.as_deref(),
-                dns: native::DnsIpc {
-                    fakedns: plan.fake_dns.as_deref(),
-                    resolver_auth: plan.resolver_auth(),
-                },
-                reuse_settings: true,
-                assets: exe.parent().unwrap(),
-            },
         )?;
         wait_started(&core)?;
         if !routes_ready(
@@ -361,45 +388,38 @@ impl Manager {
             return Err(invalid("Retained TUN capture routes are no longer ready."));
         }
         self.core = Some(core);
-        self.host_control = Some(control);
-        if !unchanged_applications {
-            self.applications = applications;
+        if let Some(provider) = pending.provider {
+            self.applications = Some(provider);
         }
         let running = self.running.as_mut().unwrap();
         running.host_settings = Some(settings);
         running.applications = plan.applications;
-        running.metadata = metadata;
-        self.adapter_settings = Some(plan.adapter_settings);
+        running.metadata = Some(pending.metadata);
+        self.adapter_settings = Some(plan.primary.adapter_settings);
         // Publish the live attribution identity before another worker can
         // fail: rollback must never reuse a replaced provider's old secret.
         // Shared IPv6 uses the same host LUID and return routes throughout.
-        if let Some(shared) = plan.shared.take() {
-            self.replace_shared(*shared, options.as_ref(), generation)?;
+        if let Some(shared) = plan.secondary {
+            self.replace_shared(shared, options.as_ref())?;
         }
         Ok(())
     }
 
     fn replace_shared(
         &mut self,
-        plan: Plan,
+        mut plan: AdapterPlan,
         options: Option<&sharing::Options>,
-        generation: u64,
     ) -> Result<()> {
-        let shared_worker = plan.worker.clone();
+        let packets = plan.take_packets()?;
+        let options = options.ok_or_else(|| invalid("Sharing selection is missing."))?;
         self.keeper
             .as_mut()
             .ok_or_else(|| invalid("The sharing keeper is missing."))?
-            .replace_worker(
-                plan.worker,
-                options.ok_or_else(|| invalid("Sharing selection is missing."))?,
-                generation,
-                native::DnsIpc {
-                    fakedns: plan.fake_dns.as_deref(),
-                    resolver_auth: plan.resolver_auth.as_deref(),
-                },
-            )?;
-        self.shared_worker = Some(shared_worker);
-        Ok(())
+            .attach(
+                "replaceWorker",
+                json!({"settings":plan.adapter_settings,"options":options}),
+                packets,
+            )
     }
 }
 
@@ -429,14 +449,14 @@ mod tests {
             ("dns", json!(["9.9.9.9"])),
             ("mtu", json!(1420)),
             ("autoSystemRoutingTable", json!(["203.0.113.0/24"])),
-            ("autoSystemWfpBlockLeak", json!(["0.0.0.0/0"])),
+            ("autoSystemWfpBlockLeak", json!(["dns"])),
         ] {
             let mut next = config.clone();
             next["inbounds"][0]["settings"][field] = value;
             assert!(!compatible(&key, &network_key(&next, None)), "{field}");
         }
         let mut wfp = config;
-        wfp["inbounds"][0]["settings"]["autoSystemWfpBlockLeak"] = json!(["0.0.0.0/0"]);
+        wfp["inbounds"][0]["settings"]["autoSystemWfpBlockLeak"] = json!(["dns"]);
         let wfp = network_key(&wfp, None);
         assert!(!compatible(&wfp, &wfp));
         assert!(!compatible(&json!({"inputs":[]}), &json!({"inputs":[]})));

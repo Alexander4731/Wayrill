@@ -1,6 +1,6 @@
 # UI consistency with Wayrill
 
-Remote follows the main app's menu, toolbar, graph and editor conventions. Its menu popup, context menu and focus-boundary implementation are reused from Wayrill 0.32.27; `vendor-source.json` records their source hashes. The graph compiler remains on its separately recorded source baseline.
+Aquifer shares Wayrill’s menu behavior, focus management, graph controls and visual conventions. The server catalog, SSH sessions, validation and deployment belong to Aquifer.
 
 ## Shared structure
 
@@ -36,9 +36,11 @@ While Properties is visible, its space stays reserved when selection is cleared.
 
 Node library groups use Inbounds, Rules & filters, Outbounds and User sets. It lists creatable types, not existing cards. The Linux server library excludes Windows TUN/ICS capture nodes. Existing singleton handlers open their settings without being duplicated or dirtying the draft. Display labels never rewrite user tags, addresses, conditions, protocols or stored credential sets.
 
-## Deliberate Remote differences
+## Server-specific behavior
 
-The left pane chooses SSH sessions and provides a searchable node library. Click or drag a type to add it. Complex nodes open their editor; simple outbounds and DNS servers have inline right-pane forms with an Advanced disclosure where needed. Unsaved inline edits are protected before changing selection or hiding their editor. Server replaces the main app's Service menu. Remote has no local routing Start/Stop, Windows capture settings or client Global defaults. Core settings edits the loaded server configuration; it does not invent an inheritance layer. Check graph validates local graph compilation and is not a claim that the live server accepted or activated the draft.
+The Servers dashboard owns the ordered list of linked profiles. The graph’s left pane identifies the open server and provides the node library. Click or drag to add a node. Complex nodes open a dedicated editor. Simple outbounds and DNS servers use Properties. Preserve unsaved inline edits when switching nodes or hiding Properties.
+
+Server replaces Wayrill’s Service menu. Core settings edit the loaded server configuration. Check verifies local compilation. Only server-side validation checks the generated file with the target Xray installation.
 
 Shortcuts: Ctrl+N new, Ctrl+O open, Ctrl+S export, Ctrl+R read server, Ctrl+F search node library, F fit, Enter edit selected node, Ctrl++/Ctrl+− zoom. Text entry and open dialogs/menus keep their normal keyboard handling. Server operations retain existing authorization/confirmation behavior.
 

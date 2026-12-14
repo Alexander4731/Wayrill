@@ -1,9 +1,13 @@
 # Resource files and defaults
 
-Resource files define the contents of GeoSite domain groups and GeoIP address
-groups. Global defaults define settings inherited by compatible nodes. Both
-belong to the configuration you are building; changing a default can affect many
-rules or outbounds at once.
+Open **Settings → General settings**. Resource files provide GeoSite and GeoIP groups. Inherited settings affect compatible nodes unless an individual node overrides the value. Before changing either, check which rules and nodes will inherit the change.
+
+| I need to change… | Where to go |
+| --- | --- |
+| The list used by a plain `geosite:` or `geoip:` entry | **Resource files**, then select one primary file in that table |
+| A delay, speed or UDP test destination | [Outbound tests](testing-statistics.md#choose-test-destinations) |
+| How the installer is downloaded | [Updates](upgrades.md#update-from-the-app) |
+| The system proxy, app protection or Loopback permissions | [System traffic capture](capture.md), a separate Settings entry |
 
 ## Choose the resource files used by your rules
 

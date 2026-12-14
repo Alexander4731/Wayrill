@@ -94,7 +94,12 @@ it('filters individual components and exact levels with independent All checkbox
   expect(output().value).toContain('observer message');
   await click(check('sources', 'All'));
   expect(output().value).toBe('');
+  await click(check('sources', 'Desktop app / renderer'));
+  await click(button('Open crash folder'));
+  expect(invoke).toHaveBeenLastCalledWith('diagnostics_open', { source: 'desktop', crashes: true });
   await click(button('Reset log filters'));
+  await click(button('Open crash folder'));
+  expect(invoke).toHaveBeenLastCalledWith('diagnostics_open', { source: 'service', crashes: true });
   expect(output().value).toContain('desktop message');
   expect(output().value).toContain('observer message');
   expect(button('Reset log filters').disabled).toBe(true);

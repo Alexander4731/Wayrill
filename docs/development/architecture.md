@@ -3,20 +3,36 @@
 | Component | Responsibility |
 | --- | --- |
 | React/TypeScript editor | Draft graph, atomic editors, library views, checks, user intent and diagnostics |
+| Pool editor | Per-user deliveries, shared layers, invitations and a routing-disabled preview of the subscriber experience |
 | Aquifer editor | Remote server graph, SSH/SFTP deployment and server-specific validation |
 | Shared core and UI packages | Pure Xray semantics, native-config editing, common controls and graph geometry |
 | Tauri desktop | Windows UI integration, protected owner storage, file dialogs, tray and authenticated service transport |
-| Browser Companion and native host | Current-tab request domains, read-only route correlation and bounded requests to open the desktop rule editor |
-| Rust networking service | Applied state, activation/recovery, core/helper lifetimes, subscriptions/resources and owned system settings |
+| Browser Companion and native host | Current-tab request domains, read-only route correlation and requests to open the desktop rule editor and configure the calling browser’s timezone |
+| Rust networking service | Applied state, activation/recovery, core/helper lifetimes, subscriptions, Pool refresh, resources and owned system settings |
 | Restricted subscription engine helper | Fixed bundled parser/compiler code in QuickJS; no arbitrary OS/network imports |
 | Attribution worker | Contained native process and NAT observation, catalogue, Loopback and sharing operations; separate GPL leaf workspace |
-| Custom Xray processes | Routing, DNS, observations/statistics and isolated TUN execution with shared mapping integration |
+| Restricted Xray router | The main graph, including the regular and ICS TUN packet stacks, application routing, DNS, outbounds and telemetry |
+| Privileged adapter helper | Opens the service-owned Wintun adapter and transfers packets over private inherited pipes. Checks return traffic against captured endpoints |
+| ICS keeper | Independently manages Windows sharing, the shared adapter and its packet helper |
+
+On a PC with both local and shared capture, two processes can have the name
+`wayrill-attribution.exe`. The service uses one worker for local application
+attribution and timezone requests. The ICS keeper uses the same executable
+to inspect and manage Windows sharing. Its worker does not start a second
+process observer. Adding traffic filters does not add workers.
 
 Draft, Stash, applied revision and runtime are separate state. Saving a draft is
 not activation. The service serializes mutations, stages/validates configuration,
 retains rollback state and selects the least disruptive supported plan. Rule-only
 updates can be live; outbound changes use guarded restarts. Compatible retained
 adapters/sharing ownership survive core replacement.
+
+With either TUN enabled, one restricted instance of `wayrill-tun.exe` receives
+the graph. Each adapter runs a separate packet helper without proxy credentials.
+Host and ICS stacks use separate channels and retain their own inbound tags.
+A live rule change replaces one routing table for both stacks. The
+[Xray customization inventory](xray-customizations.md#x20--tun-and-the-adapter-boundary)
+describes the packet boundary and how the lifetimes interact.
 
 Running intent survives intermittent failures and drives recovery until explicit
 Stop, subject to Windows session/boot behavior and saved startup preference.

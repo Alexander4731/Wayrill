@@ -1,8 +1,6 @@
 # DNS and FakeDNS
 
-DNS has two decisions of its own: **which resolver answers a name**, and **which
-outbound carries the request to that resolver**. Keeping both paths visible makes
-split DNS easier to understand and helps avoid a resolver depending on itself.
+Follow a lookup and the resulting connection separately. For example, a laptop may ask a local resolver for an intranet address, send public lookups to a DNS server through a proxy, and connect to the resulting addresses using a different set of traffic rules. Choosing a DNS server alone does not select the route to the site.
 
 ## Follow the connections
 
@@ -149,5 +147,11 @@ For an existing graph:
 
 Existing DNS caches can delay new mappings. A name deliberately handled by a real
 resolver need not allocate one. If mappings increase but connections fail, check
-the data route and the real fallback path. Wayrill shares mappings between its
-separate core processes so host and sharing paths can recover the same names.
+the data route and the real fallback path. Host and ICS capture now feed the same router. A shared mapping does not put both inputs through the same traffic filter. A device has to use a DNS path that actually reaches FakeDNS for a mapping to appear.
+
+## Diagnose an empty FakeDNS counter
+
+1. Check where Windows sends the question. A loopback DNS address such as `127.0.0.1` can reach a local service without entering TUN. Select a DNS destination captured by the adapter and connect the source’s DNS output to the handler.
+2. Use a name that is new to the application. A browser with its own encrypted DNS can send ordinary data traffic instead of using the captured resolver. Check browser settings and Windows caches.
+3. Watch the Resolver links and mapping count. A cached response or a reused mapping need not increase the count. A domain routed explicitly to a real resolver can also leave it unchanged.
+4. If a mapping exists but the page fails, follow the returning connection into the **traffic** filter. A proxy that receives a domain can resolve it remotely. A path that needs a real IP still needs working real DNS. The synthetic address itself is never the website’s public address.

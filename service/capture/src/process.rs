@@ -96,6 +96,8 @@ impl ApplicationProof {
 #[derive(Debug, Clone)]
 pub struct Decision {
     pub kind: Kind,
+    /// Bind FILETIME for a single UDP socket. Not part of policy equality.
+    pub udp_bound: u64,
     pub process: Option<ProcessKey>,
     pub mask: Option<Arc<str>>,
     pub service_pending: bool,
@@ -105,6 +107,7 @@ impl Decision {
     pub fn new(kind: Kind) -> Self {
         Self {
             kind,
+            udp_bound: 0,
             process: None,
             mask: None,
             service_pending: false,

@@ -4,6 +4,16 @@ Use outbound tests to check a server or assembled route. Use Traffic statistics
 to measure traffic passing through Wayrill, and a filter's Traffic log to explain
 why a connection took its route. Each answers a different question.
 
+## Pick the right measurement
+
+| Question | Tool | What to verify next |
+| --- | --- | --- |
+| Will my rule match? | **Service → Routing playground** | Try the same destination from the real app. |
+| How does Wayrill resolve this name? | **Service → Test this domain** | Confirm the app uses the graph’s DNS handler. |
+| Which server was selected? | **Traffic log** in the relevant filter | Look at the process, output and observed group member, where available. |
+| Can the exit reach the test site? | Delay, UDP and speed tests | Test the affected service separately. |
+| What is moving right now? | **View → Traffic statistics** | Compare the source and outbound over the same period. |
+
 ## Run an outbound test
 
 Delay tests and speed tests have distinct icons. They are available on the main
@@ -23,7 +33,9 @@ outbounds and tests chains as assembled routes. Stash actions let you test
 individual entries or the current tab's set. A speed test of a policy group uses
 its current winner. A chain test traverses its configured sequence of hops.
 
-Testing Direct uses its resolved upstream; inspect the interface on its card or
+A slow lookup or tunnel setup can delay completion without increasing the displayed warm delay or lowering the measured download rate. The UDP result is a separate yes/no check. Its elapsed time does not count toward the delay. Do not compare a single manual result directly with a group summary collected on another schedule.
+
+Testing Direct uses its resolved upstream. Inspect the interface on its card or
 choose it explicitly if another VPN changes the result. A successful HTTP test
 does not prove that UDP or every destination will work. A test failure can also
 come from the chosen endpoint being blocked or unavailable.
@@ -95,8 +107,8 @@ Missing data is not a zero-millisecond result.
 
 ## Inspect live traffic
 
-Open **View → Traffic statistics…** or use the toolbar button beside the live
-upload/download rates. The window includes overview totals and rate history,
+Open **View → Traffic statistics…** or use the button beside the live
+upload/download rates at the bottom right of the main window. The window includes overview totals and rate history,
 plus **Traffic sources** and **Outbounds** tables.
 
 Click a table header to sort; click again to change direction. Sorting and the

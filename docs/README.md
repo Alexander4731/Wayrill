@@ -1,50 +1,42 @@
-# Wayrill documentation
+# Wayrill handbook
 
-These guides describe the **Wayrill Windows x64 beta**. Start with
-a small working connection, then add routing rules, DNS and automatic maintenance
-as you need them.
+Start with a connection you can verify. Once you know which app entered the graph and which route it took, add capture, filters and automation one at a time.
 
-## First connection
+## Set up a PC
 
-1. [Install and make a working connection](guide/getting-started.md).
-2. [Choose a starter or feature example](guide/examples.md).
-3. [Build, check and apply a graph](guide/graphs.md).
-
-The [beta scope and limitations](BETA.md) explain the supported platforms,
-sharing boundaries and capture behavior.
-
-## Configure a setup
-
-| I want to… | Guide |
+| I want to… | Start here |
 | --- | --- |
-| Route selected apps or destinations to different exits | [Traffic rules](guide/traffic-rules.md) |
-| Choose DNS resolvers, fallback or FakeDNS | [DNS and FakeDNS](guide/dns.md) |
-| Use TUN or assign Windows proxy settings | [Windows capture](guide/capture.md) |
-| Route a TV/router through Windows sharing | [Internet sharing](guide/sharing.md) |
-| Import subscriptions and build reusable groups/chains | [Stash and subscriptions](guide/stash.md) |
-| Publish and receive managed configurations | [Wayrill Pool](guide/pool.md) |
-| Access a remote PC’s local VNC server or TCP service | [Private port forwarding](guide/private-forwarding.md) |
-| Test a route or inspect traffic rates/history | [Testing and statistics](guide/testing-statistics.md) |
-| Inspect a browser page's domains and recent routes | [Browser Companion preview](guide/browser-companion.md) |
-| Understand Companion's local data use | [Companion privacy](guide/companion-privacy.md) |
-| Select/update GeoSite/GeoIP files or change shared defaults | [Resources and defaults](guide/resources-defaults.md) |
-| Back up, move or restore a configuration/filter | [Backup and restore](guide/backups.md) |
-| Find a failed route, read logs or report a bug | [Troubleshooting](guide/troubleshooting.md) |
+| Use a server link or subscription | [First connection](guide/getting-started.md) |
+| Use an invitation someone sent me | [Join a Pool](guide/join-pool.md) |
+| Try a working topology | [Examples](guide/examples.md) and [editing graphs](guide/graphs.md) |
+| Capture one app, Windows traffic or connected devices | [Proxy and TUN](guide/capture.md) and [Internet Connection Sharing](guide/sharing.md) |
+| Upgrade an existing installation | [Updates and migration](guide/upgrades.md) and [backups](guide/backups.md) |
+
+## Decide where traffic goes
+
+- [Stash, subscriptions, groups and chains](guide/stash.md) explains how to switch exits and keep credentials current.
+- [Traffic filters](guide/traffic-rules.md) covers rule order, individual apps and child processes.
+- [DNS routing](guide/dns.md) explains resolver selection, bootstrap and FakeDNS. [Resources and defaults](guide/resources-defaults.md) covers GeoSite, GeoIP and settings inherited by nodes.
+- [Browser Companion](guide/browser-companion.md) shows the decisions associated with a page. [Per-app timezones](guide/timezones.md) also work without Companion.
+
+## Verify and recover
+
+- [Tests, traffic logs and statistics](guide/testing-statistics.md) distinguishes a rule match, a reachable server and a working transfer.
+- [Troubleshooting](guide/troubleshooting.md) covers recovery and collecting evidence before restarting.
+- [Beta limits](BETA.md) and [Companion privacy](guide/companion-privacy.md) explain where the observations and protection boundaries end.
+
+## Manage other machines
+
+- [Aquifer](guide/aquifer.md) manages Linux Xray servers and reads supported nginx routes. [Private forwarding](guide/private-forwarding.md) connects local services through a relay.
+- [Publish a Pool](guide/pool.md) covers layers, users and testing an invitation. **Pool is a preview and is not ready for production use.**
 
 ## Reference
 
-- [Protocols and native settings](reference/protocols.md): node families,
-  listeners, transport fields and socket buffers.
-- [Defaults and inheritance](reference/defaults-catalog.md): effective values,
-  overrides, category guide and imported omissions.
-- [Xray configuration import/export](reference/xray-import.md): conversion,
-  preservation, capitalization repair and execution boundaries.
-- [Configuration sizes and limits](reference/limits.md): large subscriptions,
-  visible nodes and compiled configurations.
+[Protocols](reference/protocols.md) · [Default values](reference/defaults-catalog.md) · [Importing Xray JSON](reference/xray-import.md) · [Size limits](reference/limits.md)
 
 ## Contribute
 
-For source work, begin with [Contributing](../CONTRIBUTING.md),
+For source work, begin with [Contributing](https://github.com/eliotcougar/Wayrill/blob/main/CONTRIBUTING.md),
 [Windows builds](development/building.md) and [Architecture](development/architecture.md).
 The development references cover [tests](development/testing.md),
 [releases](development/releasing.md), [service API](development/service-api.md),
@@ -62,5 +54,7 @@ Core contributors should read the [integration guide](development/xray-integrati
 are covered by [capture](development/windows-capture.md),
 [the worker](development/capture-worker.md) and [encoding](development/windows-encoding.md).
 
-See [Security](../SECURITY.md) for private vulnerability reports and
-[third-party notices](../THIRD_PARTY_NOTICES.md) for component licenses.
+See also [generated tags](development/generated-tags.md) and [timezone integration](development/companion-timezone-prototype.md).
+
+See [Security](https://github.com/eliotcougar/Wayrill/blob/main/SECURITY.md) for private vulnerability reports and
+[third-party notices](https://github.com/eliotcougar/Wayrill/blob/main/THIRD_PARTY_NOTICES.md) for component licenses.

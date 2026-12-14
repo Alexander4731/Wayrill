@@ -24,7 +24,8 @@ try {
     }
     & (Join-Path $PSScriptRoot 'Build-Pool.ps1') -SkipTests:$SkipTests
     & (Join-Path $PSScriptRoot 'Check-InstallerPayload.ps1')
-    & npm.cmd run desktop:build -- --target x86_64-pc-windows-msvc --ci -- --locked 2>&1 | Tee-Object -FilePath (Join-Path $taskLogRoot 'desktop-build.log')
+    # Build-Pool already produced the same multi-entry Vite output for both apps.
+    & npm.cmd run desktop:build -- --config tools/tauri.prebuilt.json --target x86_64-pc-windows-msvc --ci -- --locked 2>&1 | Tee-Object -FilePath (Join-Path $taskLogRoot 'desktop-build.log')
     if ($LASTEXITCODE -ne 0) { throw "Desktop build failed; see $taskLogRoot" }
     Write-Host "Build logs: $taskLogRoot"
 } finally {

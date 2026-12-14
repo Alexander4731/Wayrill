@@ -1,8 +1,7 @@
 # Defaults and inheritance
 
 Use **Settings → General settings…** to set values shared by compatible nodes.
-This reference explains which value wins and where to find common controls in
-the first beta. For resource management, see
+This reference explains which value wins and where to find common controls in the editor. For resource management, see
 [Resource files and defaults](../guide/resources-defaults.md).
 
 ## Which value will a node use?
@@ -10,7 +9,7 @@ the first beta. For resource management, see
 The order is:
 
 1. An explicit setting on the node.
-2. A configured value in the graph's Global defaults.
+2. A configured value in the graph's General settings.
 3. The embedded Xray core's own default when neither specifies a value.
 
 An unset field shows the effective default as a pale italic hint. The node's
@@ -76,8 +75,7 @@ the service collects logs in its managed directories.
 under Traffic sources & name detection. Wayrill's factory preset is **256 KiB**
 for each. Zero or Use Xray default leaves the Windows default unchanged.
 
-These shared values also reach internal TUN/ICS relays and isolated outbound
-tests. Explicit compatible listener socket options take precedence. SOCKS/Mixed
+These shared values also reach isolated outbound tests. Explicit compatible listener socket options take precedence. SOCKS/Mixed
 UDP associations use the shared values because upstream Xray does not apply
 their per-inbound socket options to those association sockets. TCP keeps its
 Windows defaults unless an explicit compatible socket option changes them.
@@ -86,6 +84,18 @@ Apply/Start recreates the affected sockets through the normal activation path.
 Larger buffers can absorb bursts; they do not add congestion control or guarantee
 loss-free delivery on an overloaded path. For listener controls in bytes and
 native-family overrides, see [Protocol settings](protocols.md).
+
+## UDP replies through Direct
+
+If a server receives a burst of UDP requests but some replies go missing,
+try setting **UDP receive buffer (KiB)** to **1024** on the affected Direct
+outbound and apply the graph. This gives Windows more room to queue replies
+while Xray drains the socket. The listener settings above control a different
+part of the path.
+
+The factory setting is **256 KiB**. A larger limit can increase memory use
+when many sockets fill at once. Try it on one outbound before changing the
+shared value under **Connections & DNS strategy** in General settings.
 
 ## Imported configurations
 

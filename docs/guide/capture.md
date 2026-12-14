@@ -1,12 +1,15 @@
 # Windows traffic capture
 
-Choose an entry point that matches the apps you want to route. A configured proxy
-is sufficient for apps that use it. TUN captures host traffic without per-app
-proxy setup. ICS TUN routes
-a shared connection; it has a [separate setup guide](sharing.md).
+Start with one input. Confirm a new connection reaches the intended route before adding a second. The best choice depends on who opens the socket.
 
-Begin with one mechanism and verify it before combining sources. Multiple active
-sources need deliberate paths, especially when other VPNs are installed.
+| Traffic to capture | Entry point | First check |
+| --- | --- | --- |
+| One client with HTTP or SOCKS settings | Proxy inbound | Confirm its address and port in that client. |
+| Programs that honor Windows proxy settings | Proxy inbound plus a Windows proxy assignment | Check the scope and the selected listener. |
+| Programs that ignore proxy settings, including UDP | Host TUN | Check the uplink and adapter DNS. |
+| Devices sharing this PC’s connection | [ICS TUN](sharing.md) | Verify native sharing from a client before the handoff. |
+
+For package, service and child-process rules, use **host TUN**. If an app explicitly connects to your proxy, that connection can follow the proxy path even with TUN enabled. Inspect the filter attached to the actual input.
 
 Wayrill skips unsupported nodes and their connections when opening a graph. If
 an old graph relied on a retired capture node, add a TUN adapter and connect

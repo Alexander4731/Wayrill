@@ -86,6 +86,21 @@ compatibility tests, then packages the service and
 desktop installer. No running Wayrill, credentials or VM is required. Building
 does not install the result or change the machine's networking.
 
+### Repeating a local build
+
+Run `tools/Build-Windows.ps1 -SkipTests` for a faster local package after
+testing. The build checks the previous staged Aquifer and Pool executables,
+attribution worker and source archive, and Xray packages. It reuses a component
+only when the build inputs and staged files match its SHA-256 receipt. Pool
+and the main app share one Vite build. Aquifer builds its own frontend.
+The service still checks geodata and creates a fresh package manifest.
+
+Receipts live in `.tools/component-cache`. Each component has one receipt
+and uses the staged files themselves, so there is no second binary cache to
+prune. Set `$env:WAYRILL_REBUILD = '1'` to bypass reuse. Cargo and Go still
+manage their own compilation caches. CI bypasses component reuse. A full
+build always runs the requested tests and assembles both Xray source trees.
+
 Base geodata comes from the latest XTLS rules release. The build resolves one
 release per provider and verifies each file against its published size and
 SHA-256. Service checks use the same process for regional test fixtures. Local

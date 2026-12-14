@@ -1,0 +1,292 @@
+package tun
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/xtls/xray-core/transport/internet"
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wintun"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
+)
+
+// One private pipe in each direction per adapter session. Handles come only
+// from the service's process creation allowlist, never from a graph.
+type packetDevice struct {
+	name    string
+	rx, tx  *os.File
+	reader  *bufio.Reader
+	config  *Config
+	stopDNS func()
+	mu      sync.Mutex
+	frame   [2 + 65535]byte
+}
+
+func sharedInbound(tag string) bool {
+	return tag != "" && tag == os.Getenv("WAYRILL_ICS_TAG")
+}
+
+// The dialer controller belongs to the process. Each stack still needs
+// its own uplink for source-bound ICMP, even with two adapters.
+func wayrillOwnsDialer(tag string) bool {
+	return !sharedInbound(tag) || os.Getenv("WAYRILL_PACKET_RX") == ""
+}
+
+func openPacketDevice(name, prefix string) (*packetDevice, error) {
+	open := func(key string) (*os.File, error) {
+		n, err := strconv.ParseUint(os.Getenv(key), 10, 64)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("missing %s", key)
+		}
+		if t, err := windows.GetFileType(windows.Handle(n)); err != nil || t != windows.FILE_TYPE_PIPE {
+			return nil, fmt.Errorf("invalid %s", key)
+		}
+		return os.NewFile(uintptr(n), key), nil
+	}
+	rx, err := open(prefix + "_RX")
+	if err != nil {
+		return nil, err
+	}
+	tx, err := open(prefix + "_TX")
+	if err != nil {
+		rx.Close()
+		return nil, err
+	}
+	return &packetDevice{name: name, rx: rx, tx: tx, reader: bufio.NewReaderSize(rx, 65536)}, nil
+}
+
+func wayrillDevice(config *Config, tag string) (Tun, error) {
+	if os.Getenv("WAYRILL_PACKET_RX") == "" && os.Getenv("WAYRILL_ICS_RX") == "" {
+		return NewTun(config)
+	}
+	shared := sharedInbound(tag)
+	prefix := "WAYRILL_PACKET"
+	if shared {
+		prefix = "WAYRILL_ICS"
+	}
+	if config.AutoOutboundsInterface == "" || config.AutoOutboundsInterface == "auto" {
+		return nil, fmt.Errorf("packet TUN requires a fixed uplink")
+	}
+	device, err := openPacketDevice(config.Name, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if wayrillOwnsDialer(tag) {
+		device.config = config
+	}
+	return device, nil
+}
+
+func (d *packetDevice) Name() (string, error) { return d.name, nil }
+
+// Xray only uses this index to exclude TUN during automatic uplink discovery.
+// Our fixed uplink is already selected before the service enables the adapter.
+func (d *packetDevice) Index() (int, error) { return 0, nil }
+func (d *packetDevice) Start() error {
+	// DNS exclusions are process-local. They belong with the dialers, even
+	// though Windows adapter configuration belongs to the other process.
+	if d.config == nil || len(d.config.DNS) == 0 {
+		return nil
+	}
+	servers := make([]netip.Addr, 0, len(d.config.DNS))
+	for _, raw := range d.config.DNS {
+		a, err := netip.ParseAddr(raw)
+		if err != nil {
+			return err
+		}
+		servers = append(servers, a)
+	}
+	var luid winipcfg.LUID
+	refresh := func() {
+		// During cold startup the service may still be acquiring the device.
+		if luid == 0 {
+			if iface, err := net.InterfaceByName(d.name); err == nil {
+				luid, _ = winipcfg.LUIDFromIndex(uint32(iface.Index))
+			}
+		}
+		if skipped, err := tunOnlyDNS(luid, servers); err == nil {
+			internet.SkipDNSServers(skipped)
+		}
+	}
+	internet.SkipDNSServers(servers)
+	refresh()
+	var resolver *savedResolver
+	if BlocksSystemDNS(d.config.AutoSystemWfpBlockLeak) {
+		resolver = resolveOnOwn()
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	d.stopDNS = sync.OnceFunc(func() {
+		close(stop)
+		<-done
+		internet.SkipDNSServers(nil)
+		if resolver != nil {
+			resolver.restore()
+		}
+	})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				refresh()
+			case <-stop:
+				return
+			}
+		}
+	}()
+	return nil
+}
+func (d *packetDevice) Close() error {
+	if d.stopDNS != nil {
+		d.stopDNS()
+	}
+	return errors.Join(d.rx.Close(), d.tx.Close())
+}
+func (d *packetDevice) ReadPacket(b []byte) ([]byte, error) {
+	if _, err := io.ReadFull(d.reader, b[:2]); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(b))
+	if n < ipv4HeaderSize || n > len(b) {
+		return nil, fmt.Errorf("invalid TUN frame length %d", n)
+	}
+	_, err := io.ReadFull(d.reader, b[:n])
+	return b[:n], err
+}
+func (d *packetDevice) WritePacket(header, payload []byte) error {
+	n := len(header) + len(payload)
+	if n < ipv4HeaderSize || n > 65535 {
+		return io.ErrShortBuffer
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	binary.BigEndian.PutUint16(d.frame[:], uint16(n))
+	copy(d.frame[2:], header)
+	copy(d.frame[2+len(header):], payload)
+	_, err := d.tx.Write(d.frame[:2+n])
+	return err
+}
+
+// Open only the adapter already acquired by the service. In particular, a
+// rename or disappearance between these operations must not create a device.
+func WayrillRunAdapter(config *Config, index int) error {
+	pipe, err := openPacketDevice(config.Name, "WAYRILL_PACKET")
+	if err != nil {
+		return err
+	}
+	adapter, err := wintun.OpenAdapter(config.Name)
+	if err != nil {
+		return err
+	}
+	device := &WindowsTun{options: config, adapter: adapter, luid: winipcfg.LUID(adapter.LUID()), serviceRoutes: true}
+	if actual, err := device.Index(); err != nil || actual != index {
+		return fmt.Errorf("owned TUN adapter changed")
+	}
+	device.session, err = adapter.StartSession(0x800000)
+	if err != nil {
+		return err
+	}
+	device.readWait = device.session.ReadWaitEvent()
+	if err = device.Start(); err != nil {
+		return err
+	}
+	var replies replyScope
+	done := make(chan error, 2)
+	// Only process exit releases this session. Closing it concurrently with a
+	// blocked pump would unmap the ring while the other pump still uses it.
+	go func() { done <- forwardPackets(device, pipe.tx, &replies) }()
+	go func() {
+		b := make([]byte, 65535)
+		var lastRetry time.Time
+		dropped := 0
+		var lastReport time.Time
+		for {
+			packet, err := pipe.ReadPacket(b)
+			if err != nil {
+				done <- err
+				return
+			}
+			if !replies.accept(packet) {
+				continue
+			}
+			err = device.WritePacket(packet, nil)
+			if errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
+				// AllocateSendPacket failed before submission. Give Windows a
+				// chance to drain a burst, but never sleep for every packet
+				// when the ring is under sustained pressure.
+				if time.Since(lastRetry) >= 10*time.Millisecond {
+					lastRetry = time.Now()
+					time.Sleep(time.Millisecond)
+					err = device.WritePacket(packet, nil)
+				}
+				if errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
+					dropped++
+					if time.Since(lastReport) >= 10*time.Second {
+						fmt.Fprintln(os.Stderr, "Wintun send ring full, dropped packets since adapter start:", dropped)
+						lastReport = time.Now()
+					}
+					continue
+				}
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	fmt.Fprintln(os.Stderr, "Wayrill TUN adapter ready")
+	err = <-done
+	// A warm restart stops the old router first. Hold the adapter and its
+	// routes closed to fallback until the service retires our kill-on-close job.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_NO_DATA) {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+	return err
+}
+
+// Drain only packets already queued by Wintun. One pipe write per burst
+// reduces kernel transitions without adding a timer to low-volume traffic.
+func forwardPackets(device *WindowsTun, tx *os.File, replies *replyScope) error {
+	const burst = 64 * 1024
+	b := make([]byte, burst+2+65535)
+	for {
+		n := 0
+		for n < burst {
+			p, err := device.session.ReceivePacket()
+			if err == windows.ERROR_NO_MORE_ITEMS {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if len(p) >= ipv4HeaderSize && len(p) <= 65535 {
+				binary.BigEndian.PutUint16(b[n:], uint16(len(p)))
+				n += 2
+				copy(b[n:], p)
+				replies.observe(b[n : n+len(p)])
+				n += len(p)
+			}
+			device.session.ReleaseReceivePacket(p)
+		}
+		if n == 0 {
+			if _, err := windows.WaitForSingleObject(device.readWait, windows.INFINITE); err != nil {
+				return err
+			}
+		} else if _, err := tx.Write(b[:n]); err != nil {
+			return err
+		}
+	}
+}

@@ -257,8 +257,8 @@ pub(super) fn capture_routes(settings: &Value) -> Result<Vec<CaptureRoute>> {
     let peer = super::ipv4_peer(settings)?;
     let mut result = Vec::new();
     for (ip, prefix) in prefixes(settings, "autoSystemRoutingTable")? {
-        // Xray first publishes an on-link row with metric zero. Journal it too
-        // so a worker/start failure cannot strand the intermediate route.
+        // Older adapter workers first published an on-link row with metric
+        // zero. Include it when recovering an interrupted upgrade.
         let initial = CaptureRoute::on_link(ip, prefix, 0);
         let mut final_route = initial.clone();
         final_route.metric = super::capture_route_metric(prefix);

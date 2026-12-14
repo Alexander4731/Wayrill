@@ -1,4 +1,6 @@
 //! Bounded, best-effort diagnostic files. Never log configurations or IPC bodies.
+mod crash;
+pub use crash::{save_crash, CRASH_FOLDER};
 use serde_json::json;
 use std::{
     fs::{self, File, OpenOptions},
@@ -19,6 +21,8 @@ static INITIALIZE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Logger {
     tx: mpsc::SyncSender<Command>,
     dropped: Arc<AtomicU64>,
+    directory: PathBuf,
+    stem: String,
 }
 enum Command {
     Record(Vec<u8>, bool),
@@ -205,7 +209,15 @@ pub fn initialize(directory: &Path, stem: &str) -> io::Result<()> {
                 }
             }
         })?;
-    let _ = LOGGER.set(Logger { tx, dropped });
+    // Crash reports have their own retention and must remain available even
+    // if a burst of ordinary messages fills the logger's channel.
+    let _ = crash::prepare(directory);
+    let _ = LOGGER.set(Logger {
+        tx,
+        dropped,
+        directory: directory.into(),
+        stem: stem.into(),
+    });
     log(
         "logger",
         "info",
@@ -285,6 +297,14 @@ pub fn flush() {
 pub fn panic_hook(component: &'static str) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        save_crash(
+            component,
+            json!({
+                "reason": "Rust panic",
+                "location": info.location().map(|location| location.to_string()),
+            }),
+            &sanitize(&info.to_string()),
+        );
         log(component, "error", &format!("Panic: {info}"));
         flush();
         previous(info);

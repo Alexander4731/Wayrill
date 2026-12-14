@@ -10,8 +10,40 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
-pub fn merge(first: Decision, second: Decision) -> Decision {
+/// Windows reports each transport and address family separately. Query flows
+/// have already normalized IPv4-mapped addresses to the IPv4 family.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SocketTables(pub u8);
+impl SocketTables {
+    pub const ALL: Self = Self(0b1111);
+
+    pub fn for_flow(flow: Flow) -> Self {
+        Self::table(flow.protocol, flow.local.ip.is_ipv6())
+    }
+
+    pub fn table(protocol: u8, ipv6: bool) -> Self {
+        match (protocol, ipv6) {
+            (6, false) => Self(1),
+            (6, true) => Self(2),
+            (17, false) => Self(4),
+            (17, true) => Self(8),
+            _ => unreachable!("only TCP and UDP have ownership queries"),
+        }
+    }
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+pub fn merge(mut first: Decision, second: Decision) -> Decision {
     if first == second {
+        // Equal policy decisions need not identify one particular socket.
+        first.udp_bound = 0;
         return first;
     }
     Decision::new(
@@ -29,6 +61,7 @@ pub fn merge(first: Decision, second: Decision) -> Decision {
 #[derive(Clone, Debug)]
 pub struct OwnerRow {
     pub local: Address,
+    pub udp_bound: u64,
     pub port: u16,
     pub remote: Option<Address>,
     pub remote_port: u16,
@@ -75,7 +108,8 @@ impl AttributionSnapshot {
         }
         let mut udp_index: HashMap<(Address, u16), Decision> = HashMap::new();
         for row in udp {
-            let decision = decide(row.pid, row.module.as_deref())?;
+            let mut decision = decide(row.pid, row.module.as_deref())?;
+            decision.udp_bound = row.udp_bound;
             udp_index
                 .entry((row.local, row.port))
                 .and_modify(|old| *old = merge(old.clone(), decision.clone()))

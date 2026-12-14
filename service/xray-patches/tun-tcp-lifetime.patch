@@ -1,0 +1,122 @@
+diff --git a/proxy/freedom/freedom.go b/proxy/freedom/freedom.go
+index a619039..2a54a9a 100644
+--- a/proxy/freedom/freedom.go
++++ b/proxy/freedom/freedom.go
+@@ -322,7 +322,15 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, dialer inte
+ 	var blockedDest *net.Destination
+ 	var blockedRule *FinalRule
+ 	var noIPv6Route bool
+-	err := retry.ExponentialBackoff(5, 100).On(func() error {
++	// A TUN client has already connected to the local stack. For a single
++	// literal peer let TCP handle retransmission and return its first verdict.
++	// Names can resolve to another address, and a dialer proxy has its own hop.
++	attempts := 5
++	if inbound != nil && inbound.Name == "tun" && !h.usesDialerProxy &&
++		destination.Network == net.Network_TCP && destination.Address.Family().IsIP() {
++		attempts = 1
++	}
++	err := retry.ExponentialBackoff(attempts, 100).On(func() error {
+ 		if destination.Address.Family().IsDomain() {
+ 			if defaultRule != nil || len(h.finalRules) > 0 {
+ 				if strategy := h.resolveStrategy; strategy.HasStrategy() {
+diff --git b/proxy/freedom/wayrill_tcp_test.go b/proxy/freedom/wayrill_tcp_test.go
+new file mode 100644
+index 0000000..a7c89ed
+--- /dev/null
++++ b/proxy/freedom/wayrill_tcp_test.go
+@@ -0,0 +1,51 @@
++package freedom
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/internet"
++	"github.com/xtls/xray-core/transport/internet/stat"
++)
++
++type failedPeer struct {
++	internet.Dialer
++	attempts int
++}
++
++func (*failedPeer) SetOutboundGateway(context.Context, *session.Outbound) {}
++
++func (d *failedPeer) Dial(context.Context, net.Destination) (stat.Connection, error) {
++	d.attempts++
++	return nil, errors.New("offline")
++}
++
++func TestWayrillDirectTCPAttempts(t *testing.T) {
++	for _, tc := range []struct {
++		name, inbound, host string
++		proxy               bool
++		want                int
++	}{
++		{"literal", "tun", "192.0.2.1", false, 1},
++		{"ipv6", "tun", "2001:db8::1", false, 1},
++		{"name", "tun", "peer.test", false, 5},
++		{"other inbound", "socks", "192.0.2.1", false, 5},
++		{"chain", "tun", "192.0.2.1", true, 5},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Parallel()
++			h := Handler{config: &Config{}, usesDialerProxy: tc.proxy}
++			ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Name: tc.inbound})
++			dest := net.TCPDestination(net.ParseAddress(tc.host), 80)
++			ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: dest}})
++			d := new(failedPeer)
++			if err := h.Process(ctx, &transport.Link{}, d); err == nil || d.attempts != tc.want {
++				t.Fatalf("attempts %d, want %d and an error, got %v", d.attempts, tc.want, err)
++			}
++		})
++	}
++}
+diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index 905799c..d72d61d 100644
+--- a/proxy/tun/handler.go
++++ b/proxy/tun/handler.go
+@@ -222,6 +222,15 @@ func (t *Handler) HandleConnection(conn net.Conn, destination net.Destination) {
+ 
+ 	ctx, cancel := context.WithCancel(t.ctx)
+ 	defer cancel()
++	if tcp, ok := conn.(*tcpConn); ok {
++		tcp.mu.Lock()
++		if tcp.err != nil {
++			tcp.mu.Unlock()
++			return // reset before the dispatch goroutine started
++		}
++		tcp.cancelDispatch = cancel
++		tcp.mu.Unlock()
++	}
+ 	if udp, ok := conn.(*udpConn); ok && udp.wayrill != nil {
+ 		flows := udp.handler.wayrill
+ 		if !flows.track(udp, cancel) {
+diff --git a/proxy/tun/tcp_lightweight.go b/proxy/tun/tcp_lightweight.go
+index efef58b..c80f07a 100644
+--- a/proxy/tun/tcp_lightweight.go
++++ b/proxy/tun/tcp_lightweight.go
+@@ -151,6 +151,9 @@ type tcpConn struct {
+ 	closed bool
+ 	// err is why the connection is gone
+ 	err error
++	// A terminal error must interrupt a pending outbound dial. A FIN alone
++	// is a half-close and still permits a response.
++	cancelDispatch context.CancelFunc
+ 
+ 	rcvNxt uint32
+ 	// rcvAcked is the last acknowledgment number sent
+@@ -1043,6 +1046,9 @@ func (c *tcpConn) abort(err error) {
+ 		return
+ 	}
+ 	c.err = err
++	if c.cancelDispatch != nil {
++		c.cancelDispatch()
++	}
+ 	if c.timer != nil {
+ 		c.timer.Stop()
+ 	}

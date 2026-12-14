@@ -18,6 +18,42 @@ import (
 	"time"
 )
 
+func TestWayrillSharingNeverBorrowsLocalProcessIdentity(t *testing.T) {
+	t.Setenv("WAYRILL_TUN_METADATA", "broken-observer")
+	t.Setenv("WAYRILL_ICS_TAG", "shared")
+	for _, source := range []net.Destination{
+		net.TCPDestination(net.ParseAddress("192.0.2.3"), 12345),
+		net.UDPDestination(net.ParseAddress("192.0.2.3"), 12345),
+	} {
+		in := &session.Inbound{Tag: "shared"}
+		email, err := wayrillProcessIdentity(context.Background(), source, source, in)
+		if err != nil || email != "" || !in.WayrillShared {
+			t.Fatal("shared traffic was treated as a local application")
+		}
+		if _, err := wayrillProcessIdentity(context.Background(), source, source, &session.Inbound{Tag: "host"}); err == nil {
+			t.Fatal("host traffic bypassed attribution")
+		}
+	}
+}
+
+func TestWayrillSharedUplinkDoesNotOverrideHostDialer(t *testing.T) {
+	t.Setenv("WAYRILL_ICS_TAG", "shared")
+	t.Setenv("WAYRILL_PACKET_RX", "123")
+	if !wayrillOwnsDialer("host") || wayrillOwnsDialer("shared") {
+		t.Fatal("dual capture must have exactly one host dialer controller")
+	}
+	ctx := context.Background()
+	w := newWayrillICMP(ctx, &Handler{tag: "shared", config: &Config{AutoOutboundsInterface: "ICS Ethernet"}})
+	defer w.close()
+	if w.uplink != "ICS Ethernet" {
+		t.Fatal("the ICS echo path lost its own uplink")
+	}
+	t.Setenv("WAYRILL_PACKET_RX", "")
+	if !wayrillOwnsDialer("shared") {
+		t.Fatal("ICS-only capture must bind router sockets")
+	}
+}
+
 type failedPacketReader struct {
 	Tun
 	err error

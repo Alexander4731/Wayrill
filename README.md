@@ -12,7 +12,7 @@ selected apps through a proxy, and give DNS its own rules. Wayrill runs the grap
 as a Windows service. The bundled **Wayrill Aquifer** uses the same editing
 approach to manage Xray on a Linux server over SSH.
 
-[**Download the 0.41.0 Windows beta**](https://github.com/eliotcougar/Wayrill/releases/tag/v0.41.0) ·
+[**Download the Windows beta**](https://github.com/eliotcougar/Wayrill/releases) ·
 [Getting started](docs/guide/getting-started.md) ·
 [Documentation](docs/README.md) ·
 [Report a problem](https://github.com/eliotcougar/Wayrill/issues)
@@ -24,22 +24,20 @@ Windows 10/11 · x64 · Public beta
 
 ![Wayrill showing connected traffic filters, DNS resolvers, policy groups and outbounds](docs/images/wayrill.png)
 
-## New in 0.41.0
+## Where to start
 
-**Help → Check for updates** can download and verify an installer, then start
-silent setup. Setup restores Wayrill's previous window or tray state. The update
-dialog and Settings share a preference for downloading through Wayrill or directly.
+- **I have a server or subscription.** [Connect one app](docs/guide/getting-started.md) and verify its route before capturing the whole PC.
+- **Someone sent me an invitation.** [Join a Pool](docs/guide/join-pool.md) and choose which local traffic it should handle.
+- **I maintain a server.** [Import a server into Aquifer](docs/guide/aquifer.md), inspect its public entry points and validate a change.
+- **I already run Wayrill.** [Back up and upgrade](docs/guide/upgrades.md). Older graphs using WinDivert need a new entry point.
 
-Wayrill now uses TUN and ICS TUN for Windows packet capture. When you open an
-older graph, Wayrill skips WinDivert nodes and their connections. If WinDivert
-was your only inbound, connect a TUN adapter or proxy inbound before starting
-routing. [Upgrade notes](https://github.com/eliotcougar/Wayrill/releases/tag/v0.41.0).
+These guides follow the source tree. See [Releases](https://github.com/eliotcougar/Wayrill/releases) for changes included in each published installer.
 
 ## Why a graph?
 
 A routing setup becomes harder to reason about as exceptions accumulate. A
-per-app rule can depend on a server group; that group's servers need DNS; the DNS
-requests need a working route of their own.
+per-app rule can depend on a server group. The group’s servers need DNS,
+and those DNS requests need a working route of their own.
 
 The connections between Wayrill nodes express those relationships. A filter
 can have named outputs such as **Local**, **Work** and **Everything else**. Each
@@ -56,11 +54,14 @@ other shared traffic direct.
 Turn on **Settings → Appearance → Traffic glow on graph** to see activity as it
 happens. Capture and inbound outputs glow with throughput. Filter branches glow
 with recent matches, so two branches that share an outbound light up independently.
+Purple Resolver links show activity on the DNS paths the core actually uses.
 
 ## Manage your Xray server with Aquifer
 
-Open **Tools → Wayrill Aquifer** and select a saved WinSCP session. Read an
-existing Linux Xray configuration or start one in the editor, then configure
+Open **Tools → Wayrill Aquifer** and import saved WinSCP or PuTTY profiles.
+Reorder the server cards and refresh them together to check for pending updates
+and required restarts. Read an existing Linux Xray configuration or start one
+in the editor, then configure
 inbounds, users, routing rules, DNS and outbounds. Aquifer validates the generated
 configuration on the server before you deploy it. It backs up the previous
 configuration and can restore it if deployment fails.
@@ -70,8 +71,8 @@ recognizes on a movable, read-only graph node. It uses the public ingress detail
 when preparing compatible client connections. **Server Status** shows the
 detected Nginx service alongside Xray and lets you restart it.
 
-Aquifer uses your existing WinSCP installation and its saved sessions and host
-keys. [Aquifer setup and deployment](aquifer/README.md).
+Aquifer uses a local WinSCP installation for SSH and SFTP, including connections
+imported from PuTTY. [Aquifer setup and deployment](aquifer/README.md).
 
 ## Manage configurations centrally with Wayrill Pool
 
@@ -102,7 +103,7 @@ editor, even when only the service is running. Choose an exact-domain or
 subdomain match, edit the entry yourself, or find a GeoSite group containing it.
 Review the change in your draft, then **Apply** when ready.
 
-**Companion 0.7.1** ships for Firefox and Chromium. Both offer the routing popup
+**Companion** ships for Firefox and Chromium. Both offer the routing popup
 and **Time Zone** controls. Install or update Firefox Companion
 through the Add-ons Manager using the bundled Mozilla-signed XPI. Chromium
 browsers load the included extension folder.
@@ -118,7 +119,7 @@ outbound or a saved server, policy group or chain. Both 32-bit and 64-bit apps
 are supported on x64 Windows. Some runtimes need the override in place before
 launch, and protected apps may refuse it. Companion can configure a browser-wide
 override through Wayrill’s native bridge. Firefox applies saved changes after a
-full browser restart. [Timezone setup and supported behavior](docs/guide/browser-companion.md#timezone-override).
+full browser restart. [Timezone setup and supported behavior](docs/guide/timezones.md).
 
 ## What you can do
 
@@ -182,16 +183,16 @@ and outbound editors.
 A Windows service owns routing, system changes, scheduled maintenance and
 recovery. These continue with the editor closed. Optional startup before sign-in
 and automatic recovery after transient failures support unattended use. Closing
-the window hides it in the tray; **Stop** explicitly ends routing.
+the window hides it in the tray. **Stop** explicitly ends routing.
 
 ## Get started
 
 1. Install the `.exe` from [Releases](https://github.com/eliotcougar/Wayrill/releases).
    It includes the matching networking service and core components. Setup needs
-   administrator approval; the editor runs as your normal account.
+   administrator approval. The editor runs as your normal account.
 2. Start with the default **Local proxy → Direct** graph, or choose a starter
    under **File → Load Example**. **TUN → Direct** is the starting point for host
-   capture. Direct uses your existing connection; Wayrill does not supply servers
+   capture. Direct uses your existing connection. Wayrill does not supply servers
    or a subscription.
 3. Import your profiles or subscription into **Stash**, then right-click an
    outbound and choose **Replace**. Add traffic and DNS rules as needed.
@@ -208,26 +209,26 @@ placeholders that must be replaced with your own working profiles.
 ## Beta status
 
 Expect rough edges in this beta, particularly around unfamiliar adapter, VPN and
-sharing combinations. Back up a working setup before experimenting; keep another
+sharing combinations. Back up a working setup before experimenting. Keep another
 way to reach a PC you manage remotely. The current installer is unsigned.
 
-Sharing uses Windows ICS and supports destination-based rules; selecting individual
+Sharing uses Windows ICS and supports destination-based rules. Selecting individual
 shared clients by IP or MAC is not available. Selected-app protection blocks
 traffic during routing transitions, rather than providing a permanent kill
 switch. See [beta limitations](docs/BETA.md) and the
 [sharing guide](docs/guide/sharing.md) before relying on those features.
 
-Wayrill ships custom Xray builds for its Windows integration and shared FakeDNS.
+Wayrill ships custom Xray builds for its Windows integration and FakeDNS diagnostics.
 Every modification is documented in the
 [core customization inventory](docs/development/xray-customizations.md), with
 source and build inputs available for review.
 
 ## Development and feedback
 
-The desktop uses React, TypeScript and Tauri; the service and workers use Rust,
+The desktop uses React, TypeScript and Tauri. The service and workers use Rust,
 with Go integrations for Xray. See the [Windows build guide](docs/development/building.md),
 [architecture](docs/development/architecture.md) and [contribution guide](CONTRIBUTING.md).
-Editor development starts with Node.js and `npm ci`; an installed service or
+Editor development starts with Node.js and `npm ci`. An installed service or
 test VM is not required. The manual **Windows installer** Actions workflow can
 build the complete package in a fork using public inputs.
 
@@ -239,7 +240,7 @@ Report security issues through the [private reporting process](SECURITY.md).
 ## License and acknowledgements
 
 The application and coordinator are MIT-licensed. The separate attribution
-worker is GPL-3.0-only; Xray-derived code is MPL-2.0. See [LICENSE](LICENSE), the
+worker is GPL-3.0-only. Xray-derived code is MPL-2.0. See [LICENSE](LICENSE), the
 [worker license](service/capture/LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md)
 for the full component breakdown.
 

@@ -137,19 +137,6 @@ pub fn validate_udp_buffers(config: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-// Internal relays are service-owned; scope burst buffers to Windows UDP.
-pub fn udp_buffer_options(config: &serde_json::Value) -> serde_json::Value {
-    let options: Vec<_> = [
-        ("WAYRILL_UDP_LISTENER_RECEIVE_BYTES", "4098"),
-        ("WAYRILL_UDP_LISTENER_SEND_BYTES", "4097"),
-    ].into_iter().filter_map(|(key, option)| {
-        let value = config["env"][key].as_str()?;
-        if value.parse::<u32>().ok()? == 0 { return None; }
-        Some(serde_json::json!({"system":"windows","network":"udp","level":"65535","opt":option,"value":value,"type":"int"}))
-    }).collect();
-    serde_json::json!({"customSockopt":options})
-}
-
 /// A port may be free in Windows but already assigned in the runtime being
 /// assembled. Keep selection separate from the eventual socket handoff.
 pub(crate) fn reserve_loopback(config: &serde_json::Value) -> Result<TcpListener> {
@@ -338,21 +325,6 @@ mod tests {
             {"system":"windows","network":"tcp","level":"65535","opt":"4098","value":"-1","type":"int"}
         ]}}}]});
         super::validate_udp_buffers(&config).unwrap();
-    }
-    #[test]
-    fn private_udp_buffers_follow_configured_values_and_system_omission() {
-        use serde_json::json;
-        assert_eq!(
-            super::udp_buffer_options(&json!({})),
-            json!({"customSockopt":[]})
-        );
-        let options = super::udp_buffer_options(&json!({"env":{
-            "WAYRILL_UDP_LISTENER_RECEIVE_BYTES":"524288",
-            "WAYRILL_UDP_LISTENER_SEND_BYTES":"0"
-        }}));
-        assert_eq!(options["customSockopt"].as_array().unwrap().len(), 1);
-        assert_eq!(options["customSockopt"][0]["opt"], "4098");
-        assert_eq!(options["customSockopt"][0]["value"], "524288");
     }
     #[test]
     fn private_ports_skip_configured_tcp_but_allow_independent_udp_ports() {

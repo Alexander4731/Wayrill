@@ -185,6 +185,22 @@ fn absolute_windows_path(value: &str) -> bool {
             && bytes.get(1) == Some(&b':')
             && matches!(bytes.get(2), Some(b'\\' | b'/')))
 }
+pub(crate) fn validate_sharing_settings(settings: &Value) -> Result<()> {
+    if settings["autoSystemRoutingTable"]
+        .as_array()
+        .is_none_or(|routes| !routes.is_empty())
+        || settings
+            .get("autoSystemWfpBlockLeak")
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+        || settings.get("dns").is_some()
+    {
+        return Err(invalid(
+            "ICS TUN must not install host capture routes, DNS or WFP blocking.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate(plan: Option<&Plan>, config: &Value) -> Result<()> {
     let tuns = config["inbounds"]
         .as_array()
@@ -240,18 +256,7 @@ pub fn validate(plan: Option<&Plan>, config: &Value) -> Result<()> {
     }
     if let Some(sharing) = &plan.tun_sharing {
         let input = inbounds.iter().find(|i| i["tag"] == sharing.tag).unwrap();
-        if input["settings"]["autoSystemRoutingTable"]
-            .as_array()
-            .is_none_or(|r| !r.is_empty())
-            || input["settings"]
-                .get("autoSystemWfpBlockLeak")
-                .is_some_and(|v| !v.is_array() || v.as_array().is_some_and(|a| !a.is_empty()))
-            || input["settings"].get("dns").is_some()
-        {
-            return Err(invalid(
-                "ICS TUN must not install host capture routes, DNS or WFP blocking.",
-            ));
-        }
+        validate_sharing_settings(&input["settings"])?;
         for tag in &sharing.upstream_tags {
             if !config["outbounds"].as_array().is_some_and(|outbounds| {
                 outbounds

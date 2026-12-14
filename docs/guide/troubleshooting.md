@@ -1,8 +1,8 @@
 # Troubleshooting
 
-Start with the smallest failing case: one app, one destination and the route you
-expected it to use. Avoid changing capture, DNS and server settings together;
-you otherwise lose the information needed to tell which change helped.
+If possible, **save evidence before restarting**. Note the time, app, destination and expected output. Make one fresh connection, check the relevant filter’s **Traffic log**, then use **Help → Application logs**, select **All** for both sources and levels, and choose **Save diagnostics…**. A restart may restore connectivity and erase the observations that explain the failure.
+
+A route in the log proves the router made a decision. DNS resolution, the connection to the exit, a TLS handshake or the remote application can still fail after that decision.
 
 ## Find the failing part of the path
 
@@ -19,6 +19,18 @@ you otherwise lose the information needed to tell which change helped.
 Check finds graph problems, Validate checks the generated configuration, outbound
 tests exercise a server path, and a real app request checks capture plus routing.
 A Windows “Internet available” indicator is not a substitute for these checks.
+
+## Routing stopped or keeps recovering
+
+Check the routing state in **Service → Run graph**. The Windows service can be running while routing is stopped. If recovery is active, inspect the reported uplink and adapter. After sleep or an interface change, an explicitly selected interface may be temporarily unavailable. Restore it or choose a working one. **Stop** cancels the current routing intent.
+
+For a managed graph, click the Pool indicator to distinguish a failed refresh from failed routing. A check that retains a previous delivery does not imply that routing was started. See [Pool recovery](join-pool.md#when-a-delivery-cannot-be-used).
+
+## Why are there two attribution processes?
+
+With sharing enabled, one **wayrill-attribution.exe** handles local process attribution and timezone requests. The ICS keeper can run another copy for Windows sharing operations. Adding rules or filters does not create another process observer.
+
+**wayrill-tun.exe** runs the graph when regular TUN, ICS TUN or both are active. A packet helper serves each adapter. **xray.exe** can also appear during tests and validation. When investigating load, record process names, memory and handle counts during the problem and after new connections subside. A torrent can have many pending connections even at a low data rate.
 
 ## Rebuild after a failed recovery
 
@@ -98,8 +110,7 @@ filters, each with **All** at the top. Reset filters when you need the full view
 The window updates while open; Pause freezes the display while collection
 continues. Resume shows the latest retained entries from the bounded history.
 
-Xray messages are collected by the networking service and sharing components;
-look here rather than searching for a separate `xray.log` beside the executable.
+The networking service collects Xray messages. Look here for core output. You do not need a separate `xray.log` beside the executable.
 The default core log level is warning. For a specific investigation, change
 **Settings → General settings… → Core, routing & policy → Core log level**, save
 and Apply. Restore a quieter level afterward if detailed logs are no longer
@@ -114,6 +125,17 @@ are available even when the service connection is unavailable.
 | --- | --- |
 | Desktop | `%LOCALAPPDATA%\app.wayrill.desktop\Logs` |
 | Networking service and sharing | `%ProgramData%\Wayrill\Logs` |
+
+If routing drops and then recovers, choose **All** under **Sources** and click
+**Open crash folder**. Look in `%ProgramData%\Wayrill\Logs\Crashes` for a
+report from the time of the interruption. Selecting only desktop entries opens
+the desktop crash folder instead.
+
+The service, sharing worker and desktop each keep their eight newest reports,
+separate from the rotating logs. A core crash report can include memory
+counters, an exit code and the beginning and end of a runtime stack trace.
+**Save diagnostics…** excludes these files. Review the relevant report
+before sharing it.
 
 Logs rotate, and the installation owner can read the service logs. Protected
 profiles remain restricted. Logs and exported configuration are different:

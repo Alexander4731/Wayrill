@@ -3,8 +3,8 @@ use crate::display_names::DisplayNames;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use wayrill_protocol::{ApiError, Result};
@@ -325,7 +325,6 @@ struct Row {
     outbound: String,
     blocked: bool,
     balancer: Option<String>,
-    selection: OnceLock<Selection>,
     trail: Arc<Vec<Hop>>,
     connection_id: Option<String>,
     transport: &'static str,
@@ -336,10 +335,6 @@ struct Row {
     weight: usize,
 }
 impl Row {
-    fn outbound(&self) -> &str {
-        self.selection.get().map_or(&self.outbound, |s| &s.outbound)
-    }
-
     fn companion_path(&self) -> impl Iterator<Item = CompanionHop<'_>> {
         self.trail.iter().take(8).map(|hop| CompanionHop {
             filter_id: &hop.filter_id,
@@ -359,51 +354,6 @@ struct CompanionHop<'a> {
     output: &'a str,
 }
 
-struct Selection {
-    outbound: String,
-    blocked: bool,
-}
-enum RelayObservation {
-    Rule(Weak<Row>),
-    Selection(Selection),
-}
-#[derive(Default)]
-struct RelayObservations {
-    by_id: HashMap<Arc<str>, Option<RelayObservation>>,
-    order: VecDeque<Arc<str>>,
-}
-impl RelayObservations {
-    fn record(&mut self, id: &str, next: RelayObservation) -> Option<u64> {
-        if let Some(previous) = self.by_id.get_mut(id) {
-            let pair = match (previous.as_ref(), &next) {
-                (Some(RelayObservation::Rule(_)), RelayObservation::Selection(_))
-                | (Some(RelayObservation::Selection(_)), RelayObservation::Rule(_)) => {
-                    previous.take()
-                }
-                _ => None,
-            };
-            match (pair, next) {
-                (Some(RelayObservation::Rule(row)), RelayObservation::Selection(selection))
-                | (Some(RelayObservation::Selection(selection)), RelayObservation::Rule(row)) => {
-                    let row = row.upgrade()?;
-                    row.selection.set(selection).ok()?;
-                    return Some(row.id);
-                }
-                _ => {}
-            }
-            return None;
-        }
-        if self.order.len() == CAPACITY {
-            if let Some(old) = self.order.pop_front() {
-                self.by_id.remove(&old);
-            }
-        }
-        let id: Arc<str> = id.into();
-        self.order.push_back(id.clone());
-        self.by_id.insert(id, Some(next));
-        None
-    }
-}
 #[derive(Default)]
 struct State {
     session: Option<Session>,
@@ -414,7 +364,6 @@ struct State {
     expired_through: u64,
     bytes: usize,
     rows: VecDeque<Arc<Row>>,
-    late_selections: VecDeque<(u64, u64)>,
     // Retain one last host decision per destination independently of log churn.
     // Shared clients must neither replace nor evict this Companion history.
     // Both stores have explicit row and byte bounds.
@@ -422,7 +371,6 @@ struct State {
     known_order: BTreeMap<u64, Arc<str>>,
     known_bytes: usize,
     seen: HashSet<Arc<(u32, String)>>,
-    relays: RelayObservations,
 }
 #[derive(Default)]
 pub struct Log {
@@ -438,7 +386,6 @@ impl Log {
             }
         }
         state.previous_sessions.clear();
-        state.relays = RelayObservations::default();
         state.collecting = session.is_some();
         state.session = session;
     }
@@ -477,7 +424,7 @@ impl Log {
         }
     }
     /// Consume monitored Info messages before the generic core-log event/tail.
-    /// Keep dispatcher decisions and their authenticated relay selections.
+    /// Keep the actual selection made by the routing core.
     #[cfg(test)]
     fn ingest(&self, generation: u64, text: &str) -> bool {
         self.ingest_from(generation, 0, "Xray", text)
@@ -495,37 +442,6 @@ impl Log {
         let mut state = self.state.lock().unwrap();
         if !state.collecting {
             return state.monitored.contains(&generation);
-        }
-        if source == "Xray" {
-            if let Some((id, tag)) = relay_selection(text) {
-                if let Some(session) = state
-                    .session
-                    .as_ref()
-                    .filter(|s| s.generation == generation)
-                {
-                    let outbound = session.outbound_name(tag);
-                    if printable(outbound, 160) {
-                        let selection = Selection {
-                            outbound: outbound.to_owned(),
-                            blocked: session.blocked.contains(tag),
-                        };
-                        if let Some(row_id) = state
-                            .relays
-                            .record(id, RelayObservation::Selection(selection))
-                        {
-                            // Already displayed rows can acquire their final outbound later.
-                            state.sequence += 1;
-                            let sequence = state.sequence;
-                            state.late_selections.push_back((sequence, row_id));
-                            if state.late_selections.len() > CAPACITY {
-                                let (expired, _) = state.late_selections.pop_front().unwrap();
-                                state.expired_through = state.expired_through.max(expired);
-                            }
-                        }
-                    }
-                }
-                return true;
-            }
         }
         let Some(decision) = decision(text) else {
             return state.monitored.contains(&generation);
@@ -552,19 +468,12 @@ impl Log {
         {
             return true;
         }
-        let relay = route.balanced
-            && matches!(source, "TUN" | "ICS TUN")
-            && decision.outbound.starts_with("wtr-p-");
-        let outbound = if relay || decision.outbound.starts_with("wtr-") && source != "Xray" {
-            session.outbound_name(&route.target)
-        } else {
-            session.outbound_name(decision.outbound)
-        }
-        .to_owned();
+        let source = if decision.shared { "ICS TUN" } else { source };
+        let outbound = session.outbound_name(decision.outbound).to_owned();
         let balancer = route
             .balanced
             .then(|| session.outbound_name(&route.target).to_owned());
-        let application_match = if source == "TUN" && !route.shared {
+        let application_match = if matches!(source, "TUN" | "Xray") && !route.shared {
             application_match(&route.application_predicates, decision.application_proof)
         } else {
             None
@@ -590,8 +499,6 @@ impl Log {
             + companion.as_ref().map_or(0, |(host, _)| host.len())
             + outbound.len()
             + balancer.as_ref().map_or(0, String::len)
-            // Reserve room for a member name arriving after this row.
-            + usize::from(relay) * (160 * 4)
             + route.weight
             + text.len()
             + application_bytes
@@ -608,7 +515,6 @@ impl Log {
             blocked: session.blocked.contains(decision.outbound)
                 || session.blocked.contains(&route.target),
             balancer,
-            selection: OnceLock::new(),
             trail: route.trail.clone(),
             connection_id: decision
                 .session_id
@@ -626,11 +532,6 @@ impl Log {
         state.sequence = row.id;
         state.bytes += weight;
         let row = Arc::new(row);
-        if let Some(id) = decision.relay_id.filter(|_| relay) {
-            let _ = state
-                .relays
-                .record(id, RelayObservation::Rule(Arc::downgrade(&row)));
-        }
         if let Some((host, _)) = &row.companion {
             if let Some(old) = state.known.insert(host.clone(), row.clone()) {
                 state.known_bytes -= old.weight;
@@ -713,7 +614,7 @@ impl Log {
             "stopped"
         };
         let belongs = |row: &Row| row.trail.iter().position(|hop| hop.filter_id == filter);
-        let mut rows: Vec<_> = state
+        let rows: Vec<_> = state
             .rows
             .iter()
             .rev()
@@ -721,30 +622,10 @@ impl Log {
             .filter_map(|row| Some((row.clone(), belongs(row)?)))
             .take(PAGE)
             .collect();
-        if let Some(after) = after.filter(|_| rows.len() < PAGE) {
-            rows.extend(
-                state
-                    .late_selections
-                    .iter()
-                    .rev()
-                    .take_while(|(sequence, _)| *sequence > after)
-                    .filter_map(|&(_, id)| {
-                        // New rows already appear above. Skip edits of evicted rows.
-                        if id > after || oldest.is_none_or(|oldest| id < oldest) {
-                            return None;
-                        }
-                        let index = state.rows.partition_point(|row| row.id < id);
-                        let row = state.rows.get(index).filter(|row| row.id == id)?;
-                        Some((row.clone(), belongs(row)?))
-                    }),
-            );
-            rows.sort_unstable_by_key(|(row, _)| std::cmp::Reverse(row.id));
-            rows.truncate(PAGE);
-        }
         drop(state);
         let rows: Vec<_> = rows.into_iter().rev().map(|(row, index)| {
             let hop = &row.trail[index];
-            let mut item = json!({"id":row.id.to_string(),"timestampMs":row.timestamp,"revision":row.revision,"destination":row.destination,"outbound":row.outbound(),"output":hop.output,"outputId":hop.output_id,"rule":hop.rule,"ruleId":hop.rule_id,"connectionId":row.connection_id,"transport":row.transport,"source":row.source});
+            let mut item = json!({"id":row.id.to_string(),"timestampMs":row.timestamp,"revision":row.revision,"destination":row.destination,"outbound":row.outbound,"output":hop.output,"outputId":hop.output_id,"rule":hop.rule,"ruleId":hop.rule_id,"connectionId":row.connection_id,"transport":row.transport,"source":row.source});
             if let Some(balancer) = &row.balancer {
                 item["balancer"] = json!(balancer);
             }
@@ -799,13 +680,7 @@ impl Log {
             if *epoch != (row.generation, row.revision) {
                 continue;
             }
-            // A late selection must supply both the action and the member together.
-            let (outbound, blocked) = row
-                .selection
-                .get()
-                .map_or((row.outbound.as_str(), row.blocked), |s| {
-                    (s.outbound.as_str(), s.blocked)
-                });
+            let (outbound, blocked) = (row.outbound.as_str(), row.blocked);
             if matches.routes.iter().any(|(other, name, block, p)| {
                 *name == outbound
                     && p == port
@@ -851,7 +726,7 @@ pub(crate) struct Decision<'a> {
     transport: &'static str,
     session_id: Option<u32>,
     application_proof: Option<&'a str>,
-    relay_id: Option<&'a str>,
+    shared: bool,
 }
 // Only the timestamp, severity and session may precede a dispatcher observation.
 fn dispatcher_message<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
@@ -861,14 +736,6 @@ fn dispatcher_message<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a s
             .chars()
             .all(|c| c.is_ascii_digit() || "/:. []Info".contains(c)))
     .then_some((prefix, message))
-}
-fn valid_relay_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-fn relay_selection(text: &str) -> Option<(&str, &str)> {
-    let (_, message) = dispatcher_message(text, " app/dispatcher: Wayrill relay selected: [")?;
-    let (id, tag) = message.strip_suffix(']')?.split_once("] [")?;
-    (valid_relay_id(id) && printable(tag, 160)).then_some((id, tag))
 }
 pub(crate) fn decision(text: &str) -> Option<Decision<'_>> {
     let (prefix, message) = dispatcher_message(text, " app/dispatcher: Hit route rule: [")?;
@@ -882,10 +749,9 @@ pub(crate) fn decision(text: &str) -> Option<Decision<'_>> {
         }
         _ => (tail, None),
     };
-    let (target, relay_id) = match target.rsplit_once("\twayrill-relay=") {
-        Some((target, id)) if valid_relay_id(id) => (target, Some(id)),
-        _ => (target, None),
-    };
+    let (target, shared) = target
+        .strip_suffix("\twayrill-ics")
+        .map_or((target, false), |s| (s, true));
     let target = target.strip_suffix(']')?;
     let (transport, destination) = if let Some(destination) = target.strip_prefix("tcp:") {
         ("tcp", destination)
@@ -914,7 +780,7 @@ pub(crate) fn decision(text: &str) -> Option<Decision<'_>> {
         transport,
         session_id,
         application_proof,
-        relay_id,
+        shared,
     })
 }
 
@@ -1421,11 +1287,11 @@ mod tests {
         format!("2026/10/13 12:01:02.123 [Info] [345] app/dispatcher: Hit route rule: [{tag}] so taking detour [{outbound}] for [{destination}]\r\n")
     }
     #[test]
-    fn actual_decision_retains_every_filter_and_hides_tun_relay() {
+    fn actual_decision_retains_every_filter() {
         let log = Log::default();
         let mut config = config();
         log.begin(instrument(&mut config, &names(), 1, 7));
-        assert!(log.ingest_from(1, 100, "TUN", &line(1, "tcp:[2001:db8::1]:443", "wtr-3")));
+        assert!(log.ingest_from(1, 100, "TUN", &line(1, "tcp:[2001:db8::1]:443", "direct")));
         for filter in ["parent", "child"] {
             let snapshot = log.snapshot(filter, "test");
             assert_eq!(snapshot["rows"][0]["destination"], "[2001:db8::1]:443");
@@ -1440,7 +1306,7 @@ mod tests {
         assert_eq!(log.snapshot("missing", "test")["state"], "unconfigured");
     }
     #[test]
-    fn policy_selection_follows_the_flow_across_cores_in_either_order() {
+    fn shared_policy_selection_keeps_actual_member_out_of_host_history() {
         let log = Log::default();
         let mut names = names();
         names.outbound.insert("group".into(), "Auto US".into());
@@ -1451,21 +1317,17 @@ mod tests {
             json!({"domain":["domain:example.org"],"balancerTag":"group"});
         log.begin(instrument(&mut config, &names, 1, 7));
 
-        let worker = |id| {
-            let rule = line(1, "tcp:example.org:443", "wtr-p-a");
-            format!("{}\twayrill-relay={id}", rule.trim_end())
+        let shared = |outbound| {
+            format!(
+                "{}\twayrill-ics",
+                line(1, "tcp:example.org:443", outbound).trim_end()
+            )
         };
-        let selection = |id, tag| {
-            format!("2026/10/13 12:01:02.123 [Info] [345] app/dispatcher: Wayrill relay selected: [{id}] [{tag}]")
-        };
-        log.ingest_from(1, 101, "TUN", &worker("first"));
-        log.ingest_from(1, 201, "Xray", &selection("second", "block"));
-        log.ingest_from(1, 102, "ICS TUN", &worker("second"));
-        log.ingest_from(2, 202, "Xray", &selection("first", "block"));
+        log.ingest_from(1, 201, "Xray", &shared("member"));
         let before = log.snapshot("parent", "test");
-        assert_eq!(before["rows"][0]["outbound"], "Auto US");
-        log.ingest_from(1, 201, "Xray", &selection("first", "member"));
-        log.ingest_from(1, 201, "Xray", &selection("first", "block"));
+        let companion = log.companion(&BTreeSet::from(["example.org".into()]), "test", 0);
+        assert_eq!(companion["hosts"][0]["matches"], json!([]));
+        log.ingest_from(1, 201, "Xray", &shared("block"));
         log.ingest(1, &line(1, "tcp:example.org:443", "member"));
 
         let snapshot = log.snapshot("parent", "test");
@@ -1477,7 +1339,8 @@ mod tests {
         assert_eq!(rows[2]["outbound"], "US server");
         let delta = log.page("parent", "test", before["cursor"].as_str());
         assert_eq!(delta["reset"], false);
-        assert_eq!(delta["rows"], json!([rows[0], rows[2]]));
+        assert_eq!(rows[0]["source"], "ICS TUN");
+        assert_eq!(delta["rows"], json!([rows[1], rows[2]]));
         let idle = log.page("parent", "test", delta["cursor"].as_str());
         assert_eq!(idle["reset"], false);
         assert_eq!(idle["rows"], json!([]));

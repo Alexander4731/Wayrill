@@ -16,27 +16,11 @@ pub struct Control {
     pub config: Arc<Value>,
     address: SocketAddr,
     password: String,
-    rules: Vec<Value>,
-    pub(crate) metrics: Option<crate::traffic::MetricsEndpoint>,
+    rule: Value,
     observation: Arc<OnceLock<crate::observation::GroupPlan>>,
 }
 impl Control {
     pub fn new(config: &Value) -> Result<Self> {
-        Self::with_metrics(config, false)
-    }
-    pub(crate) fn for_worker(config: &Value) -> Result<Self> {
-        let observe_dns = config["dns"]["servers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|server| {
-                server["id"]
-                    .as_str()
-                    .is_some_and(crate::traffic::is_resolver_id)
-            });
-        Self::with_metrics(config, observe_dns)
-    }
-    fn with_metrics(config: &Value, observe_dns: bool) -> Result<Self> {
         let socket = crate::sockets::reserve_loopback(config)?;
         let address = socket
             .local_addr()
@@ -53,26 +37,16 @@ impl Control {
         if !run["routing"]["rules"].is_array() {
             run["routing"]["rules"] = json!([]);
         }
-        let mut rules = Vec::with_capacity(2);
-        let metrics = observe_dns.then(|| {
-            let metrics_tag = format!("{tag}-m");
-            run["stats"] = json!({});
-            run["metrics"] = json!({"tag":metrics_tag});
-            rules.push(json!({"type":"field","inboundTag":[inbound],
-                "domain":[format!("full:{}", crate::traffic::METRICS_HOST)],"outboundTag":metrics_tag}));
-            crate::traffic::MetricsEndpoint::new(address, password.clone())
-        });
-        rules.push(json!({"type":"field","inboundTag":[inbound],"outboundTag":tag}));
+        let rule = json!({"type":"field","inboundTag":[inbound],"outboundTag":tag});
         run["routing"]["rules"]
             .as_array_mut()
             .unwrap()
-            .splice(..0, rules.iter().cloned());
+            .insert(0, rule.clone());
         Ok(Self {
             config: Arc::new(run),
             address,
             password,
-            rules,
-            metrics,
+            rule,
             observation: Arc::default(),
         })
     }
@@ -90,7 +64,7 @@ impl Control {
         routing["rules"]
             .as_array_mut()
             .unwrap()
-            .splice(..0, self.rules.iter().cloned());
+            .insert(0, self.rule.clone());
         routing
     }
     pub fn call(
@@ -120,6 +94,8 @@ impl Control {
             None,
             0,
             native::TunOptions {
+                packets: None,
+                sharing: None,
                 metadata: None,
                 dns: native::DnsIpc::default(),
                 reuse_settings: false,
@@ -296,7 +272,7 @@ fn same_dns_routes(a: &Value, b: &Value) -> bool {
 pub fn main_routing(
     protected: &Value,
     local_rules: &[Value],
-    relays: Vec<Value>,
+    private_rules: Vec<Value>,
     next: &Value,
     current: &Value,
 ) -> Value {
@@ -311,7 +287,7 @@ pub fn main_routing(
     }
     let mut rules = vec![protected.clone()];
     rules.extend_from_slice(local_rules);
-    rules.extend(relays);
+    rules.extend(private_rules);
     rules.extend(routing["rules"].as_array().cloned().unwrap_or_default());
     routing["rules"] = json!(rules);
     routing
@@ -403,18 +379,18 @@ mod tests {
         let policy = crate::loopback::Policy::apply(&mut current, "Loopback").unwrap();
         let next = json!({"routing":{"balancers":[{"tag":"pool","selector":[""]}],"rules":[{"ip":["127.0.0.1"],"outboundTag":"deny"}]}});
         let protected = json!({"inboundTag":["telemetry"],"outboundTag":"metrics"});
-        let relay = json!({"inboundTag":["tun-relay"],"outboundTag":"proxy"});
+        let scope = json!({"inboundTag":["tun-scope"],"outboundTag":"proxy"});
         let routing = main_routing(
             &protected,
             policy.rules(),
-            vec![relay.clone()],
+            vec![scope.clone()],
             &next,
             &current,
         );
         let rules = routing["rules"].as_array().unwrap();
         assert_eq!(rules[0], protected);
         assert_eq!(&rules[1..1 + policy.rules().len()], policy.rules());
-        assert_eq!(rules[rules.len() - 2], relay);
+        assert_eq!(rules[rules.len() - 2], scope);
         assert_eq!(rules.last().unwrap()["outboundTag"], "deny");
         assert_eq!(routing["balancers"][0]["selector"], json!(["p"]));
     }
@@ -437,7 +413,7 @@ mod tests {
         let c =
             Control::new(&json!({"inbounds":[],"outbounds":[],"routing":{"rules":[]}})).unwrap();
         let r = c.routing(&json!({"rules":[{"network":"tcp,udp","outboundTag":"block"}]}));
-        assert_eq!(r["rules"][0], c.rules[0]);
+        assert_eq!(r["rules"][0], c.rule);
         assert_eq!(r["rules"][1]["outboundTag"], "block");
         assert!(c.config["api"].get("listen").is_none());
         assert_eq!(c.config["api"]["services"], json!(["RoutingService"]));

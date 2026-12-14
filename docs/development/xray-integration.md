@@ -6,11 +6,9 @@ upstream status and verification requirements. Reconcile it whenever the custom
 core or its upstream base changes.
 
 The current base is Xray v26.11.9, commit
-`676eaf66f8f05d4d558ee7a74b4736623d3feeb9`. Both packaged cores are audited
-source builds. The main core is not the unmodified upstream release executable.
+`676eaf66f8f05d4d558ee7a74b4736623d3feeb9`. The installer contains two builds with different entry points. A graph without TUN runs in `xray.exe`. When either TUN input is present, a single `wayrill-tun.exe` runs the graph, including any ordinary proxy listeners. Tests and validation can run separate temporary processes. Both builds include Wayrill integrations.
 `service/dependencies.json` pins the base source archive, patches, initializer
-files, Go toolchain and main executable. The private worker has its own integrity
-manifest. [Core defaults](core-defaults.md) records the generated schema/defaults
+files, Go toolchain and main executable. The TUN router has its own integrity manifest. [Core defaults](core-defaults.md) records the generated schema/defaults
 audit and the current main executable hash.
 
 Both cores require the pinned **Go 1.27.3** toolchain. The base retains the
@@ -58,8 +56,8 @@ stalled fingerprinted XHTTP dials. Shared mapping RPCs use reusable
 authenticated local gRPC connections. Their protobuf schema comes from the
 general FakeDNS proposal, while endpoint
 injection, authentication and process health remain Wayrill-owned. The initializer reads receive/send sizes supplied by the graph through
-Xray’s existing environment map; it contains no buffer-size default. Global
-defaults owns the app preset; absent/zero sizes retain Windows defaults. Outbound changes use a validated configuration and guarded core restart;
+Xray’s existing environment map; it contains no buffer-size default. General settings
+provides the preset. Absent or zero sizes retain Windows defaults. Outbound changes use a validated configuration and guarded core restart;
 the build does not carry the experimental outbound replacement API or its extra
 loopback listener. Rule-only updates use the upstream RoutingService through a
 private, password-authenticated loopback SOCKS input routed to commander. This

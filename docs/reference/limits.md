@@ -1,6 +1,6 @@
 # Configuration sizes and limits
 
-The first beta supports large subscriptions, but the library, visible graph and
+Wayrill supports large subscriptions, but the library, visible graph and
 executed Xray configuration have different limits. Keep a large server set in
 Stash and select candidates with a policy group instead of adding thousands of
 cards to the canvas.

@@ -1,8 +1,7 @@
 //! Own the public ICS adapter beyond the coordinator's lifetime. The only IPC is
 //! bounded inherited pipes; coordinator EOF suspends sharing before releasing it.
 //! No external command, path, driver operation or remote outbound is accepted.
-use super::{add_routes, clients, scoped_token, shared_gateway, sharing, wait_started, Adapter};
-use crate::events::Events;
+use super::{add_routes, clients, shared_gateway, sharing, wait_started, Adapter};
 use crate::native::{self, CoreProcess, Handle};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,7 +11,7 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{mpsc, Arc},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use wayrill_protocol::{ApiError, Result};
@@ -75,11 +74,10 @@ struct Request {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Start {
     options: sharing::Options,
-    worker: Value,
+    settings: Value,
+    packets: [usize; 2],
     host_index: Option<u32>,
     host_ipv6: bool,
-    fake_dns: Option<String>,
-    resolver_auth: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,11 +92,8 @@ struct Rename {
 #[serde(deny_unknown_fields)]
 struct ReplaceWorker {
     options: sharing::Options,
-    worker: Value,
-    #[serde(rename = "fakeDns")]
-    fake_dns: Option<String>,
-    #[serde(rename = "resolverAuth")]
-    resolver_auth: Option<String>,
+    settings: Value,
+    packets: [usize; 2],
 }
 
 /// Every completion carries an observation, independent of whether the command
@@ -139,8 +134,6 @@ struct State {
     adapter_id: Option<String>,
     interface_index: Option<u32>,
     sharing: sharing::Status,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dns_metrics: Option<crate::traffic::MetricsEndpoint>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,11 +178,9 @@ pub(super) struct Client {
     // A timeout/lost reply is not a new native observation. Keep the last
     // identity but expose the uncertain outcome until a correlated completion.
     uncertain: Option<ApiError>,
-    events: Arc<Events>,
-    generation: u64,
 }
 impl Client {
-    pub(super) fn spawn(events: Arc<Events>, generation: u64) -> Result<Self> {
+    pub(super) fn spawn() -> Result<Self> {
         let exe =
             std::env::current_exe().map_err(|e| ApiError::io("Locate recovery component", e))?;
         let mut child = Command::new(&exe)
@@ -268,8 +259,6 @@ impl Client {
             draining: false,
             state: None,
             uncertain: None,
-            events,
-            generation,
         })
     }
     fn exited(&mut self) -> Result<bool> {
@@ -321,6 +310,22 @@ impl Client {
         }
     }
     pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_inner(method, params, None)
+    }
+    pub(super) fn attach(
+        &mut self,
+        method: &str,
+        params: Value,
+        packets: native::PacketEnds,
+    ) -> Result<()> {
+        self.call_inner(method, params, Some(packets)).map(drop)
+    }
+    fn call_inner(
+        &mut self,
+        method: &str,
+        params: Value,
+        packets: Option<native::PacketEnds>,
+    ) -> Result<Value> {
         if self.draining {
             return Err(failure(
                 "The sharing owner is draining; no new command was submitted.",
@@ -329,7 +334,7 @@ impl Client {
         // A timeout is not cancellation. Observe the outstanding operation
         // before submitting another request to this native owner.
         self.observe_in_flight()?;
-        let completion = match self.exchange(method, params) {
+        let completion = match self.exchange(method, params, packets) {
             Ok(completion) => completion,
             Err(error) => {
                 self.uncertain = Some(error.clone());
@@ -338,23 +343,7 @@ impl Client {
         };
         self.state = Some(completion.state);
         self.uncertain = None;
-        let mut value = completion.outcome?;
-        if let Some(rows) = value.as_object_mut().and_then(|v| v.remove("routing")) {
-            let rows = rows
-                .as_array()
-                .filter(|rows| rows.len() <= 1000)
-                .ok_or_else(|| failure("Invalid sharing routing log."))?;
-            for row in rows {
-                let line = row
-                    .as_str()
-                    .filter(|s| s.len() <= 8192)
-                    .ok_or_else(|| failure("Invalid sharing routing decision."))?;
-                let origin = self.core_pid().unwrap_or(self.child.id());
-                self.events
-                    .routing
-                    .ingest_from(self.generation, origin, "ICS TUN", line);
-            }
-        }
+        let value = completion.outcome?;
         if matches!(method, "stop" | "keep") {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !self.exited()? {
@@ -393,11 +382,23 @@ impl Client {
         }
         Err(self.uncertain.clone().unwrap_or_else(|| failure("The previous sharing operation has not completed; its native ownership was retained.")))
     }
-    fn exchange(&mut self, method: &str, params: Value) -> Result<Completion> {
+    fn exchange(
+        &mut self,
+        method: &str,
+        mut params: Value,
+        packets: Option<native::PacketEnds>,
+    ) -> Result<Completion> {
         if self.exited()? {
             return Err(failure(
                 "Sharing recovery component ended. Inspect recovery before restarting.",
             ));
+        }
+        if let Some(ends) = packets {
+            // Check the frame budget before transferring ownership to the keeper.
+            if params.to_string().len() + 256 >= wayrill_protocol::MAX_FRAME {
+                return Err(failure("Sharing request exceeds capacity."));
+            }
+            params["packets"] = json!(ends.send_to(&self.child)?);
         }
         self.next_id += 1;
         let id = self.next_id;
@@ -435,25 +436,8 @@ impl Client {
     pub(super) fn pid(&self) -> u32 {
         self.child.id()
     }
-    pub(super) fn replace_worker(
-        &mut self,
-        worker: Value,
-        options: &sharing::Options,
-        generation: u64,
-        dns: native::DnsIpc<'_>,
-    ) -> Result<()> {
-        self.call(
-            "replaceWorker",
-            json!({"worker":worker,"options":options,"fakeDns":dns.fakedns,"resolverAuth":dns.resolver_auth}),
-        )?;
-        self.generation = generation;
-        Ok(())
-    }
     pub(super) fn core_pid(&self) -> Option<u32> {
         self.state.as_ref()?.pid
-    }
-    pub(super) fn dns_metrics(&self) -> Option<crate::traffic::MetricsEndpoint> {
-        self.state.as_ref()?.dns_metrics.clone()
     }
     pub(super) fn interface_index(&self) -> Option<u32> {
         self.state.as_ref()?.interface_index
@@ -501,17 +485,16 @@ struct Runtime {
     data: PathBuf,
     advertiser: Option<clients::Advertiser>,
     poll_failure: Option<ApiError>,
-    worker: Option<Value>,
-    control: Option<crate::live::Control>,
+    settings: Option<Value>,
     options: Option<sharing::Options>,
 }
 impl Runtime {
     fn start(&mut self, start: Start) -> Result<Value> {
+        let packets = native::PacketEnds::received(start.packets)?;
         if self.adapter.is_some() {
             return Err(failure("Sharing capture already exists."));
         }
-        validate_worker(&start.worker)?;
-        validate_dns_ipc(start.fake_dns.as_deref(), start.resolver_auth.as_deref())?;
+        validate_settings(&start.settings)?;
         if !sharing::valid_options(&start.options) {
             return Err(failure("Invalid sharing selection."));
         }
@@ -540,37 +523,18 @@ impl Runtime {
         let uplink = self.sharing.selection(&start.options)?;
         let exe = self.root.join("xray/xray.exe");
         native::verify_hash(&exe, native::XRAY_SHA)?;
-        let worker_exe = super::worker_executable(&self.root)?;
-        let name = super::adapter_name(&start.worker["inbounds"][0]["settings"], true)?;
+        let name = super::adapter_name(&start.settings, true)?;
         let mut adapter = super::adapters::Store::new(&self.data).acquire(
             &exe,
             super::adapters::Kind::Ics,
             name,
         )?;
-        let mut worker = start.worker;
-        worker["inbounds"][0]["settings"]["name"] = json!(adapter.name);
-        worker["inbounds"][0]["settings"]["gateway"] = json!([format!("{}/32", shared_gateway()?)]);
-        worker["inbounds"][0]["settings"]["autoOutboundsInterface"] = json!(uplink);
-        let original_settings = worker["inbounds"][0]["settings"].clone();
-        let reused = adapter.prepare_configuration(&original_settings, false)?;
-        let control = crate::live::Control::for_worker(&worker)?;
-        let core = native::spawn_tun_with_token(
-            &worker_exe,
-            scoped_token()?,
-            &control.config,
-            "run -format json -config stdin:",
-            None,
-            0,
-            native::TunOptions {
-                metadata: None,
-                dns: native::DnsIpc {
-                    fakedns: start.fake_dns.as_deref(),
-                    resolver_auth: start.resolver_auth.as_deref(),
-                },
-                reuse_settings: reused,
-                assets: exe.parent().unwrap(),
-            },
-        )?;
+        let mut settings = start.settings;
+        settings["name"] = json!(adapter.name);
+        settings["gateway"] = json!([format!("{}/32", shared_gateway()?)]);
+        settings["autoOutboundsInterface"] = json!(uplink);
+        let reused = adapter.prepare_configuration(&settings, false)?;
+        let core = super::launch_adapter(&exe, &adapter, &settings, reused, packets, None, 0)?;
         wait_started(&core)?;
         adapter.track_routes(vec![super::configuration::CaptureRoute::on_link(
             "0.0.0.0".parse().unwrap(),
@@ -589,22 +553,20 @@ impl Runtime {
         self.core = Some(core);
         self.host_index = start.host_index;
         self.host_luid = host_luid;
-        self.worker = Some(worker);
-        self.control = Some(control);
         self.options = Some(start.options.clone());
         self.sharing
             .move_to(&uplink, &guid, start.host_ipv6, start.options.ipv6)?;
         self.adapter
             .as_mut()
             .unwrap()
-            .remember_configuration(&original_settings)?;
+            .remember_configuration(&settings)?;
+        self.settings = Some(settings);
         Ok(self.status())
     }
     fn can_replace(&mut self) -> Result<Value> {
         self.poll()?;
-        let compatible = match (&self.adapter, &self.worker, &self.core) {
-            (Some(adapter), Some(worker), Some(_)) => {
-                let settings = &worker["inbounds"][0]["settings"];
+        let compatible = match (&self.adapter, &self.settings, &self.core) {
+            (Some(adapter), Some(settings), Some(_)) => {
                 adapter.identity_ready()?
                     && super::reusable_settings(settings, settings)
                     && super::configuration::ready(adapter.index, settings)?
@@ -622,19 +584,15 @@ impl Runtime {
         adapter.check_name(&next.name)?;
         if !next.check_only {
             adapter.rename(&next.name)?;
-            if let Some(worker) = &mut self.worker {
-                worker["inbounds"][0]["settings"]["name"] = json!(next.name);
-            }
-            if let Some(control) = &mut self.control {
-                Arc::make_mut(&mut control.config)["inbounds"][0]["settings"]["name"] =
-                    json!(next.name);
+            if let Some(settings) = &mut self.settings {
+                settings["name"] = json!(next.name);
             }
         }
         Ok(self.status())
     }
     fn replace_worker(&mut self, next: ReplaceWorker) -> Result<Value> {
-        validate_worker(&next.worker)?;
-        validate_dns_ipc(next.fake_dns.as_deref(), next.resolver_auth.as_deref())?;
+        let packets = native::PacketEnds::received(next.packets)?;
+        validate_settings(&next.settings)?;
         if !same_sharing(self.options.as_ref(), &next.options) {
             return Err(failure(
                 "Worker replacement cannot change Windows sharing topology.",
@@ -646,134 +604,42 @@ impl Runtime {
             .as_ref()
             .ok_or_else(|| failure("Owned sharing adapter is missing."))?;
         let old = self
-            .worker
+            .settings
             .as_ref()
             .ok_or_else(|| failure("Sharing worker has no configuration checkpoint."))?;
-        let mut worker = next.worker;
-        if !adapter.identity_ready()?
-            || super::adapter_name(&worker["inbounds"][0]["settings"], true)? != adapter.name
-        {
+        let mut settings = next.settings;
+        if !adapter.identity_ready()? || super::adapter_name(&settings, true)? != adapter.name {
             return Err(failure(
                 "Sharing adapter identity changed; full reconfiguration is required.",
             ));
         }
-        retain_worker_settings(
-            &mut worker["inbounds"][0]["settings"],
-            &old["inbounds"][0]["settings"],
-            &adapter.name,
-            &uplink,
-        );
-        if !super::reusable_settings(
-            &old["inbounds"][0]["settings"],
-            &worker["inbounds"][0]["settings"],
-        ) || !super::configuration::ready(adapter.index, &old["inbounds"][0]["settings"])?
+        retain_worker_settings(&mut settings, old, &adapter.name, &uplink);
+        if !super::reusable_settings(old, &settings)
+            || !super::configuration::ready(adapter.index, old)?
         {
             return Err(failure(
                 "Sharing adapter settings changed; full reconfiguration is required.",
             ));
         }
-        let worker_exe = super::worker_executable(&self.root)?;
-        let token = scoped_token()?;
-        let control = crate::live::Control::for_worker(&worker)?;
         // Keep the owned adapter, journal, native roles and advertiser alive.
         // A failed replacement leaves ownership available for coordinator rollback.
         if let Some(core) = self.core.take() {
             core.stop()?;
         }
-        let core = native::spawn_tun_with_token(
-            &worker_exe,
-            token,
-            &control.config,
-            "run -format json -config stdin:",
+        let core = super::launch_adapter(
+            &self.root.join("xray/xray.exe"),
+            adapter,
+            &settings,
+            true,
+            packets,
             None,
             0,
-            native::TunOptions {
-                metadata: None,
-                dns: native::DnsIpc {
-                    fakedns: next.fake_dns.as_deref(),
-                    resolver_auth: next.resolver_auth.as_deref(),
-                },
-                reuse_settings: true,
-                assets: &self.root.join("xray"),
-            },
         )?;
         wait_started(&core)?;
         self.core = Some(core);
-        self.worker = Some(worker);
-        self.control = Some(control);
+        self.settings = Some(settings);
         self.options = Some(next.options);
         Ok(self.status())
-    }
-    fn live_routing(&mut self, next: Option<Value>, apply: bool) -> Result<Value> {
-        self.poll()?;
-        let control = self
-            .control
-            .as_ref()
-            .ok_or_else(|| failure("Sharing routing control is unavailable."))?;
-        let worker = self
-            .worker
-            .as_ref()
-            .ok_or_else(|| failure("Sharing routing checkpoint is unavailable."))?;
-        let routing = if let Some(next) = &next {
-            let mut candidate = worker.clone();
-            candidate["routing"] = next.clone();
-            if !crate::live::same_except_rules(worker, &candidate) {
-                return Err(ApiError::new(
-                    "LIVE_UNSUPPORTED",
-                    "These sharing rules require a guarded restart.",
-                ));
-            }
-            let allowed: BTreeSet<_> = worker["outbounds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|o| o["tag"].as_str())
-                .collect();
-            if next["rules"].as_array().is_none_or(|rules| {
-                rules.len() > wayrill_protocol::MAX_ROUTING_RULES + 2
-                    || rules.iter().any(|r| {
-                        r.get("balancerTag").is_some()
-                            || r["outboundTag"]
-                                .as_str()
-                                .is_none_or(|t| !allowed.contains(t))
-                    })
-            }) {
-                return Err(failure(
-                    "Live sharing routing can target its existing local relays only.",
-                ));
-            }
-            Some(control.routing(next))
-        } else {
-            None
-        };
-        if let Some(routing) = &routing {
-            if apply {
-                control.call(
-                    &self.root.join("xray/xray.exe"),
-                    native::CoreIdentity::LocalService,
-                    Some(routing),
-                )?;
-            } else {
-                control.prepare(
-                    &self.root.join("xray/xray.exe"),
-                    native::CoreIdentity::LocalService,
-                    routing,
-                )?;
-            }
-        } else {
-            control.call(
-                &self.root.join("xray/xray.exe"),
-                native::CoreIdentity::LocalService,
-                None,
-            )?;
-        }
-        if apply {
-            if let Some(routing) = routing {
-                self.control.as_mut().unwrap().commit(routing);
-                self.worker.as_mut().unwrap()["routing"] = next.unwrap();
-            }
-        }
-        Ok(json!({"updated":true}))
     }
     fn enable_ipv6(&mut self, params: &Value) -> Result<Value> {
         if params.as_object().is_none_or(|p| p.len() != 1) || self.advertiser.is_some() {
@@ -806,23 +672,10 @@ impl Runtime {
             adapter_id: self.adapter.as_ref().map(|a| a.guid.clone()),
             interface_index: self.adapter.as_ref().map(|a| a.index),
             sharing: self.sharing.observation(),
-            dns_metrics: self
-                .core
-                .as_ref()
-                .and(self.control.as_ref())
-                .and_then(|c| c.metrics.clone()),
         }
     }
     fn status(&self) -> Value {
-        let mut state = self.state();
-        state.dns_metrics = None;
-        let mut state = serde_json::to_value(state).unwrap();
-        state["routing"] = json!(self
-            .core
-            .as_ref()
-            .map(CoreProcess::take_routing_lines)
-            .unwrap_or_default());
-        state
+        serde_json::to_value(self.state()).unwrap()
     }
     fn acknowledge_disable(&mut self) -> Result<bool> {
         if self
@@ -983,122 +836,9 @@ fn same_sharing(previous: Option<&sharing::Options>, next: &sharing::Options) ->
     previous.is_some_and(|previous| key(previous) == key(next))
 }
 
-fn valid_logging(log: &Value) -> bool {
-    if *log == json!({"loglevel":"warning"}) {
-        return true;
-    }
-    // Allow only generated memory-only routing telemetry. No path, access log,
-    // arbitrary diagnostic level, or new privileged file operation is accepted.
-    let mut expected = json!({"loglevel":"info","access":"none","error":""});
-    if let Some(mask) = log.get("maskAddress") {
-        if !mask
-            .as_str()
-            .is_some_and(|m| ["", "quarter", "half", "full"].contains(&m))
-        {
-            return false;
-        }
-        expected["maskAddress"] = mask.clone();
-    }
-    *log == expected
-}
-fn validate_dns_ipc(endpoint: Option<&str>, resolver_auth: Option<&str>) -> Result<()> {
-    if endpoint.is_some_and(|endpoint| !crate::fakedns::valid_endpoint(endpoint)) {
-        return Err(failure("Invalid sharing FakeDNS endpoint."));
-    }
-    if resolver_auth
-        .is_some_and(|value| value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        return Err(failure("Invalid sharing resolver authorization."));
-    }
-    Ok(())
-}
-fn valid_relay_credentials(outbound: &Value) -> bool {
-    let Some(password) = outbound["settings"]["pass"].as_str() else {
-        return false;
-    };
-    let tag = outbound["tag"].as_str().unwrap_or_default();
-    let secret = if tag.starts_with(super::POLICY_RELAY_TAG_PREFIX) {
-        if outbound["settings"]["user"] != tag {
-            return false;
-        }
-        let Some(secret) = password.strip_prefix(super::POLICY_RELAY_PASSWORD_PREFIX) else {
-            return false;
-        };
-        secret
-    } else {
-        password
-    };
-    secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn validate_worker(config: &Value) -> Result<()> {
-    wayrill_protocol::validate_udp_listener_environment(config)?;
-    super::validate(config)?;
-    let inbounds = config["inbounds"]
-        .as_array()
-        .ok_or_else(|| failure("Missing sharing capture."))?;
-    if !(1..=2).contains(&inbounds.len())
-        || inbounds.iter().skip(1).any(|i| {
-            i["protocol"] != "dokodemo-door"
-                || i["listen"] != "127.0.0.1"
-                || i["port"].as_u64().is_none_or(|p| !(1..=65535).contains(&p))
-                || i["settings"] != json!({"address":"1.1.1.1","port":53,"network":"tcp"})
-                || i.get("streamSettings").is_some()
-        })
-        || !valid_logging(&config["log"])
-    {
-        return Err(failure(
-            "Sharing capture accepts only its owned TUN and local resolver, without file logging.",
-        ));
-    }
-    if config["inbounds"][0]["protocol"] != "tun"
-        || config["inbounds"][0]["settings"]["autoSystemRoutingTable"]
-            .as_array()
-            .is_none_or(|a| !a.is_empty())
-    {
-        return Err(failure(
-            "Sharing capture cannot change this PC's capture routes.",
-        ));
-    }
-    let outbounds = config["outbounds"]
-        .as_array()
-        .ok_or_else(|| failure("Sharing relays are missing."))?;
-    if outbounds.is_empty()
-        || outbounds.iter().any(|o| {
-            if o["protocol"] == "dns" {
-                o["settings"] != json!({})
-            } else {
-                o["protocol"] != "socks"
-                    || o["settings"]["address"] != "127.0.0.1"
-                    || o["settings"]["port"]
-                        .as_u64()
-                        .is_none_or(|p| !(1..=65535).contains(&p))
-                    || !valid_relay_credentials(o)
-            }
-        })
-    {
-        return Err(failure(
-            "The elevated sharing worker accepts only generated loopback relays and its native DNS dispatcher.",
-        ));
-    }
-    if config.as_object().is_none_or(|o| {
-        o.keys().any(|k| {
-            ![
-                "log",
-                "inbounds",
-                "outbounds",
-                "routing",
-                "dns",
-                "fakedns",
-                "policy",
-                "env",
-            ]
-            .contains(&k.as_str())
-        })
-    }) {
-        return Err(failure("Unexpected sharing worker settings."));
-    }
-    Ok(())
+fn validate_settings(settings: &Value) -> Result<()> {
+    super::validate(&json!({"inbounds":[{"tag":"shared","protocol":"tun","settings":settings}]}))?;
+    crate::capture::validate_sharing_settings(settings)
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -1134,8 +874,7 @@ pub(crate) fn run() -> Result<()> {
         data: data.clone(),
         advertiser: None,
         poll_failure: None,
-        worker: None,
-        control: None,
+        settings: None,
         options: None,
     };
     let (send, incoming) = mpsc::channel();
@@ -1184,11 +923,6 @@ pub(crate) fn run() -> Result<()> {
                         "replaceWorker" => serde_json::from_value(request.params)
                             .map_err(|_| failure("Invalid worker replacement."))
                             .and_then(|next| runtime.replace_worker(next)),
-                        "routing.probe" if request.params == json!({}) => {
-                            runtime.live_routing(None, false)
-                        }
-                        "routing.prepare" => runtime.live_routing(Some(request.params), false),
-                        "routing.replace" => runtime.live_routing(Some(request.params), true),
                         "rename" => serde_json::from_value(request.params)
                             .map_err(|_| failure("Invalid owned adapter rename."))
                             .and_then(|next| runtime.rename(next)),
@@ -1357,8 +1091,6 @@ mod tests {
             draining: false,
             state: None,
             uncertain: None,
-            events: Events::new(),
-            generation: 0,
         };
         client.prepare_stop().unwrap();
         client.prepare_stop().unwrap();
@@ -1399,8 +1131,6 @@ mod tests {
             draining: false,
             state: None,
             uncertain: None,
-            events: Events::new(),
-            generation: 0,
         };
         assert_eq!(client.prepare_stop().unwrap_err().code, "ICS_KEEPER");
         assert_eq!(
@@ -1477,8 +1207,6 @@ mod tests {
             draining: false,
             state: Some(test_state(false)),
             uncertain: None,
-            events: Events::new(),
-            generation: 0,
         };
         replies.send(Err(failure("Malformed reply"))).unwrap();
         let invalid = client.stop(SharingExit::Native).unwrap_err();
@@ -1585,122 +1313,18 @@ mod tests {
         }
     }
     #[test]
-    fn worker_replacement_is_a_bounded_operation_with_no_new_privileged_fields() {
-        let base = json!({"options":options(),"worker":{}});
-        assert!(serde_json::from_value::<ReplaceWorker>(base.clone()).is_ok());
-        for field in ["hostIndex", "hostIpv6", "command", "path", "adapterId"] {
-            let mut value = base.clone();
-            value[field] = json!("arbitrary");
-            assert!(
-                serde_json::from_value::<ReplaceWorker>(value).is_err(),
-                "{field}"
-            );
-        }
-        for method in [
-            json!([]),
-            json!({"options":null,"worker":{}}),
-            json!({"options":options()}),
-        ] {
-            assert!(serde_json::from_value::<ReplaceWorker>(method).is_err());
-        }
-    }
-    #[test]
-    fn generated_routing_logging_preserves_privileged_file_boundaries() {
-        let mut config = json!({"log":{"loglevel":"warning"},"inbounds":[{"protocol":"tun","tag":"shared","settings":{"autoSystemRoutingTable":[]}}],"outbounds":[{"protocol":"socks","settings":{"address":"127.0.0.1","port":2345,"pass":"0".repeat(64)}}]});
-        crate::routing_log::enable(&mut config);
-        let generated = config["log"].clone();
-        assert!(validate_worker(&config).is_ok());
-        for mask in ["", "quarter", "half", "full"] {
-            config["log"]["maskAddress"] = json!(mask);
-            assert!(validate_worker(&config).is_ok(), "{mask}");
-        }
-        for (key, value) in [
-            ("access", json!("C:\\access.log")),
-            ("error", json!("C:\\error.log")),
-            ("loglevel", json!("debug")),
-            ("dnsLog", json!(true)),
-            ("maskAddress", json!("unknown")),
-            ("maskAddress", json!({"path":"C:\\file"})),
-        ] {
-            config["log"] = generated.clone();
-            config["log"][key] = value;
-            assert!(validate_worker(&config).is_err(), "{key}");
-        }
-    }
-    #[test]
-    fn privileged_worker_cannot_receive_remote_profiles_or_host_capture_routes() {
-        let mut config = json!({"log":{"loglevel":"warning"},"inbounds":[{"protocol":"tun","tag":"shared","settings":{"autoSystemRoutingTable":[]}}],"outbounds":[{"protocol":"socks","settings":{"address":"127.0.0.1","port":2345,"pass":"0".repeat(64)}}]});
-        assert!(validate_worker(&config).is_ok());
-        config["env"] = json!({"WAYRILL_UDP_LISTENER_RECEIVE_BYTES":"524288"});
-        assert!(validate_worker(&config).is_ok());
-        config["env"]["WAYRILL_FAKEDNS"] = json!("not-allowed");
-        assert!(validate_worker(&config).is_err());
-        config["env"]
-            .as_object_mut()
-            .unwrap()
-            .remove("WAYRILL_FAKEDNS");
-        config["outbounds"][0]["protocol"] = json!("vless");
-        assert!(validate_worker(&config).is_err());
-        config["outbounds"][0]["protocol"] = json!("socks");
-        assert!(validate_worker(&config).is_ok());
-        config["log"]["access"] = json!("C:\\unsafe.log");
-        assert!(validate_worker(&config).is_err());
-        config["log"].as_object_mut().unwrap().remove("access");
-        config["inbounds"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"protocol":"socks","listen":"0.0.0.0","port":1080,"settings":{}}));
-        assert!(validate_worker(&config).is_err());
-        config["inbounds"].as_array_mut().unwrap().pop();
-        assert!(validate_worker(&config).is_ok());
-        config["inbounds"][0]["settings"]["autoSystemRoutingTable"] = json!(["0.0.0.0/0"]);
-        assert!(validate_worker(&config).is_err());
-    }
-    #[test]
-    fn generated_policy_group_relays_pass_keeper_validation() {
-        let config = json!({
-            "inbounds":[{"tag":"shared","protocol":"tun","settings":{"gateway":["10.90.0.1/24"],"autoSystemRoutingTable":[]}}],
-            "outbounds":[{"tag":"direct","protocol":"freedom"}],
-            "routing":{
-                "balancers":[{"tag":"group","selector":["direct"]}],
-                "rules":[{"type":"field","inboundTag":["shared"],"network":"tcp,udp","balancerTag":"group"}]
-            }
-        });
-        let input = &config["inbounds"][0];
-        let plan =
-            super::super::prepare_source(&config, input, None, "Fixture uplink".into(), true, true)
-                .unwrap();
-        validate_worker(&plan.worker).unwrap();
-
-        let mut worker = plan.worker;
-        let index = worker["outbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .position(|outbound| {
-                outbound["tag"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with(super::super::POLICY_RELAY_TAG_PREFIX)
-            })
-            .expect("policy relay was projected");
-        let relay = worker["outbounds"][index].clone();
-        for (field, value) in [
-            ("user", json!("wrong-account")),
-            ("pass", json!("0".repeat(64))),
-            (
-                "pass",
-                json!(format!(
-                    "{}{}",
-                    super::super::POLICY_RELAY_PASSWORD_PREFIX,
-                    "z".repeat(64)
-                )),
-            ),
-        ] {
-            worker["outbounds"][index] = relay.clone();
-            worker["outbounds"][index]["settings"][field] = value;
-            assert_eq!(validate_worker(&worker).unwrap_err().code, "ICS_KEEPER");
-        }
+    fn sharing_adapter_rejects_host_routes_and_routing_profiles() {
+        let mut settings =
+            json!({"name":"Owned ICS","gateway":["198.18.229.2/32"],"autoSystemRoutingTable":[]});
+        validate_settings(&settings).unwrap();
+        settings["autoSystemRoutingTable"] = json!(["0.0.0.0/0"]);
+        assert!(validate_settings(&settings).is_err());
+        settings["autoSystemRoutingTable"] = json!([]);
+        settings["dns"] = json!(["192.0.2.1"]);
+        assert!(validate_settings(&settings).is_err());
+        settings.as_object_mut().unwrap().remove("dns");
+        settings["outbounds"] = json!([]);
+        assert!(validate_settings(&settings).is_err());
     }
     #[test]
     fn lost_reply_drains_over_eof_without_replay_or_premature_retirement() {
@@ -1748,8 +1372,6 @@ mod tests {
             draining: false,
             state: None,
             uncertain: None,
-            events: Events::new(),
-            generation: 0,
         };
         assert!(client.prepare_stop().is_err());
         assert!(client.draining() && !client.exited().unwrap());

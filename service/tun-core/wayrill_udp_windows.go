@@ -64,9 +64,10 @@ type wayrillUDPBinding struct {
 }
 
 type wayrillUDPRefresh struct {
-	queue  *packetQueue
-	cancel context.CancelFunc
-	done   chan struct{}
+	queue     *packetQueue
+	firstHeld time.Time
+	cancel    context.CancelFunc
+	done      chan struct{}
 }
 
 const (
@@ -78,7 +79,6 @@ const (
 	wayrillUDPOwnerTTL     = 2 * time.Second
 	wayrillUDPVerifyAhead  = 250 * time.Millisecond
 	wayrillUDPPendingLimit = 4096
-	wayrillUDPPendingQueue = 128
 )
 
 type wayrillUDPFlows struct {
@@ -131,6 +131,7 @@ func (u *wayrillUDPFlows) packet(h *udpConnectionHandler, src, dst net.Destinati
 	}
 	u.mu.RUnlock()
 
+	arrived := now
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if !u.closed {
@@ -147,7 +148,11 @@ func (u *wayrillUDPFlows) packet(h *udpConnectionHandler, src, dst net.Destinati
 				}
 				pushWayrillPacket(c.queue, b)
 			} else if refresh := u.refreshLocked(c, key, binding); refresh != nil {
-				pushWayrillPacket(refresh.queue, b)
+				if !refresh.queue.push(b) {
+					b.Release()
+				} else if refresh.firstHeld.IsZero() {
+					refresh.firstHeld = arrived
+				}
 			} else {
 				b.Release()
 			}
@@ -162,7 +167,7 @@ func (u *wayrillUDPFlows) packet(h *udpConnectionHandler, src, dst net.Destinati
 				b.Release()
 				return
 			}
-			u.startLocked(h, key, queue)
+			u.startLocked(h, key, queue, session.WayrillUDPOwner{})
 			return
 		}
 	}
@@ -176,14 +181,17 @@ func pushWayrillPacket(queue *packetQueue, b *buf.Buffer) {
 }
 
 func (u *wayrillUDPFlows) newPendingQueue() *packetQueue {
-	queue := newPacketQueue(wayrillUDPPendingQueue)
+	// Let short bursts survive the first ownership lookup under the same
+	// per-flow and aggregate limits as an established connection.
+	queue := newPacketQueue(udpQueueLimit)
 	queue.budget = &u.queuedBytes
 	return queue
 }
 
-func (u *wayrillUDPFlows) startLocked(h *udpConnectionHandler, key udpFlowKey, queue *packetQueue) {
+func (u *wayrillUDPFlows) startLocked(h *udpConnectionHandler, key udpFlowKey, queue *packetQueue, expected session.WayrillUDPOwner) {
 	c := &udpConn{handler: h, src: key.src, dst: key.dst, queue: queue,
 		wayrill: &wayrillUDPFlow{key: key, pending: true, created: time.Now()}}
+	c.wayrill.binding.owner = expected
 	u.flows[key] = c
 	u.pending++
 	go h.handleConnection(c, key.dst)
@@ -198,7 +206,7 @@ func (u *wayrillUDPFlows) refreshLocked(c *udpConn, key udpFlowKey, binding *way
 	}
 	ctx := context.WithValue(u.attribution.ctx, wayrillUDPBatchKey{}, u.attribution)
 	ctx, cancel := context.WithCancel(ctx)
-	refresh := &wayrillUDPRefresh{u.newPendingQueue(), cancel, make(chan struct{})}
+	refresh := &wayrillUDPRefresh{queue: u.newPendingQueue(), cancel: cancel, done: make(chan struct{})}
 	binding.refresh = refresh
 	u.pending++
 	go u.verify(ctx, c, key, binding, refresh)
@@ -232,13 +240,31 @@ func (u *wayrillUDPFlows) verify(ctx context.Context, c *udpConn, key udpFlowKey
 		return
 	}
 	if binding.user != user || binding.origin != in.Source || binding.owner != in.WayrillUDPOwner {
-		// Packets held for the old lease cannot be attributed to the new owner.
-		refresh.queue.moveWayrillPackets(nil)
+		// Never transfer the old association's queue or its replies. Only
+		// datagrams held after expiry can start a new, independently routed
+		// flow, and only if the replacement socket already existed then.
 		u.retireBindingLocked(c, key, binding)
+		if binding.owner.PID != 0 && in.Source == key.src && !refresh.firstHeld.Before(binding.until) && refresh.canRedispatch(in.WayrillUDPOwner) {
+			u.startLocked(c.handler, key, refresh.queue, in.WayrillUDPOwner)
+		} else {
+			refresh.queue.moveWayrillPackets(nil)
+		}
 		return
 	}
 	binding.until = observed.Add(wayrillUDPOwnerTTL)
 	refresh.queue.moveWayrillPackets(c.queue)
+}
+
+func (r *wayrillUDPRefresh) canRedispatch(owner session.WayrillUDPOwner) bool {
+	if r.firstHeld.IsZero() || time.Since(r.firstHeld) >= wayrillUDPOwnerTTL ||
+		owner.PID == 0 || owner.Started <= 0 || owner.Endpoint == 0 {
+		return false
+	}
+	// Windows reports liCreateTimestamp in UTC FILETIME ticks. A socket
+	// opened during the lookup cannot have sent the held datagram.
+	ft := windows.NsecToFiletime(r.firstHeld.UnixNano())
+	held := uint64(ft.HighDateTime)<<32 | uint64(ft.LowDateTime)
+	return uint64(owner.Started) <= held && owner.Endpoint <= held
 }
 
 func (u *wayrillUDPFlows) retireBindingLocked(c *udpConn, key udpFlowKey, binding *wayrillUDPBinding) {
@@ -420,12 +446,14 @@ func (u *wayrillUDPFlows) settle(c *udpConn, ctx context.Context, rule string, s
 	if !u.activeLocked(c) || ctx.Err() != nil {
 		return false
 	}
+	in := session.InboundFromContext(ctx)
+	// A fresh dispatch takes a second ownership snapshot. Never carry a
+	// held datagram across another intervening bind or process generation.
+	if expected := f.binding.owner; expected.PID != 0 && (in == nil || in.WayrillUDPOwner != expected) {
+		return false
+	}
 	u.pending--
 	f.pending = false
-	c.queue.mu.Lock()
-	c.queue.limit = udpQueueLimit
-	c.queue.mu.Unlock()
-	in := session.InboundFromContext(ctx)
 	if in != nil && in.User != nil && in.User.Email != "" && in.User.Email != "wr-ics6" {
 		f.binding = wayrillUDPBinding{origin: in.Source, owner: in.WayrillUDPOwner,
 			user: in.User.Email, until: f.created.Add(wayrillUDPOwnerTTL)}

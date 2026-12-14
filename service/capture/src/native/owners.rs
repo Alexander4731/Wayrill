@@ -80,6 +80,7 @@ fn decode(bytes: &[u8], tcp: bool, six: bool) -> Result<OwnerRow> {
             0
         },
         pid,
+        udp_bound: 0,
         module: None,
         state: if tcp {
             u32_at(bytes, if six { 48 } else { 0 })
@@ -93,17 +94,13 @@ pub fn read(protocol: u8, six: bool, services: Option<&ServiceSnapshot>) -> Resu
         return Err(Error::invalid("Invalid owner table protocol."));
     }
     let tcp = protocol == 6;
-    let module = services.is_some_and(ServiceSnapshot::has_selected_hosts);
-    let class = if tcp {
-        if module {
-            8
-        } else {
-            5
-        }
-    } else if module {
-        2
-    } else {
-        1
+    // The UDP module table also carries the bind FILETIME. A PID alone cannot
+    // distinguish two successive sockets using the same local port.
+    let module = !tcp || services.is_some_and(ServiceSnapshot::has_selected_hosts);
+    let class = match (tcp, module) {
+        (true, true) => 8,
+        (true, false) => 5,
+        (false, _) => 2,
     };
     let family = if six { 23 } else { 2 };
     let query = |pointer: *mut c_void, length: &mut u32| {
@@ -124,12 +121,10 @@ pub fn read(protocol: u8, six: bool, services: Option<&ServiceSnapshot>) -> Resu
     let row_size = match (tcp, six, module) {
         (true, true, true) => std::mem::size_of::<MIB_TCP6ROW_OWNER_MODULE>(),
         (true, false, true) => std::mem::size_of::<MIB_TCPROW_OWNER_MODULE>(),
-        (false, true, true) => std::mem::size_of::<MIB_UDP6ROW_OWNER_MODULE>(),
-        (false, false, true) => std::mem::size_of::<MIB_UDPROW_OWNER_MODULE>(),
+        (false, true, _) => std::mem::size_of::<MIB_UDP6ROW_OWNER_MODULE>(),
+        (false, false, _) => std::mem::size_of::<MIB_UDPROW_OWNER_MODULE>(),
         (true, true, false) => 56,
         (true, false, false) => 24,
-        (false, true, false) => 28,
-        (false, false, false) => 12,
     };
     let count = u32_at(data, 0) as usize;
     if capacity < first || count > (capacity - first) / row_size {
@@ -139,6 +134,15 @@ pub fn read(protocol: u8, six: bool, services: Option<&ServiceSnapshot>) -> Resu
     for i in 0..count {
         let offset = first + i * row_size;
         let mut row = decode(&data[offset..offset + row_size], tcp, six)?;
+        if !tcp {
+            let timestamp = offset
+                + if six {
+                    std::mem::offset_of!(MIB_UDP6ROW_OWNER_MODULE, liCreateTimestamp)
+                } else {
+                    std::mem::offset_of!(MIB_UDPROW_OWNER_MODULE, liCreateTimestamp)
+                };
+            row.udp_bound = u64::from_ne_bytes(data[timestamp..timestamp + 8].try_into().unwrap());
+        }
         if module && services.is_some_and(|s| s.needs_module(row.pid)) {
             row.module = module_name(&data[offset..offset + row_size], tcp, six);
         }

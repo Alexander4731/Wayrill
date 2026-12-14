@@ -5,6 +5,7 @@ $taskProject=Split-Path $PSScriptRoot -Parent
 $taskCacheRoot=Join-Path $taskProject '.tools'
 $CurlPath=& (Join-Path $PSScriptRoot 'Get-Curl.ps1') -Path $CurlPath
 . (Join-Path $PSScriptRoot 'Enter-BuildEnvironment.ps1')
+. (Join-Path $PSScriptRoot 'ComponentCache.ps1')
 & node (Join-Path $PSScriptRoot 'Check-CoreDefaults.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Embedded Xray defaults audit is stale.' }
 $taskService=Join-Path $taskProject 'service'
@@ -48,9 +49,30 @@ function Remove-PackageStage([string]$Path) {
 $OutputDirectory=$taskStage
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 try {
-& (Join-Path $PSScriptRoot 'Build-Capture.ps1') -SkipTests:$SkipTests -OutputDirectory (Join-Path $OutputDirectory 'attribution')
+$taskCaptureInputs = @('tools/Build-Capture.ps1','tools/Check-Native.ps1','service/capture')
+$taskCaptureKey = Get-NativeBuildKey $taskCaptureInputs
+$taskCaptureFiles = @((Join-Path $taskFinalOutput 'attribution'), (Join-Path $taskFinalOutput 'attribution-source.zip'))
+$taskCaptureOutputs = $taskCaptureFiles + (Join-Path $taskService 'daemon/src/attribution-manifest.json')
+if ($SkipTests -and (Test-ComponentReceipt Capture $taskCaptureKey $taskCaptureOutputs)) {
+    & (Join-Path $PSScriptRoot 'Check-Native.ps1') -Component capture -SkipTests
+    Write-Host 'Reusing verified attribution worker and corresponding sources.'
+    Copy-Item -LiteralPath $taskCaptureFiles -Destination $OutputDirectory -Recurse
+} else {
+    & (Join-Path $PSScriptRoot 'Build-Capture.ps1') -SkipTests:$SkipTests -OutputDirectory (Join-Path $OutputDirectory 'attribution')
+}
+if ($taskCaptureKey -ne (Get-NativeBuildKey $taskCaptureInputs)) { throw 'Attribution inputs changed during the build. Retry.' }
 & (Join-Path $PSScriptRoot 'Build-Timezone.ps1') -OutputDirectory (Join-Path $OutputDirectory 'timezone') -CurlPath $CurlPath
-& (Join-Path $PSScriptRoot "Build-XrayCores.ps1") -SkipTests:$SkipTests -CurlPath $CurlPath -TunOutputDirectory (Join-Path $OutputDirectory "tun-core") -MainOutputDirectory (Join-Path $OutputDirectory "xray")
+$taskCoreKey = Get-CoreBuildKey
+$taskCores = @((Join-Path $taskFinalOutput 'xray'), (Join-Path $taskFinalOutput 'tun-core'))
+# Full checks and CodeQL still assemble the pinned sources and run Go.
+# Reuse only the previous local package on a fast build. Refresh DATs below.
+if ($SkipTests -and (Test-ComponentReceipt Cores $taskCoreKey $taskCores) -and (Test-CorePayload $taskCores $taskDependencies)) {
+    Write-Host 'Reusing verified Xray and TUN packages.'
+    Copy-Item -LiteralPath $taskCores -Destination $OutputDirectory -Recurse
+} else {
+    & (Join-Path $PSScriptRoot "Build-XrayCores.ps1") -SkipTests:$SkipTests -CurlPath $CurlPath -TunOutputDirectory (Join-Path $OutputDirectory "tun-core") -MainOutputDirectory (Join-Path $OutputDirectory "xray")
+}
+if ($taskCoreKey -ne (Get-CoreBuildKey)) { throw 'Core inputs changed during the build. Retry.' }
 & (Join-Path $PSScriptRoot 'Check-Native.ps1') -Component service -SkipTests:$SkipTests -CurlPath $CurlPath
 $taskPreviousRustFlags=$env:RUSTFLAGS
 try {
@@ -90,7 +112,19 @@ foreach($taskDoc in Get-ChildItem -LiteralPath (Join-Path $taskProject 'docs') -
     $taskDocRelative=[IO.Path]::GetRelativePath((Join-Path $taskProject 'docs'),$taskDoc.FullName)
     $taskDocDestination=Join-Path (Join-Path $OutputDirectory 'docs') $taskDocRelative
     New-Item -ItemType Directory -Path (Split-Path $taskDocDestination -Parent) -Force | Out-Null
-    Copy-Item -LiteralPath $taskDoc.FullName -Destination $taskDocDestination -Force
+    if ($taskDoc.Extension -eq '.md') {
+        # Keep handbook links local. The source tree is absent from an installed copy.
+        $markdown = [IO.File]::ReadAllText($taskDoc.FullName)
+        $markdown = [regex]::Replace($markdown, '\]\(\.\./\.\./([\w./-]+)\)', {
+            param($link)
+            $relative = $link.Groups[1].Value
+            $kind = if ([IO.Path]::HasExtension($relative)) { 'blob' } else { 'tree' }
+            "](https://github.com/eliotcougar/Wayrill/$kind/main/$relative)"
+        })
+        [IO.File]::WriteAllText($taskDocDestination, $markdown, [Text.UTF8Encoding]::new($false))
+    } else {
+        Copy-Item -LiteralPath $taskDoc.FullName -Destination $taskDocDestination -Force
+    }
 }
 $taskFiles=@(Get-ChildItem -LiteralPath $OutputDirectory -Recurse -File | Where-Object FullName -ne ([IO.Path]::GetFullPath((Join-Path $OutputDirectory 'manifest.json'))) | ForEach-Object { [ordered]@{path=$_.FullName.Substring([IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\').Length+1);bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} })
 [ordered]@{serviceVersion=$taskServiceVersion;frontendVersion=$taskVersion;apiVersion=1;dependencies=$taskDependencies;files=$taskFiles} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
@@ -101,5 +135,7 @@ catch {
     throw
 }
 Remove-PackageStage $taskOldPackage
+Save-ComponentReceipt Capture $taskCaptureKey $taskCaptureOutputs
+Save-ComponentReceipt Cores $taskCoreKey $taskCores
 Write-Host "Service package: $taskFinalOutput"
 } finally { Remove-PackageStage $taskStage }

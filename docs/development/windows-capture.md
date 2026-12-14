@@ -1,9 +1,8 @@
 # Windows traffic capture
 
-Host TUN captures local traffic through the Wayrill-managed adapter. ICS TUN
-routes shared clients through a separate runtime and preserves the Windows
-settings the service owns. Windows proxy assignments and AppContainer
-Loopback permissions are independent of those adapters.
+The service selects one restricted router for the graph. With either TUN source, it runs `wayrill-tun.exe`. One adapter helper per Wintun interface passes packets over inherited pipes. Host and ICS inputs have distinct inbound tags, packet channels and routing paths. The independent keeper owns the sharing transition and its adapter helper. It does not dispatch connections through a second proxy.
+
+Windows proxy assignments and AppContainer Loopback permissions have their own ownership state. See the [process boundary](architecture.md), [sharing lifecycle](lifecycle.md) and [packet integration](xray-customizations.md#x20--tun-and-the-adapter-boundary).
 
 Application entries in a rule are OR alternatives. Other fields and chained
 rules are AND constraints. Host TUN supplies service, package and child-process

@@ -2009,12 +2009,12 @@ impl Kernel {
         });
     }
     fn needs_capture_retirement_to_resolve(&self, config: &Value) -> Result<bool> {
-        // A dead relay cannot carry fresh native DNS through remaining capture.
-        let relay_alive = self
+        // A stopped router cannot carry fresh native DNS through remaining capture.
+        let router_alive = self
             .core
             .as_ref()
             .is_some_and(|core| matches!(core.exit_code(), Ok(None)));
-        Ok(!relay_alive
+        Ok(!router_alive
             && self.tun.status()["state"] == "running"
             && crate::tun::needs_bootstrap(config)?)
     }
@@ -2039,7 +2039,7 @@ impl Kernel {
             .as_array()
             .is_some_and(|a| a.iter().any(|i| i["protocol"] == "tun"))
         {
-            self.tun.can_replace(config, capture)
+            self.tun.can_keep_running(config, capture)
         } else {
             self.tun.poll()?;
             Ok(true)
@@ -2381,6 +2381,7 @@ impl Kernel {
         self.progress(crate::lifecycle::Stage::Resolve);
         let mut tun_plan = crate::tun::prepare_with_applications(
             &runtime_config,
+            fake_dns.is_some(),
             profile.capture.as_ref(),
             retained.as_ref().map(|r| r.index()).or_else(|| {
                 (mode == RestartMode::PreserveNetwork)
@@ -2390,9 +2391,6 @@ impl Kernel {
         )?;
         let uplinks =
             crate::tun::network::PreparedUplinks::new(&profile.config, tun_plan.as_ref())?;
-        if let Some(plan) = &mut tun_plan {
-            plan.set_fake_dns(fake_dns.as_ref().map(|p| p.endpoint()));
-        }
         self.direct_egress = None;
         if tun_plan.is_none() && crate::tun::needs_direct_binding(&runtime_config) {
             let selection = self.tun.outbound_egress()?;
@@ -2417,17 +2415,15 @@ impl Kernel {
         if routing_log.is_some() {
             crate::routing_log::enable(std::sync::Arc::make_mut(&mut bridge.config));
             if let Some(plan) = &mut tun_plan {
-                plan.monitor_routing();
                 if let Some(session) = &mut routing_log {
                     session.include_shared_aliases(&plan.routing_aliases);
                 }
             }
         }
-        // The resolver lives in a different worker config. Keep its socket
-        // reserved until the main core has selected all its private listeners.
+        // Keep the resolver port reserved while allocating private listeners.
         let control = crate::live::Control::new(&bridge.config)?;
         if let Some(plan) = &mut tun_plan {
-            plan.release_relay();
+            plan.release_resolver();
         }
         bridge.config = control.config.clone();
         let listeners = tcp_listeners(&bridge.config);
@@ -2441,6 +2437,9 @@ impl Kernel {
         self.changed("core.state");
         let result = (|| {
             self.progress(crate::lifecycle::Stage::StartCore);
+            let router = self
+                .tun
+                .prepare_router(tun_plan.as_mut(), mode == RestartMode::PreserveNetwork)?;
             let core = crate::native::spawn_core_with_dns(
                 &self.exe,
                 self.identity(),
@@ -2449,8 +2448,9 @@ impl Kernel {
                     fakedns: fake_dns.as_ref().map(|p| p.endpoint()),
                     resolver_auth: tun_plan.as_ref().and_then(crate::tun::Plan::resolver_auth),
                 },
-                Some(self.events.clone()),
+                self.events.clone(),
                 self.generation,
+                router,
             )?;
             self.progress(crate::lifecycle::Stage::WaitCore);
             let now = Instant::now();
@@ -2613,6 +2613,18 @@ impl Kernel {
         }
         self.events.routing.stop();
         self.core_state = CoreState::Stopping;
+        // Closing the adapter ends the packet reader in the main router. Take
+        // the last counters while its telemetry listener is still reachable.
+        self.progress(crate::lifecycle::Stage::SaveCounters);
+        if let Some(bridge) = &self.statistics_bridge {
+            if let Ok(sample) = bridge.read() {
+                let _ = self.statistics.record(
+                    &sample.counters,
+                    sample.observed_at,
+                    sample.timestamp_ms,
+                );
+            }
+        }
         let tun_result = if !intent.retain_network() {
             if self.tun.status()["sharedPid"].as_u64().is_some() {
                 self.progress(crate::lifecycle::Stage::RetireSharing);
@@ -2627,16 +2639,6 @@ impl Kernel {
         } else {
             Ok(())
         };
-        self.progress(crate::lifecycle::Stage::SaveCounters);
-        if let Some(bridge) = &self.statistics_bridge {
-            if let Ok(sample) = bridge.read() {
-                let _ = self.statistics.record(
-                    &sample.counters,
-                    sample.observed_at,
-                    sample.timestamp_ms,
-                );
-            }
-        }
         self.statistics.stopped();
         self.statistics_bridge = None;
         self.control = None;
@@ -3036,7 +3038,6 @@ impl Kernel {
             revision: self.revision(),
             counter_epoch: self.statistics.counter_epoch(),
             main: self.statistics_bridge.as_ref()?.clone(),
-            workers: self.tun.dns_metrics(),
         })
     }
     pub(crate) fn accept_traffic(&mut self, reading: MetricsReading) {

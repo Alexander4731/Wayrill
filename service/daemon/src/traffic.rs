@@ -22,7 +22,6 @@ const HISTORY_LIMIT: usize = 300;
 const RESOLVER_WINDOW: Duration = Duration::from_secs(4);
 
 type ResolverCounts = BTreeMap<String, u64>;
-type ResolverSamples = [Option<ResolverCounts>; 3];
 
 pub(crate) fn instrument_resolvers(config: &mut Value) {
     let Some(dns) = config.get_mut("dns").and_then(Value::as_object_mut) else {
@@ -48,7 +47,7 @@ pub(crate) fn instrument_resolvers(config: &mut Value) {
     }
 }
 
-pub(crate) fn is_resolver_id(id: &str) -> bool {
+fn is_resolver_id(id: &str) -> bool {
     id.len() == 26
         && id.strip_prefix("wra-").is_some_and(|suffix| {
             suffix
@@ -72,33 +71,29 @@ fn resolver_counts(value: &Value) -> Option<ResolverCounts> {
 
 #[derive(Default)]
 struct ResolverActivity {
-    previous: ResolverSamples,
+    previous: Option<ResolverCounts>,
     recent: ResolverCounts,
     observed_at: Option<Instant>,
 }
 
 impl ResolverActivity {
-    fn record(&mut self, samples: ResolverSamples, now: Instant) {
+    fn record(&mut self, samples: Option<ResolverCounts>, now: Instant) {
         self.recent.clear();
         let consecutive = self
             .observed_at
             .is_some_and(|last| now.saturating_duration_since(last) < RESOLVER_WINDOW);
-        for (previous, current) in self.previous.iter_mut().zip(samples) {
-            if consecutive {
-                if let (Some(previous), Some(current)) = (previous.as_ref(), current.as_ref()) {
-                    for (id, count) in current {
-                        let delta =
-                            count.saturating_sub(previous.get(id).copied().unwrap_or(*count));
-                        if delta > 0 {
-                            let attempts = self.recent.entry(id.clone()).or_default();
-                            *attempts = attempts.saturating_add(delta);
-                        }
+        if consecutive {
+            if let (Some(previous), Some(current)) = (&self.previous, &samples) {
+                for (id, count) in current {
+                    let delta = count.saturating_sub(previous.get(id).copied().unwrap_or(*count));
+                    if delta > 0 {
+                        self.recent.insert(id.clone(), delta);
                     }
                 }
             }
-            // An unavailable source must establish a fresh baseline on recovery.
-            *previous = current;
         }
+        // A failed sample requires a fresh baseline on recovery.
+        self.previous = samples;
         self.observed_at = Some(now);
     }
 
@@ -135,12 +130,11 @@ pub struct Bridge {
     outbound_sources: Arc<crate::loopback::CounterSources>,
 }
 
-pub(crate) const METRICS_HOST: &str = "wayrill-metrics.internal";
+const METRICS_HOST: &str = "wayrill-metrics.internal";
 
-/// An authenticated metrics route on a core's existing private SOCKS listener.
-/// Serialized only over the inherited keeper pipe, never in desktop status.
-#[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct MetricsEndpoint {
+/// Owned by the service. The packet helpers never receive metrics credentials.
+#[derive(Clone)]
+struct MetricsEndpoint {
     address: SocketAddr,
     password: String,
 }
@@ -213,7 +207,7 @@ impl Bridge {
             .unwrap()
             .insert(0, control_rule.clone());
         Ok(Self {
-            endpoint: MetricsEndpoint::new(address, password),
+            endpoint: MetricsEndpoint { address, password },
             config: Arc::new(run),
             control_rule,
             outbound_sources: Arc::default(),
@@ -243,10 +237,6 @@ impl Bridge {
 }
 
 impl MetricsEndpoint {
-    pub(crate) fn new(address: SocketAddr, password: String) -> Self {
-        Self { address, password }
-    }
-
     fn read(&self, deadline: Instant) -> std::io::Result<Sample> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -393,7 +383,6 @@ pub(crate) struct MetricsRequest {
     pub revision: u64,
     pub counter_epoch: u64,
     pub main: Bridge,
-    pub workers: [Option<MetricsEndpoint>; 2],
 }
 
 pub(crate) struct MetricsReading {
@@ -402,30 +391,24 @@ pub(crate) struct MetricsReading {
     pub counter_epoch: u64,
     pub traffic: Result<Sample>,
     pub observed_at: Instant,
-    pub resolvers: ResolverSamples,
+    pub resolvers: Option<ResolverCounts>,
 }
 
 impl MetricsRequest {
     pub fn read(self) -> MetricsReading {
-        // All endpoints share the existing budget. A stopped worker cannot
-        // hold up lifecycle monitoring for another full metrics timeout.
         let deadline = Instant::now() + READ_BUDGET;
         let traffic = self.main.read_until(deadline);
         let main = traffic
             .as_ref()
             .ok()
             .and_then(|sample| resolver_counts(&sample.counters));
-        let [host, ics] = self.workers.map(|endpoint| {
-            let sample = endpoint?.read(deadline).ok()?;
-            resolver_counts(&sample.counters)
-        });
         MetricsReading {
             generation: self.generation,
             revision: self.revision,
             counter_epoch: self.counter_epoch,
             traffic,
             observed_at: Instant::now(),
-            resolvers: [main, host, ics],
+            resolvers: main,
         }
     }
 }
@@ -844,7 +827,7 @@ impl Traffic {
     pub(crate) fn record_resolvers(
         &mut self,
         revision: u64,
-        samples: ResolverSamples,
+        samples: Option<ResolverCounts>,
         observed_at: Instant,
     ) {
         if self.revision == revision {
@@ -1867,19 +1850,21 @@ mod tests {
         let at = Instant::now();
         let preference = "wra-AAAAAAAAAAAAAAAAAAAAAA";
         let fallback = "wra-BBBBBBBBBBBBBBBBBBBBBB";
-        let source = |id: &str, count| Some(BTreeMap::from([(id.into(), count)]));
+        let source = |a, b| {
+            Some(BTreeMap::from([
+                (preference.into(), a),
+                (fallback.into(), b),
+            ]))
+        };
         let mut activity = ResolverActivity::default();
-        activity.record([None, source(preference, 50), source(fallback, 25)], at);
+        activity.record(source(50, 25), at);
         assert_eq!(activity.snapshot(at), json!([]));
-        activity.record(
-            [None, source(preference, 52), source(fallback, 25)],
-            at + SAMPLE_INTERVAL,
-        );
+        activity.record(source(52, 25), at + SAMPLE_INTERVAL);
         assert_eq!(
             activity.snapshot(at + SAMPLE_INTERVAL),
             json!([{"id":preference,"attempts":2}])
         );
-        activity.record([None, None, source(fallback, 26)], at + SAMPLE_INTERVAL * 2);
+        activity.record(source(52, 26), at + SAMPLE_INTERVAL * 2);
         assert_eq!(
             activity.snapshot(at + SAMPLE_INTERVAL * 2),
             json!([{"id":fallback,"attempts":1}])
@@ -1888,13 +1873,9 @@ mod tests {
             activity.snapshot(at + SAMPLE_INTERVAL * 2 + RESOLVER_WINDOW),
             json!([])
         );
-        activity.record(
-            [None, source(preference, 100), source(fallback, 27)],
-            at + SAMPLE_INTERVAL * 3,
-        );
-        assert_eq!(
-            activity.snapshot(at + SAMPLE_INTERVAL * 3),
-            json!([{"id":fallback,"attempts":1}])
-        );
+        let later = at + RESOLVER_WINDOW + SAMPLE_INTERVAL * 3;
+        activity.record(None, later);
+        activity.record(source(100, 27), later + SAMPLE_INTERVAL);
+        assert_eq!(activity.snapshot(later + SAMPLE_INTERVAL), json!([]));
     }
 }

@@ -1,7 +1,7 @@
 //! Windows TUN adapters are exclusively created by this service. Reuse and removal
 //! require protected ownership records, never names alone. No shared driver deletion.
-//! A constrained same-commit private-core worker routes packets to authenticated loopback
-//! relays; remote protocols/accounts remain in the restricted main core.
+//! Each adapter has a private packet channel to the same restricted router.
+//! The independent keeper owns Windows sharing across router replacements.
 pub(crate) mod adapters;
 mod attribution;
 mod names;
@@ -27,7 +27,7 @@ use crate::{
 use bootstrap::bootstrap;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     ffi::c_void,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener},
     path::{Path, PathBuf},
@@ -682,8 +682,6 @@ fn uplink_except(settings: &Value, excluded: Option<u32>) -> Result<String> {
     ))
 }
 
-// Only TUN traffic and this worker's resolver requests need a relay. Socket-
-// only branches stay in the main core, avoiding duplicate geo lists/relays.
 fn guid_uplink(id: &str) -> Result<String> {
     usable_uplink(guid_luid(id)?)
 }
@@ -710,48 +708,6 @@ fn guid_luid(id: &str) -> Result<NET_LUID_LH> {
         ));
     }
     Ok(luid)
-}
-
-#[cfg(test)]
-fn worker_rules(config: &Value, tun_tag: &str) -> Vec<Value> {
-    worker_rules_for_dns(config, tun_tag, &config["dns"])
-}
-fn worker_rules_for_dns(config: &Value, tun_tag: &str, dns: &Value) -> Vec<Value> {
-    worker_rules_with_nat(config, tun_tag, dns, None)
-}
-fn worker_rules_with_nat(
-    config: &Value,
-    tun_tag: &str,
-    dns: &Value,
-    nat_tag: Option<&str>,
-) -> Vec<Value> {
-    let mut tags = BTreeSet::from([tun_tag]);
-    if let Some(tag) = nat_tag {
-        tags.insert(tag);
-    }
-    if let Some(tag) = dns["tag"].as_str() {
-        tags.insert(tag);
-    }
-    for server in dns["servers"].as_array().into_iter().flatten() {
-        if let Some(tag) = server["tag"].as_str() {
-            tags.insert(tag);
-        }
-    }
-    config["routing"]["rules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|rule| {
-            rule["inboundTag"].as_array().is_none_or(|scopes| {
-                scopes.is_empty()
-                    || scopes
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|scope| tags.contains(scope))
-            })
-        })
-        .cloned()
-        .collect()
 }
 
 type Prefix = (IpAddr, u8);
@@ -848,7 +804,13 @@ fn routes_ready(index: u32, expected: &BTreeSet<Prefix>) -> Result<bool> {
     Ok(expected.is_subset(&present))
 }
 
-fn scoped_token() -> Result<Handle> {
+fn uses_wfp(settings: &Value) -> bool {
+    settings["autoSystemWfpBlockLeak"]
+        .as_array()
+        .is_some_and(|filters| !filters.is_empty())
+}
+
+fn scoped_token(settings: &Value) -> Result<Handle> {
     let mut token = ptr::null_mut();
     if unsafe {
         OpenProcessToken(
@@ -864,19 +826,32 @@ fn scoped_token() -> Result<Handle> {
     {
         return Err(native::os_error("Obtain scoped TUN worker token"));
     }
-    native::restrict_token(Handle(token))
+    if uses_wfp(settings) {
+        native::restrict_wfp_adapter_token(Handle(token))
+    } else {
+        native::restrict_token(Handle(token))
+    }
 }
 fn wait_started(core: &CoreProcess) -> Result<()> {
     let until = Instant::now() + native::XRAY_CONFIG_LOAD_TIMEOUT;
     loop {
         if let Some(code) = core.exit_code()? {
-            return Err(invalid(format!("Shared TUN worker exited ({code}).")));
+            return Err(ApiError::new(
+                "TUN_START_FAILED",
+                format!(
+                    "TUN adapter exited ({code}). {}",
+                    core.lines.lock().unwrap().join("")
+                ),
+            ));
         }
         if core.started() {
             return Ok(());
         }
         if Instant::now() >= until {
-            return Err(invalid("Shared TUN worker did not become ready."));
+            return Err(ApiError::new(
+                "TUN_TIMEOUT",
+                "TUN adapter did not become ready.",
+            ));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
@@ -1108,8 +1083,6 @@ fn shared_gateway() -> Result<Ipv4Addr> {
     ))
 }
 
-/// Shared validation is non-mutating. Prevent privileged worker file access and
-/// options that cannot retain native semantics across the local relay boundary.
 pub(super) fn adapter_name(settings: &Value, shared: bool) -> Result<&str> {
     let name = match settings.get("name") {
         None | Some(Value::String(_)) if settings["name"].as_str().is_none_or(str::is_empty) => {
@@ -1171,7 +1144,7 @@ pub fn validate(config: &Value) -> Result<()> {
             })
         {
             return Err(invalid(
-                "Loopback reinjection into TUN cannot retain packet metadata across the private relay. Target a socket inbound instead.",
+                "Loopback reinjection into TUN cannot establish packet ownership. Target a socket inbound instead.",
             ));
         }
         let settings = input["settings"]
@@ -1268,47 +1241,97 @@ pub fn validate(config: &Value) -> Result<()> {
     Ok(())
 }
 
-pub struct Plan {
-    pub main: Value,
-    fake_dns: Option<String>,
-    worker: Value,
+// The plan owns these resources until the matching router is ready. Failed
+// starts drop both the pending channel and any newly acquired observer.
+struct PendingObserver {
+    provider: Option<attribution::Provider>,
+    metadata: String,
+}
+
+fn launch_adapter(
+    exe: &Path,
+    adapter: &Adapter,
+    settings: &Value,
+    reuse_settings: bool,
+    packets: native::PacketEnds,
+    events: Option<Arc<Events>>,
+    generation: u64,
+) -> Result<CoreProcess> {
+    let assets = exe.parent().unwrap();
+    let worker = worker_executable(assets.parent().unwrap())?;
+    let mut settings = settings.clone();
+    settings["name"] = json!(adapter.name);
+    native::spawn_tun_with_token(
+        &worker,
+        scoped_token(&settings)?,
+        &json!({"index": adapter.index,"settings":settings}),
+        "wayrill-adapter",
+        events,
+        generation,
+        native::TunOptions {
+            packets: Some(&packets),
+            sharing: None,
+            metadata: None,
+            dns: native::DnsIpc::default(),
+            reuse_settings,
+            assets,
+        },
+    )
+}
+
+type RoutingAliases = Vec<(String, String)>;
+
+struct AdapterPlan {
+    tag: String,
     name: String,
     adapter_settings: Value,
     uplink: String,
-    reservation: Option<TcpListener>,
+    shared_source: bool,
+    packets: Option<native::PacketEnds>,
+}
+
+impl AdapterPlan {
+    fn connect(&mut self) -> Result<native::PacketEnds> {
+        let (router, adapter) = native::PacketEnds::pair()?;
+        self.packets = Some(adapter);
+        Ok(router)
+    }
+
+    fn take_packets(&mut self) -> Result<native::PacketEnds> {
+        self.packets
+            .take()
+            .ok_or_else(|| invalid("Missing TUN packet channel."))
+    }
+}
+
+pub struct Plan {
+    pub main: Value,
+    primary: AdapterPlan,
+    secondary: Option<AdapterPlan>,
+    pending: Option<PendingObserver>,
     dns_reservation: Option<TcpListener>,
     resolver_auth: Option<String>,
     applications: Option<Value>,
-    shared: Option<Box<Plan>>,
-    shared_source: bool,
     sharing_options: Option<sharing::Options>,
-    pub routing_aliases: Vec<(String, String)>,
+    pub routing_aliases: RoutingAliases,
     network_key: Value,
 }
 impl Plan {
+    fn take_observer(&mut self) -> Result<PendingObserver> {
+        self.pending
+            .take()
+            .ok_or_else(|| invalid("Missing TUN observer."))
+    }
+
     pub(crate) fn resolver_auth(&self) -> Option<&str> {
         self.resolver_auth.as_deref()
     }
-    pub(crate) fn set_fake_dns(&mut self, endpoint: Option<&str>) {
-        self.fake_dns = endpoint.map(str::to_owned);
-        if let Some(shared) = &mut self.shared {
-            shared.set_fake_dns(endpoint);
-        }
-    }
-    pub fn monitor_routing(&mut self) {
-        crate::routing_log::enable(&mut self.worker);
-        if let Some(shared) = &mut self.shared {
-            shared.monitor_routing();
-        }
-    }
-    pub fn release_relay(&mut self) {
-        self.reservation = None;
+
+    pub fn release_resolver(&mut self) {
         self.dns_reservation = None;
-        if let Some(shared) = &mut self.shared {
-            shared.release_relay();
-        }
     }
 }
+
 // Resolve while the previous routing core is still usable. Only temporary DNS
 // hosts cross the activation boundary; saved/exported configuration is unchanged.
 pub(crate) fn uses_tun(config: &Value) -> bool {
@@ -1331,7 +1354,7 @@ pub fn bootstrap_hosts(config: &Value) -> Result<Option<Value>> {
 }
 #[cfg(test)]
 pub fn prepare(config: &Value) -> Result<Option<Plan>> {
-    prepare_with_applications(config, None, None)
+    prepare_with_applications(config, false, None, None)
 }
 fn shared_ipv6_host(host: Option<&Value>) -> Result<&Value> {
     let host = host.ok_or_else(|| {
@@ -1379,7 +1402,7 @@ fn checked_uplinks<'a>(
     let shared = if let Some(options) = options {
         let input = inputs
             .clone()
-            .find(|i| i["tag"] == options.tag)
+            .find(|i| i["protocol"] == "tun" && i["tag"] == options.tag)
             .ok_or_else(|| invalid("ICS TUN is missing."))?;
         let upstream = guid_uplink(&options.public_id)?;
         network::require_ready(&upstream)?;
@@ -1406,39 +1429,37 @@ fn checked_uplinks<'a>(
 
 pub fn prepare_with_applications(
     config: &Value,
+    fake_dns: bool,
     capture: Option<&crate::capture::Plan>,
     excluded_index: Option<u32>,
 ) -> Result<Option<Plan>> {
     validate(config)?;
     // The kernel validates authored capture templates before instrumentation.
     let sources = checked_uplinks(config, capture, excluded_index)?;
+    prepare_sources(config, fake_dns, capture, sources)
+}
+
+fn prepare_sources(
+    config: &Value,
+    fake_dns: bool,
+    capture: Option<&crate::capture::Plan>,
+    sources: TunSources<'_>,
+) -> Result<Option<Plan>> {
     let options = capture.and_then(|p| p.tun_sharing.as_ref());
-    let mut runtime = config.clone();
-    let mut plan = if let Some((input, upstream)) = &sources.host {
-        Some(prepare_source(
-            &runtime,
-            input,
-            capture,
-            upstream.clone(),
-            false,
-            true,
-        )?)
-    } else {
-        None
+    let shared_only = sources.host.is_none();
+    let Some((input, uplink)) = sources.host.as_ref().or(sources.shared.as_ref()) else {
+        return Ok(None);
     };
-    if let Some(primary) = &plan {
-        runtime = primary.main.clone();
-    }
-    if let (Some(options), Some((input, upstream))) = (options, sources.shared) {
-        let mut shared = prepare_source(
-            &runtime,
-            input,
-            capture,
-            upstream.clone(),
-            true,
-            sources.host.is_none(),
-        )?;
-        for outbound in shared.main["outbounds"].as_array_mut().unwrap() {
+    let mut main = config.clone();
+    prepare_transport(&mut main, input, uplink, &loopback_interface()?)?;
+    let primary = packet_inbound(&mut main, input, uplink, shared_only)?;
+    let mut secondary = None;
+    let mut routing_aliases = Vec::new();
+    if let (Some(options), Some((shared, upstream))) = (options, &sources.shared) {
+        if !shared_only {
+            secondary = Some(packet_inbound(&mut main, shared, upstream, true)?);
+        }
+        for outbound in main["outbounds"].as_array_mut().unwrap() {
             if options
                 .upstream_tags
                 .iter()
@@ -1453,167 +1474,58 @@ pub fn prepare_with_applications(
                 outbound["streamSettings"]["sockopt"]["interface"] = json!(upstream);
             }
         }
-        if let Some(primary) = &mut plan {
-            // With both captures, the shared worker queries the host's resolver.
-            shared.resolver_auth.clone_from(&primary.resolver_auth);
-            if options.ipv6 {
-                primary.routing_aliases =
-                    shared_ipv6_worker(&mut primary.worker, &shared.worker, &options.private_id)?;
-            }
-            primary.main = shared.main.clone();
-            primary.shared = Some(Box::new(shared));
-            primary.sharing_options = Some(options.clone());
-        } else {
-            shared.sharing_options = Some(options.clone());
-            plan = Some(shared);
+        if options.ipv6 {
+            let (mut rules, aliases) = shared_ipv6_rules(config, options)?;
+            let main_rules = main["routing"]["rules"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("Shared IPv6 requires routing rules."))?;
+            rules.append(main_rules);
+            *main_rules = rules;
+            routing_aliases = aliases;
         }
     }
-    if let Some(plan) = &mut plan {
-        plan.network_key = update::network_key(config, capture);
-    }
-    Ok(plan)
-}
-const POLICY_RELAY_TAG_PREFIX: &str = "wtr-p-";
-const POLICY_RELAY_PASSWORD_PREFIX: &str = "wayrill-relay/";
-
-fn resolver_bridge(dns: &Value, port: u16) -> Value {
-    // The bridge occupies one Xray nameserver entry, but its worker can try
-    // several configured servers. Allow their combined budget plus startup time.
-    let timeout = dns["servers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|server| {
-            server["timeoutMs"]
-                .as_u64()
-                .filter(|timeout| *timeout > 0)
-                .unwrap_or(4_000)
-        })
-        .fold(8_000u64, u64::saturating_add)
-        .min(120_000);
-    let mut bridge = json!({
-        "servers":[{"address":format!("wayrill-dns://127.0.0.1:{port}"),"timeoutMs":timeout}]
+    let applications = (!shared_only).then(|| {
+        let scope = capture.and_then(|p| p.inputs.iter().find(|scope| scope.tag == primary.tag));
+        scope.map_or_else(
+            || json!({"predicates":[],"masks":["0"]}),
+            |scope| {
+                json!({"predicates":scope.predicates,"masks":scope.masks,
+                          "ambiguousMask":scope.ambiguous_mask,"natTag":scope.nat_tag})
+            },
+        )
     });
-    // Bootstrap hosts also serve the restricted core's own proxy transports.
-    // The worker owns the authored selection, scripts, and fallback policy.
-    for key in ["hosts", "queryStrategy"] {
-        if let Some(value) = dns.get(key) {
-            bridge[key] = value.clone();
+    // Both adapters use the main DNS client. Only FakeDNS needs private
+    // real-address resolution for connections to recovered domain names.
+    let (dns_reservation, resolver_auth) = if fake_dns {
+        if !main["routing"].is_object() {
+            main["routing"] = json!({});
         }
-    }
-    bridge
+        if !main["routing"]["rules"].is_array() {
+            main["routing"]["rules"] = json!([]);
+        }
+        (
+            Some(add_resolver(&mut main)?),
+            Some(random_id()? + &random_id()?),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(Some(Plan {
+        main,
+        primary,
+        secondary,
+        pending: None,
+        dns_reservation,
+        resolver_auth,
+        applications,
+        sharing_options: options.cloned(),
+        routing_aliases,
+        network_key: update::network_key(config, capture),
+    }))
 }
 
-fn prepare_source(
-    config: &Value,
-    input: &Value,
-    capture: Option<&crate::capture::Plan>,
-    uplink: String,
-    shared_source: bool,
-    bridge_dns: bool,
-) -> Result<Plan> {
-    let reservation = crate::sockets::reserve_loopback(config)?;
-    let port = reservation
-        .local_addr()
-        .map_err(|e| ApiError::io("Read TUN relay", e))?
-        .port();
-    let password = random_id()? + &random_id()?;
-    let tun_tag = input["tag"]
-        .as_str()
-        .filter(|tag| !tag.is_empty())
-        .ok_or_else(|| invalid("TUN needs a nonempty tag."))?;
-    // Route selection happens against the original TUN source in the worker.
-    // Only its final destination (including a policy) crosses the private relay.
-    let mut destinations = BTreeSet::new();
-    let default = config["outbounds"][0]["tag"]
-        .as_str()
-        .ok_or_else(|| invalid("TUN default outbound needs a tag."))?;
-    destinations.insert(("outboundTag".to_string(), default.to_string()));
-    let tun_scope = capture.and_then(|p| p.inputs.iter().find(|scope| scope.tag == tun_tag));
-    let application_input = tun_scope.map_or_else(
-        // Native configs still need attribution without application rules.
-        || json!({"predicates":[],"masks":["0"]}),
-        |scope| {
-            json!({"predicates":scope.predicates,"masks":scope.masks,
-                       "ambiguousMask":scope.ambiguous_mask,"natTag":scope.nat_tag})
-        },
-    );
-    let mut worker_rules = worker_rules_with_nat(
-        config,
-        tun_tag,
-        &config["dns"],
-        application_input["natTag"].as_str(),
-    );
-    for r in &worker_rules {
-        for key in ["outboundTag", "balancerTag"] {
-            if let Some(tag) = r[key].as_str() {
-                destinations.insert((key.into(), tag.into()));
-            }
-        }
-    }
-    let destinations: BTreeMap<_, _> = destinations
-        .into_iter()
-        .enumerate()
-        .map(|(i, destination)| {
-            let prefix = if destination.0 == "balancerTag" {
-                POLICY_RELAY_TAG_PREFIX
-            } else {
-                "wtr-"
-            };
-            (
-                destination,
-                format!("{prefix}{}", crate::tags::number(i as u64)),
-            )
-        })
-        .collect();
-    let policy_password = format!("{POLICY_RELAY_PASSWORD_PREFIX}{password}");
-    let relay_password = |user: &str| {
-        if user.starts_with(POLICY_RELAY_TAG_PREFIX) {
-            &policy_password
-        } else {
-            &password
-        }
-    };
-    let mut main = config.clone();
-    main["inbounds"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|v| v["tag"] != input["tag"]);
-    main["inbounds"].as_array_mut().unwrap().push(json!({"tag":tun_tag,"protocol":"socks","listen":"127.0.0.1","port":port,"streamSettings":{"sockopt":crate::sockets::udp_buffer_options(config)},"settings":{"auth":"password","udp":true,"ip":"127.0.0.1","accounts":destinations.values().map(|u|json!({"user":u,"pass":relay_password(u)})).collect::<Vec<_>>()}}));
-    if let Some(level) = input["settings"].get("userLevel") {
-        main["inbounds"].as_array_mut().unwrap().last_mut().unwrap()["settings"]["userLevel"] =
-            level.clone();
-    }
-    let loopback = loopback_interface()?;
-    let mut relays = Vec::new();
-    let mut relay_rules = Vec::new();
-    for ((key, target), user) in &destinations {
-        let mut rule = json!({"type":"field","inboundTag":[tun_tag],"user":[user]});
-        rule[key] = json!(target);
-        relay_rules.push(rule);
-        relays.push(json!({"tag":user,"protocol":"socks","sendThrough":"127.0.0.1","settings":{"address":"127.0.0.1","port":port,"user":user,"pass":relay_password(user)},"streamSettings":{"sockopt":{"interface":loopback,"customSockopt":crate::sockets::udp_buffer_options(config)["customSockopt"]}}}));
-    }
-    for r in &mut worker_rules {
-        for key in ["outboundTag", "balancerTag"] {
-            if let Some(target) = r[key].as_str() {
-                let user = &destinations[&(key.into(), target.into())];
-                r.as_object_mut().unwrap().remove(key);
-                r["outboundTag"] = json!(user);
-                break;
-            }
-        }
-    }
-    if !main["routing"].is_object() {
-        main["routing"] = json!({});
-    }
-    relay_rules.extend(
-        main["routing"]["rules"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    main["routing"]["rules"] = json!(relay_rules);
-    egress::bind(&mut main, &uplink, &loopback)?;
+fn prepare_transport(main: &mut Value, input: &Value, uplink: &str, loopback: &str) -> Result<()> {
+    egress::bind(main, uplink, loopback)?;
     // An explicit TUN DNS scope must never resolve through Windows' captured
     // system resolver. When no resolver was configured, use the adapter preset.
     if main["dns"]["servers"]
@@ -1630,85 +1542,67 @@ fn prepare_source(
             .unwrap_or_else(|| vec![json!("1.1.1.1")]);
         main["dns"]["servers"] = json!(servers);
     }
-    bootstrap(&mut main)?;
-    let mut tun = json!({"tag":tun_tag,"protocol":"tun","settings":input["settings"]});
+    bootstrap(main)
+}
+
+fn packet_inbound(
+    main: &mut Value,
+    input: &Value,
+    uplink: &str,
+    shared: bool,
+) -> Result<AdapterPlan> {
+    let tag = input["tag"]
+        .as_str()
+        .filter(|t| !t.is_empty() && !t.contains('\0'))
+        .ok_or_else(|| invalid("TUN needs a nonempty tag."))?;
+    let name = adapter_name(&input["settings"], shared)?.to_owned();
+    let mut tun = json!({"tag":tag,"protocol":"tun","settings":input["settings"]});
     if let Some(sniffing) = input.get("sniffing") {
         tun["sniffing"] = sniffing.clone();
     }
-    // Native +local DNS transports also bypass our capture. Xray's controller
-    // skips loopback relays; all remote protocols remain in the restricted core.
+    tun["settings"]["name"] = json!(name);
+    // ICMP uses the adapter's own uplink. Only the primary stack installs
+    // the process-wide socket controller.
     tun["settings"]["autoOutboundsInterface"] = json!(uplink);
     tun["settings"]
         .as_object_mut()
         .unwrap()
         .remove("autoSystemDnsToGateway");
-    let mut worker = json!({"log":{"loglevel":"warning"},"inbounds":[tun],"outbounds":[],"routing":{"rules":worker_rules}});
-    if let Some(environment) = config.get("env") {
-        worker["env"] = environment.clone();
-    }
-    let default_user = &destinations[&("outboundTag".into(), default.into())];
-    if let Some(index) = relays
-        .iter()
-        .position(|o| o["tag"].as_str() == Some(default_user))
-    {
-        relays.swap(0, index);
-    }
-    worker["outbounds"] = json!(relays);
-    if let Some(strategy) = config["routing"].get("domainStrategy") {
-        worker["routing"]["domainStrategy"] = strategy.clone();
-    }
-    if let Some(policy) = config.get("policy") {
-        worker["policy"] = policy.clone();
-    }
-    worker["dns"] = main["dns"].clone();
-    if let Some(pools) = config.get("fakedns") {
-        worker["fakedns"] = pools.clone();
-    }
-    let mut dns_reservation = None;
-    let mut resolver_auth = None;
-    if bridge_dns {
-        // The worker has no other socket inbound yet. Exclude the main core's
-        // planned listeners, including ones Windows has not bound yet.
-        let reserved_dns = crate::sockets::reserve_loopback(&main)?;
-        let dns_port = reserved_dns
-            .local_addr()
-            .map_err(|e| ApiError::io("Read TUN resolver", e))?
-            .port();
-        let dns_tag = format!("wdr-n-{}", random_tag_id()?);
-        let dns_out = format!("wdo-{}", random_tag_id()?);
-        worker["inbounds"].as_array_mut().unwrap().push(json!({"tag":dns_tag,"protocol":"dokodemo-door","listen":"127.0.0.1","port":dns_port,"settings":{"address":"1.1.1.1","port":53,"network":"tcp"}}));
-        worker["outbounds"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"tag":dns_out,"protocol":"dns","settings":{}}));
-        worker["routing"]["rules"].as_array_mut().unwrap().insert(
-            0,
-            json!({"type":"field","inboundTag":[dns_tag],"outboundTag":dns_out}),
-        );
-        // The full resolver lives in the scoped worker. The main core uses its local
-        // TCP resolver bridge, so +local transports cannot recurse into TUN routes.
-        main["dns"] = resolver_bridge(&main["dns"], dns_port);
-        dns_reservation = Some(reserved_dns);
-        resolver_auth = Some(random_id()? + &random_id()?);
-    }
-    let name = adapter_name(&input["settings"], shared_source)?.to_owned();
-    Ok(Plan {
-        main,
-        fake_dns: None,
-        worker,
+    let inbound = main["inbounds"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|i| i["tag"] == tag)
+        .ok_or_else(|| invalid("TUN input missing."))?;
+    *inbound = tun;
+    Ok(AdapterPlan {
+        tag: tag.into(),
         name,
+        uplink: uplink.into(),
+        shared_source: shared,
         adapter_settings: input["settings"].clone(),
-        uplink,
-        reservation: Some(reservation),
-        dns_reservation,
-        resolver_auth,
-        applications: Some(application_input),
-        shared: None,
-        shared_source,
-        sharing_options: None,
-        routing_aliases: Vec::new(),
-        network_key: Value::Null,
+        packets: None,
     })
+}
+
+fn add_resolver(worker: &mut Value) -> Result<TcpListener> {
+    let reserved_dns = crate::sockets::reserve_loopback(worker)?;
+    let dns_port = reserved_dns
+        .local_addr()
+        .map_err(|e| ApiError::io("Read TUN resolver", e))?
+        .port();
+    let dns_tag = format!("wdr-n-{}", random_tag_id()?);
+    let dns_out = format!("wdo-{}", random_tag_id()?);
+    worker["inbounds"].as_array_mut().unwrap().push(json!({"tag":dns_tag,"protocol":"dokodemo-door","listen":"127.0.0.1","port":dns_port,"settings":{"address":"1.1.1.1","port":53,"network":"tcp"}}));
+    worker["outbounds"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"tag":dns_out,"protocol":"dns","settings":{}}));
+    worker["routing"]["rules"].as_array_mut().unwrap().insert(
+        0,
+        json!({"type":"field","inboundTag":[dns_tag],"outboundTag":dns_out}),
+    );
+    Ok(reserved_dns)
 }
 
 pub(crate) fn full_ipv6(settings: &Value) -> Result<bool> {
@@ -1733,54 +1627,38 @@ pub(crate) fn client_ipv6_settings(settings: &Value) -> Result<bool> {
             matches!(ip, IpAddr::V6(v) if !v.is_unicast_link_local() && !v.is_loopback() && !v.is_unspecified() && !v.is_multicast())
         }))
 }
-fn shared_ipv6_worker(
-    host: &mut Value,
-    shared: &Value,
-    private: &str,
-) -> Result<Vec<(String, String)>> {
-    if !client_ipv6_settings(&host["inbounds"][0]["settings"])? {
-        return Err(ApiError::new(
-            "ICS_IPV6_TUN",
-            "IPv6 sharing requires an enabled host TUN with an IPv6 gateway and complete IPv6 capture routes. Select Capture IPv4 and IPv6 in its editor.",
-        ));
-    }
-    let host_tag = host["inbounds"][0]["tag"].clone();
-    let shared_tag = &shared["inbounds"][0]["tag"];
-    let mut targets = BTreeMap::new();
-    for (index, o) in shared["outbounds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|o| o["protocol"] == "socks")
-        .enumerate()
-    {
-        let tag = o["tag"].as_str().unwrap();
-        let renamed = format!("wi6-{}", crate::tags::number(index as u64));
-        targets.insert(tag.to_owned(), renamed.clone());
-        let mut relay = o.clone();
-        relay["tag"] = json!(renamed);
-        host["outbounds"].as_array_mut().unwrap().push(relay);
-    }
+// Forwarded IPv6 arrives on the host adapter. Project the shared rules into
+// that inbound with the original targets, including the selected balancer.
+fn shared_ipv6_rules(
+    config: &Value,
+    options: &sharing::Options,
+) -> Result<(Vec<Value>, RoutingAliases)> {
+    let host = shared_ipv6_host(
+        config["inbounds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| i["protocol"] == "tun" && i["tag"] != options.tag),
+    )?;
+    let host_tag = &host["tag"];
+    let shared_tag = json!(options.tag);
+    let private = &options.private_id;
     let scope = json!([format!("{}/64", clients::prefix(private))]);
     let mut rules = Vec::new();
-    let mut tags: BTreeSet<String> = host["routing"]["rules"]
+    let mut tags: BTreeSet<String> = config["routing"]["rules"]
         .as_array()
-        .unwrap()
-        .iter()
-        .chain(shared["routing"]["rules"].as_array().unwrap())
+        .into_iter()
+        .flatten()
         .filter_map(|r| r["ruleTag"].as_str().map(str::to_owned))
         .collect();
     let mut aliases = Vec::new();
-    for r in shared["routing"]["rules"].as_array().unwrap() {
+    for r in config["routing"]["rules"].as_array().into_iter().flatten() {
         if r["inboundTag"]
             .as_array()
-            .is_some_and(|tags| !tags.is_empty() && !tags.contains(shared_tag))
+            .is_some_and(|tags| !tags.is_empty() && !tags.contains(&shared_tag))
         {
             continue;
         }
-        let Some(target) = r["outboundTag"].as_str().and_then(|t| targets.get(t)) else {
-            continue;
-        };
         // Source-dependent shared rules were rejected before this private plan.
         if r.get("sourceIP").is_some() || r.get("process").is_some() || r.get("user").is_some() {
             return Err(invalid(
@@ -1801,18 +1679,14 @@ fn shared_ipv6_worker(
         }
         rule["inboundTag"] = json!([host_tag]);
         rule["sourceIP"] = scope.clone();
-        rule["outboundTag"] = json!(target);
         rule["user"] = json!(["wr-ics6"]);
         rules.push(rule);
     }
-    let default = shared["outbounds"][0]["tag"]
+    let default = config["outbounds"][0]["tag"]
         .as_str()
-        .and_then(|t| targets.get(t))
-        .ok_or_else(|| invalid("Shared IPv6 fallback relay is missing."))?;
+        .ok_or_else(|| invalid("Shared IPv6 fallback missing."))?;
     rules.push(json!({"type":"field","inboundTag":[host_tag],"sourceIP":scope,"user":["wr-ics6"],"outboundTag":default}));
-    rules.extend(host["routing"]["rules"].as_array().unwrap().clone());
-    host["routing"]["rules"] = json!(rules);
-    Ok(aliases)
+    Ok((rules, aliases))
 }
 
 // The lease can only come from this manager's live, uniquely owned adapter.
@@ -1841,9 +1715,7 @@ fn reusable_settings(previous: &Value, next: &Value) -> bool {
     };
     previous.is_object()
         && next.is_object()
-        && previous["autoSystemWfpBlockLeak"]
-            .as_array()
-            .is_none_or(Vec::is_empty)
+        && !uses_wfp(previous)
         && without_level(previous) == without_level(next)
 }
 
@@ -1882,8 +1754,6 @@ pub struct Manager {
     keeper: Option<keeper::Client>,
     sharing_poll: Instant,
     running: Option<update::Running>,
-    host_control: Option<crate::live::Control>,
-    shared_worker: Option<Value>,
 }
 impl Manager {
     pub fn new(
@@ -1919,8 +1789,6 @@ impl Manager {
             keeper: None,
             sharing_poll: Instant::now(),
             running: None,
-            host_control: None,
-            shared_worker: None,
         };
         if manager.adapter_recovery_error.is_none() && !manager.sharing.recovery_pending() {
             manager.adapter_recovery_error = manager.disable_shared_adapter().err();
@@ -2203,14 +2071,6 @@ impl Manager {
     pub fn status(&self) -> Value {
         json!({"state":if self.core.is_some() || self.keeper.is_some(){"running"}else{"stopped"},"pid":self.core.as_ref().map(|c|c.pid),"name":self.adapter.as_ref().map(|a|&a.name),"interfaceIndex":self.adapter.as_ref().map(|a|a.index),"uplink":self.uplink,"sharing":self.keeper.as_ref().map(|k|k.sharing_status()).unwrap_or_else(||self.sharing.status()),"adapterRecoveryError":self.adapter_recovery_error,"keeperPid":self.keeper.as_ref().map(|k|k.pid()),"sharedPid":self.keeper.as_ref().and_then(|k|k.core_pid()),"sharedName":self.keeper.as_ref().and_then(|k|k.adapter_name()),"attribution":self.applications.as_ref().map(attribution::Provider::status)})
     }
-    pub(crate) fn dns_metrics(&self) -> [Option<crate::traffic::MetricsEndpoint>; 2] {
-        [
-            self.host_control
-                .as_ref()
-                .and_then(|control| control.metrics.clone()),
-            self.keeper.as_ref().and_then(keeper::Client::dns_metrics),
-        ]
-    }
     pub fn start(
         &mut self,
         exe: &Path,
@@ -2223,9 +2083,9 @@ impl Manager {
         let key = plan.network_key.clone();
         let application_input = plan.applications.clone();
         let options = plan.sharing_options.take();
-        if plan.shared_source {
+        if plan.primary.shared_source {
             let options = options.ok_or_else(|| invalid("ICS sharing selection is missing."))?;
-            self.start_shared(plan, options, None, false, events, generation)?;
+            self.start_shared(plan.primary, options, None, false)?;
             self.running = Some(update::Running {
                 key,
                 host_settings: None,
@@ -2240,35 +2100,22 @@ impl Manager {
             .as_ref()
             .map(|o| guid_uplink(&o.public_id))
             .transpose()?;
-        let same_uplink = shared_uplink.as_ref() == Some(&plan.uplink);
-        uplink_guard::Guard::preflight(
-            &plan.uplink,
-            &plan.worker["inbounds"][0]["settings"],
-            same_uplink,
-        )?;
-        let expected_routes = prefixes(
-            &plan.worker["inbounds"][0]["settings"],
-            "autoSystemRoutingTable",
-        )?;
-        let original_settings = plan.worker["inbounds"][0]["settings"].clone();
+        let same_uplink = shared_uplink.as_ref() == Some(&plan.primary.uplink);
+        let original_settings = plan.primary.adapter_settings.clone();
+        uplink_guard::Guard::preflight(&plan.primary.uplink, &original_settings, same_uplink)?;
+        let expected_routes = prefixes(&original_settings, "autoSystemRoutingTable")?;
         let warm = retained.is_some();
         let mut adapter = match retained {
             Some(RetainedAdapter(adapter)) => adapter,
             None => self
                 .adapters
-                .acquire(exe, adapters::Kind::Host, &plan.name)?,
+                .acquire(exe, adapters::Kind::Host, &plan.primary.name)?,
         };
-        // Stage the host worker without capture routes until native ICS has moved.
-        if share {
-            plan.worker["inbounds"][0]["settings"]["autoSystemRoutingTable"] = json!([]);
-        }
-        // Compare against the completed settings saved on the previous run,
-        // not the temporary route-free worker used for the ICS handoff.
+        // Keep the real prefixes for the adapter's DNS and WFP policy. Only
+        // the service installs the routes, after any ICS handoff succeeds.
         let reused = adapter.prepare_configuration(&original_settings, warm)?;
         if share {
-            // An empty Xray route list does not flush retained routes. Retire the
-            // old capture scope while this owned interface is still disabled;
-            // otherwise starting its session captures before ICS is handed off.
+            // Retire any retained rows before the Wintun session starts.
             configuration::retire_capture_routes(adapter.index, &original_settings)?;
         }
         adapter.track_routes(configuration::capture_routes(&original_settings)?)?;
@@ -2277,122 +2124,74 @@ impl Manager {
             // foreign VPN routes. Recreate only our rows while still disabled.
             configure_capture_routes(adapter.index, &expected_routes, &original_settings)?;
         }
-        plan.worker["inbounds"][0]["settings"]["name"] = json!(adapter.name);
-        let token = scoped_token()?;
-        let service = exe.parent().unwrap().parent().unwrap();
-        let (applications, endpoint) = update::application_provider(
-            &self.host_attribution,
-            plan.applications.take(),
-            options.as_ref(),
-        )?;
-        let worker_exe = worker_executable(service)?;
-        let control = crate::live::Control::for_worker(&plan.worker)?;
-        let core = native::spawn_tun_with_token(
-            &worker_exe,
-            token,
-            &control.config,
-            "run -format json -config stdin:",
-            Some(events.clone()),
+        let pending = plan.take_observer()?;
+        let core = launch_adapter(
+            exe,
+            &adapter,
+            &original_settings,
+            reused,
+            plan.primary.take_packets()?,
+            Some(events),
             generation,
-            native::TunOptions {
-                metadata: endpoint.as_deref(),
-                dns: native::DnsIpc {
-                    fakedns: plan.fake_dns.as_deref(),
-                    resolver_auth: plan.resolver_auth(),
-                },
-                reuse_settings: reused,
-                assets: exe.parent().unwrap(),
-            },
         )?;
-        let until = Instant::now() + native::XRAY_CONFIG_LOAD_TIMEOUT;
-        loop {
-            if let Some(code) = core.exit_code()? {
-                return Err(ApiError::new(
-                    "TUN_START_FAILED",
-                    format!(
-                        "TUN worker exited ({code}). {}",
-                        core.lines.lock().unwrap().join("")
-                    ),
-                ));
-            }
-            let ready = share || routes_ready(adapter.index, &expected_routes)?;
-            if ready && core.started() {
-                break;
-            }
-            if Instant::now() >= until {
-                return Err(ApiError::new(
-                    "TUN_TIMEOUT",
-                    "TUN routes did not become ready.",
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(80));
-        }
+        let PendingObserver {
+            provider: applications,
+            metadata,
+        } = pending;
+        wait_started(&core)?;
+        let index = adapter.index;
         self.applications = applications;
         self.core = Some(core);
-        self.host_control = Some(control);
         self.adapter = Some(adapter);
-        self.adapter_settings = Some(plan.adapter_settings);
-        self.uplink = Some(plan.uplink.clone());
-        if !share && !reused {
-            configure_capture_routes(
-                self.adapter.as_ref().unwrap().index,
-                &expected_routes,
-                &original_settings,
-            )?;
-        }
+        self.adapter_settings = Some(plan.primary.adapter_settings);
+        self.uplink = Some(plan.primary.uplink.clone());
+        let client_ipv6 = options.as_ref().is_some_and(|o| o.ipv6);
         if let Some(options) = options {
-            let client_ipv6 = options.ipv6;
             let shared = plan
-                .shared
+                .secondary
                 .take()
                 .ok_or_else(|| invalid("ICS worker plan is missing."))?;
             self.start_shared(
-                *shared,
+                shared,
                 options,
-                self.adapter.as_ref().map(|a| a.index),
+                Some(index),
                 same_uplink && expected_routes.iter().any(|(ip, _)| ip.is_ipv6()) || client_ipv6,
-                events,
-                generation,
             )?;
-            let guard = uplink_guard::Guard::new(&plan.uplink, &original_settings)?;
-            configure_capture_routes(
-                self.adapter.as_ref().unwrap().index,
-                &expected_routes,
-                &original_settings,
-            )?;
-            if !routes_ready(self.adapter.as_ref().unwrap().index, &expected_routes)? {
-                return Err(invalid("Staged TUN capture routes did not become ready."));
-            }
-            if client_ipv6 {
-                let id = self.adapter.as_ref().unwrap().guid.clone();
-                let mut row = MIB_IPINTERFACE_ROW {
-                    Family: AF_INET6,
-                    InterfaceLuid: guid_luid(&id)?,
-                    ..Default::default()
-                };
-                let code = unsafe { GetIpInterfaceEntry(&mut row) };
-                if code != 0 {
-                    return Err(invalid(format!(
-                        "Read owned IPv6 TUN forwarding failed ({code})."
-                    )));
-                }
-                row.ForwardingEnabled = 1;
-                let code = unsafe { SetIpInterfaceEntry(&mut row) };
-                if code != 0 {
-                    return Err(invalid(format!(
-                        "Enable owned IPv6 TUN return routing failed ({code})."
-                    )));
-                }
-                self.adapter.as_ref().unwrap().activate()?;
-                self.keeper.as_mut().unwrap().call(
-                    "ipv6.enable",
-                    json!({"mtu":original_settings["mtu"].as_u64().filter(|m| *m>0).unwrap_or(1500)}),
-                )?;
-            }
-            self.uplink_guard = Some(guard);
-        } else {
-            self.uplink_guard = Some(uplink_guard::Guard::new(&plan.uplink, &original_settings)?);
         }
+        let guard = uplink_guard::Guard::new(&plan.primary.uplink, &original_settings)?;
+        if share || !reused {
+            configure_capture_routes(index, &expected_routes, &original_settings)?;
+        }
+        if !routes_ready(index, &expected_routes)? {
+            return Err(invalid("Staged TUN capture routes did not become ready."));
+        }
+        if client_ipv6 {
+            let id = self.adapter.as_ref().unwrap().guid.clone();
+            let mut row = MIB_IPINTERFACE_ROW {
+                Family: AF_INET6,
+                InterfaceLuid: guid_luid(&id)?,
+                ..Default::default()
+            };
+            let code = unsafe { GetIpInterfaceEntry(&mut row) };
+            if code != 0 {
+                return Err(invalid(format!(
+                    "Read owned IPv6 TUN forwarding failed ({code})."
+                )));
+            }
+            row.ForwardingEnabled = 1;
+            let code = unsafe { SetIpInterfaceEntry(&mut row) };
+            if code != 0 {
+                return Err(invalid(format!(
+                    "Enable owned IPv6 TUN return routing failed ({code})."
+                )));
+            }
+            self.adapter.as_ref().unwrap().activate()?;
+            self.keeper.as_mut().unwrap().call(
+                "ipv6.enable",
+                json!({"mtu":original_settings["mtu"].as_u64().filter(|m| *m>0).unwrap_or(1500)}),
+            )?;
+        }
+        self.uplink_guard = Some(guard);
         self.adapter.as_ref().unwrap().activate()?;
         self.adapter
             .as_mut()
@@ -2402,30 +2201,26 @@ impl Manager {
             key,
             host_settings: Some(original_settings),
             applications: application_input,
-            metadata: endpoint,
+            metadata: Some(metadata),
             uplink: network::snapshot(self.uplink.as_ref().unwrap())?,
         });
         Ok(())
     }
     fn start_shared(
         &mut self,
-        mut plan: Plan,
+        mut plan: AdapterPlan,
         options: sharing::Options,
         host_index: Option<u32>,
         host_ipv6: bool,
-        events: Arc<Events>,
-        generation: u64,
     ) -> Result<()> {
-        plan.release_relay();
-        let keeper = keeper::Client::spawn(events, generation)?;
-        // Hold the client before Start: a timeout is an uncertain native mutation, not permission to delete its adapter.
-        self.keeper = Some(keeper);
-        let shared_worker = plan.worker.clone();
-        self.keeper.as_mut().unwrap().call(
+        let packets = plan.take_packets()?;
+        // A timeout is an uncertain native mutation. Keep the client for retirement.
+        self.keeper = Some(keeper::Client::spawn()?);
+        self.keeper.as_mut().unwrap().attach(
             "start",
-            json!({"options":options,"worker":plan.worker,"hostIndex":host_index,"hostIpv6":host_ipv6,"fakeDns":plan.fake_dns,"resolverAuth":plan.resolver_auth}),
+            json!({"options":options,"settings":plan.adapter_settings,"hostIndex":host_index,"hostIpv6":host_ipv6}),
+            packets,
         )?;
-        self.shared_worker = Some(shared_worker);
         if self.uplink.is_none() {
             self.uplink = Some(plan.uplink);
         }
@@ -2521,8 +2316,6 @@ impl Manager {
         let host_result = self.core.take().map_or(Ok(()), |core| core.stop());
         drop(self.applications.take());
         self.running = None;
-        self.host_control = None;
-        self.shared_worker = None;
         let adapter_result = self
             .adapter
             .as_mut()
@@ -2838,42 +2631,6 @@ mod tests {
         );
     }
     #[test]
-    fn excludes_socket_branches_but_keeps_shared_and_resolver_rules_in_order() {
-        let mut c = config();
-        c["dns"] = json!({"tag":"dns-main", "servers":[{"address":"1.1.1.1","tag":"dns-remote"}]});
-        c["routing"]["rules"] = json!([
-            {"inboundTag":["proxy"],"outboundTag":"socket-only"},
-            {"inboundTag":["dns-remote"],"outboundTag":"resolver"},
-            {"inboundTag":["tun","proxy"],"outboundTag":"shared"},
-            {"domain":["full:example.com"],"outboundTag":"global"},
-            {"inboundTag":["dns-main"],"outboundTag":"resolver-main"}
-        ]);
-        let rules = worker_rules(&c, "tun");
-        assert_eq!(
-            rules
-                .iter()
-                .map(|rule| rule["outboundTag"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            vec!["resolver", "shared", "global", "resolver-main"]
-        );
-    }
-    #[test]
-    fn nat_scopes_are_copied_only_to_the_host_attribution_worker() {
-        let c = json!({"routing":{"rules":[
-            {"inboundTag":["wr-n"],"outboundTag":"guest"},
-            {"inboundTag":["host"],"outboundTag":"host"},
-            {"inboundTag":["shared"],"outboundTag":"shared"}
-        ]}});
-        assert_eq!(
-            worker_rules_with_nat(&c, "host", &Value::Null, Some("wr-n")).len(),
-            2
-        );
-        assert_eq!(
-            worker_rules_for_dns(&c, "shared", &Value::Null),
-            vec![json!({"inboundTag":["shared"],"outboundTag":"shared"})]
-        );
-    }
-    #[test]
     fn empty_input_configs_do_not_panic_and_loopback_is_not_an_uplink() {
         assert!(prepare(&json!({})).unwrap().is_none());
         let luid = route_interface(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
@@ -2903,7 +2660,7 @@ mod tests {
         assert!(validate(&c).is_err());
     }
     #[test]
-    fn rejects_loopback_reinjection_into_split_tun() {
+    fn rejects_loopback_reinjection_into_tun() {
         let mut c = config();
         c["outbounds"] =
             json!([{"tag":"loop","protocol":"loopback","settings":{"inboundTag":"tun"}}]);
@@ -2912,29 +2669,35 @@ mod tests {
         assert!(validate(&c).is_ok());
     }
     #[test]
-    fn relay_and_worker_keep_configured_user_policy() {
+    fn packet_inbound_keeps_configured_user_policy() {
         let mut c = config();
         c["inbounds"][0]["settings"]["userLevel"] = json!(7);
         c["policy"] = json!({"levels":{"7":{"connIdle":37,"bufferSize":32}}});
         let plan = prepare(&c).unwrap().unwrap();
-        assert_eq!(plan.worker["policy"], c["policy"]);
+        assert_eq!(plan.main["policy"], c["policy"]);
         assert_eq!(plan.main["inbounds"][0]["settings"]["userLevel"], 7);
     }
     #[test]
-    fn native_resolver_settings_live_in_worker_and_main_only_uses_local_bridge() {
+    fn host_resolves_locally_and_only_exposes_authenticated_dns_when_needed() {
         let mut c = config();
         c["dns"] = json!({"tag":"resolver","disableFallback":true,"queryStrategy":"UseIPv4","hosts":{"example.net":"192.0.2.4"},"servers":[{"address":"tcp+local://192.0.2.53:53","domains":["full:inside.example"],"timeoutMs":4500},"1.1.1.1"]});
         let plan = prepare(&c).unwrap().unwrap();
-        assert_eq!(plan.worker["dns"], c["dns"]);
-        let bridge = &plan.main["dns"];
-        assert!(bridge["servers"][0]["address"]
-            .as_str()
-            .unwrap()
-            .starts_with("wayrill-dns://127.0.0.1:"));
-        assert_eq!(bridge["servers"][0]["timeoutMs"], 16_500);
-        assert_eq!(bridge["hosts"], c["dns"]["hosts"]);
-        assert!(bridge.get("disableFallback").is_none());
-        assert_eq!(bridge["queryStrategy"], c["dns"]["queryStrategy"]);
+        assert_eq!(plan.main["dns"], c["dns"]);
+        assert!(plan.dns_reservation.is_none());
+        let shared = prepare_sources(
+            &c,
+            true,
+            None,
+            TunSources {
+                host: Some((&c["inbounds"][0], plan.primary.uplink)),
+                shared: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(shared.main["dns"], c["dns"]);
+        assert!(shared.resolver_auth().is_some());
+        assert!(shared.dns_reservation.is_some());
         c["dns"]["servers"] = json!(["localhost"]);
         assert!(validate(&c).is_err());
     }
@@ -2943,41 +2706,16 @@ mod tests {
         assert!(validate(&json!({"inbounds":[{"protocol":"mixed"}],"routing":{"rules":[{"domain":["ext:c:/old.dat:x"]}]}})).is_ok());
     }
     #[test]
-    fn private_relays_preserve_terminal_selection_without_elevating_remote_settings() {
+    fn packet_router_preserves_terminal_selection_without_elevating_remote_settings() {
         let mut c = config();
         c["outbounds"] = json!([{"tag":"direct","protocol":"freedom"},{"tag":"remote","protocol":"vless","settings":{"address":"192.0.2.1","port":443,"id":"secret-account"},"streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"keyFile":"private.key"}]}}}]);
         c["routing"] = json!({"domainStrategy":"AsIs","balancers":[{"tag":"pool","selector":["remote"]}],"rules":[{"type":"field","inboundTag":["tun"],"process":["work.exe"],"sourceIP":["10.0.0.0/8"],"balancerTag":"pool"},{"type":"field","inboundTag":["tun"],"port":"53","outboundTag":"remote"}]});
         let original = c.clone();
         let plan = prepare(&c).unwrap().unwrap();
         assert_eq!(c, original);
-        assert!(!plan.worker.to_string().contains("secret-account"));
-        assert!(!plan.worker.to_string().contains("private.key"));
-        assert!(plan.worker["outbounds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|o| o["protocol"] == "dns"
-                || (o["protocol"] == "socks" && o["settings"]["address"] == "127.0.0.1")));
-        // An uplink-bound wildcard UDP socket cannot reach the loopback relay.
-        // Both its source and interface must stay on loopback for UDP ASSOCIATE.
-        for relay in plan.worker["outbounds"].as_array().unwrap() {
-            if relay["protocol"] == "socks" {
-                assert_eq!(relay["sendThrough"], "127.0.0.1");
-                assert_ne!(relay["streamSettings"]["sockopt"]["interface"], plan.uplink);
-            }
-        }
-        assert_eq!(
-            plan.worker["routing"]["rules"][1]["process"],
-            json!(["work.exe"])
-        );
-        assert_eq!(
-            plan.worker["routing"]["rules"][1]["sourceIP"],
-            json!(["10.0.0.0/8"])
-        );
-        let rules = plan.main["routing"]["rules"].as_array().unwrap();
-        assert!(rules.iter().any(|r| r["balancerTag"] == "pool"
-            && r["user"].is_array()
-            && r["inboundTag"] == json!(["tun"])));
+        assert_eq!(plan.primary.adapter_settings, c["inbounds"][0]["settings"]);
+        assert_eq!(plan.main["inbounds"][0]["protocol"], "tun");
+        assert_eq!(plan.main["routing"], c["routing"]);
         assert_eq!(
             plan.main["outbounds"][1]["settings"],
             c["outbounds"][1]["settings"]
@@ -2988,14 +2726,41 @@ mod tests {
         );
     }
     #[test]
-    fn reruns_get_new_private_credentials_and_do_not_reset_explicit_uplink_bindings() {
+    fn dual_capture_shares_one_router_preserving_explicit_egress() {
         let mut c = config();
         c["outbounds"][0]["streamSettings"] = json!({"sockopt":{"interface":"Explicit adapter"}});
-        let a = prepare(&c).unwrap().unwrap();
-        let b = prepare(&c).unwrap().unwrap();
-        assert_ne!(
-            a.main["inbounds"][0]["settings"]["accounts"],
-            b.main["inbounds"][0]["settings"]["accounts"]
+        c["inbounds"].as_array_mut().unwrap().push(json!({"protocol":"tun","tag":"ics","settings":{"name":"shared","autoSystemRoutingTable":[],"autoOutboundsInterface":"auto"}}));
+        let mut capture: crate::capture::Plan = serde_json::from_value(json!({"version":2,"inputs":[],"tunSharing":{"tag":"ics","expectedVersion":"a".repeat(64),"publicId":"22944640-3598-4b5d-aa13-06ea38f26fb0","privateId":"830b3b6e-fa82-4103-8ff5-66f93d1dafa4","ipv6":false,"upstreamTags":[]}})).unwrap();
+        let sources = || TunSources {
+            host: Some((&c["inbounds"][0], "host".into())),
+            shared: Some((&c["inbounds"][1], "uplink".into())),
+        };
+        let a = prepare_sources(&c, false, Some(&capture), sources())
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.main["inbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(a.main["inbounds"][1]["protocol"], "tun");
+        assert_eq!(
+            a.main["inbounds"][1]["settings"]["autoOutboundsInterface"],
+            "uplink"
+        );
+        assert_eq!(
+            a.main["inbounds"][0]["settings"]["autoOutboundsInterface"],
+            "host"
+        );
+        assert!(a.dns_reservation.is_none());
+        capture
+            .tun_sharing
+            .as_mut()
+            .unwrap()
+            .upstream_tags
+            .push("direct".into());
+        let rebound = prepare_sources(&c, false, Some(&capture), sources())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rebound.main["outbounds"][0]["streamSettings"]["sockopt"]["interface"],
+            "uplink"
         );
         assert_eq!(
             a.main["outbounds"][0]["streamSettings"]["sockopt"]["interface"],
@@ -3008,52 +2773,35 @@ mod tests {
 mod shared_ipv6_tests {
     use super::*;
     #[test]
-    fn projected_tags_are_unique_even_when_host_and_shared_match_the_same_rule() {
-        let mut host = host();
-        let mut shared = shared();
-        host["routing"]["rules"][0]["ruleTag"] = json!("wrr-1-0");
-        host["routing"]["rules"][1]["ruleTag"] = json!("wrr-1-0-ics6");
-        shared["routing"]["rules"][0]["ruleTag"] = json!("wrr-1-0");
-        let aliases =
-            shared_ipv6_worker(&mut host, &shared, "22944640-3598-4b5d-aa13-06ea38f26fb0").unwrap();
-        let tags = host["routing"]["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["ruleTag"].as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(tags.len(), tags.iter().collect::<BTreeSet<_>>().len());
-        assert_eq!(aliases, vec![("wrr-1-0-ics6-1".into(), "wrr-1-0".into())]);
+    fn shared_ipv6_keeps_balancer_and_precedes_host_without_copying_unrelated_rules() {
+        let mut config = host();
+        config["routing"]["rules"] = json!([
+            {"ruleTag":"match-ics6","inboundTag":["host"],"outboundTag":"host"},
+            {"ruleTag":"match","inboundTag":["shared"],"domain":["domain:media.example"],"balancerTag":"shared-group"},
+            {"inboundTag":["dns"],"outboundTag":"resolver"}
+        ]);
+        let options = sharing::Options {
+            tag: "shared".into(),
+            private_id: "22944640-3598-4b5d-aa13-06ea38f26fb0".into(),
+            ipv6: true,
+            public_id: String::new(),
+            expected_version: String::new(),
+            upstream_tags: vec![],
+        };
+        let (rules, aliases) = shared_ipv6_rules(&config, &options).unwrap();
         assert_eq!(
-            host["routing"]["rules"][0]["sourceIP"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
+            aliases,
+            vec![("match-ics6-1".to_owned(), "match".to_owned())]
         );
-        assert_eq!(host["routing"]["rules"][2]["ruleTag"], "wrr-1-0");
-    }
-    fn host() -> Value {
-        json!({"inbounds":[{"tag":"host","protocol":"tun","settings":{"gateway":["fd90::1/64"],"autoSystemRoutingTable":["::/1","8000::/1"],"mtu":1420}}],"outbounds":[{"tag":"wtr-0","protocol":"socks","settings":{"user":"host-account"}}],"routing":{"rules":[{"inboundTag":["host"],"user":["host-mask"],"outboundTag":"wtr-0"},{"inboundTag":["dns"],"outboundTag":"wtr-0"}]}})
-    }
-    fn shared() -> Value {
-        json!({"inbounds":[{"tag":"shared","protocol":"tun"}],"outbounds":[{"tag":"wtr-0","protocol":"socks","settings":{"user":"shared-account"}}],"routing":{"rules":[{"inboundTag":["shared"],"domain":["domain:media.example"],"outboundTag":"wtr-0"},{"inboundTag":["dns"],"outboundTag":"wtr-0"}]}})
-    }
-    #[test]
-    fn isolates_shared_ipv6_before_host_rules_without_changing_relay_accounts_or_dns_scope() {
-        let mut host = host();
-        let original = host["routing"]["rules"].clone();
-        shared_ipv6_worker(&mut host, &shared(), "22944640-3598-4b5d-aa13-06ea38f26fb0").unwrap();
-        let rules = host["routing"]["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 4);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0]["user"], json!(["wr-ics6"]));
         assert_eq!(rules[0]["inboundTag"], json!(["host"]));
         assert_eq!(rules[0]["sourceIP"].as_array().unwrap().len(), 1);
-        assert_eq!(rules[0]["domain"], json!(["domain:media.example"]));
-        assert_eq!(rules[0]["outboundTag"], "wi6-A");
-        assert_eq!(json!(&rules[2..]), original);
-        assert_eq!(host["outbounds"][0]["settings"]["user"], "host-account");
-        assert_eq!(host["outbounds"][1]["settings"]["user"], "shared-account");
+        assert_eq!(rules[0]["balancerTag"], "shared-group");
+        assert_eq!(rules[1]["outboundTag"], "default");
+    }
+    fn host() -> Value {
+        json!({"inbounds":[{"tag":"host","protocol":"tun","settings":{"gateway":["fd90::1/64"],"autoSystemRoutingTable":["::/1","8000::/1"],"mtu":1420}}],"outbounds":[{"tag":"default","protocol":"blackhole"}]})
     }
     #[test]
     fn requires_complete_ipv6_capture_gateway_and_ipv6_mtu() {

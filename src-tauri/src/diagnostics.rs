@@ -66,9 +66,16 @@ pub async fn diagnostics_read(
     .map_err(|_| "Log reader failed.".to_owned())?
 }
 #[tauri::command]
-pub fn diagnostics_open(app: tauri::AppHandle, source: String) -> Result<(), String> {
+pub fn diagnostics_open(
+    app: tauri::AppHandle,
+    source: String,
+    crashes: Option<bool>,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let folder = directory(&app, &source)?;
+    let mut folder = directory(&app, &source)?;
+    if crashes == Some(true) {
+        folder.push(wayrill_diagnostics::CRASH_FOLDER);
+    }
     if !folder.is_dir() {
         return Err("This component has not created its log folder yet.".into());
     }
