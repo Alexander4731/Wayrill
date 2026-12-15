@@ -585,12 +585,7 @@ impl Lease {
     }
 }
 fn settings_hash(settings: &Value) -> String {
-    let mut settings = settings.clone();
-    if let Some(object) = settings.as_object_mut() {
-        object.remove("userLevel");
-        object.remove("name");
-        object.remove("autoOutboundsInterface");
-    }
+    let settings = super::adapter_geometry(settings);
     crate::system_native::hex(&Sha256::digest(
         format!("{}:{}", crate::native::XRAY_SHA, settings).as_bytes(),
     ))

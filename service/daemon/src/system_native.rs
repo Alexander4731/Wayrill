@@ -689,30 +689,7 @@ fn owner_request(
         None,
         0,
     )?;
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(code) = process.exit_code()? {
-            for _ in 0..30 {
-                let output = process.lines.lock().unwrap().join("");
-                if code == 0 {
-                    if let Ok(value) = serde_json::from_str(&output) {
-                        return Ok(value);
-                    }
-                } else if let Ok(error) = serde_json::from_str::<ApiError>(&output) {
-                    return Err(error);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            return Err(ApiError::new(
-                "SETTINGS_ERROR",
-                "Owner settings helper did not return a valid result.",
-            ));
-        }
-        if Instant::now() > until {
-            return Err(ApiError::new("TIMEOUT", "Owner settings helper timed out."));
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    process.settings_reply(Duration::from_secs(20), "SETTINGS_ERROR")
 }
 pub fn owner_call(
     exe: &Path,

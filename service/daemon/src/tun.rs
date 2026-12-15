@@ -303,12 +303,12 @@ impl Adapter {
     fn prepare_configuration(&mut self, settings: &Value, warm: bool) -> Result<bool> {
         // Inspect the live interface before staging it down. Holding its lease
         // does not prove that addresses, DNS or MTU stayed unchanged outside us.
-        let reuse = (warm
-            || (self
-                .persistent
-                .as_ref()
-                .is_some_and(|lease| lease.matches(settings))
-                && reusable_settings(settings, settings)))
+        let reuse = allows_worker_replacement(settings)
+            && (warm
+                || self
+                    .persistent
+                    .as_ref()
+                    .is_some_and(|lease| lease.matches(settings)))
             && {
                 let mut geometry = settings.clone();
                 geometry["autoSystemRoutingTable"] = json!([]);
@@ -1703,20 +1703,25 @@ impl RetainedAdapter {
     }
 }
 
+// The retained lease, live Apply and ICS keeper must agree about which changes
+// require reconfiguring Windows. The alias and live uplink are checked separately.
+fn adapter_geometry(settings: &Value) -> Value {
+    let mut geometry = settings.clone();
+    if let Some(object) = geometry.as_object_mut() {
+        object.remove("userLevel");
+        object.remove("name");
+        object.remove("autoOutboundsInterface");
+    }
+    geometry
+}
+
+fn allows_worker_replacement(settings: &Value) -> bool {
+    // WFP protection belongs to the worker's session.
+    settings.is_object() && !uses_wfp(settings)
+}
+
 fn reusable_settings(previous: &Value, next: &Value) -> bool {
-    let without_level = |settings: &Value| {
-        let mut settings = settings.clone();
-        if let Some(object) = settings.as_object_mut() {
-            object.remove("userLevel");
-            object.remove("name");
-            object.remove("autoOutboundsInterface"); // Egress binding is not adapter geometry.
-        }
-        settings
-    };
-    previous.is_object()
-        && next.is_object()
-        && !uses_wfp(previous)
-        && without_level(previous) == without_level(next)
+    allows_worker_replacement(previous) && adapter_geometry(previous) == adapter_geometry(next)
 }
 
 /// Runtime-only socket selection shared by activation, probes and the interface UI.

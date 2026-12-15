@@ -487,22 +487,35 @@ impl Child {
 }
 impl CoreProcess {
     pub(crate) fn private_reply(&self) -> Result<Option<Value>> {
-        if self.output.readers_done.load(Ordering::Acquire) != 2 {
-            return Ok(None);
+        self.output.decode_reply("SUBSCRIPTION_WORKER")
+    }
+
+    /// Windows settings helpers return the requested value on success or an
+    /// ApiError on failure. Exit and stdout EOF can arrive in either order.
+    pub(crate) fn settings_reply<T: serde::de::DeserializeOwned>(
+        &self,
+        timeout: Duration,
+        error_code: &str,
+    ) -> Result<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(code) = self.exit_code()? {
+                if code == 0 {
+                    if let Some(value) = self.output.decode_reply(error_code)? {
+                        return Ok(value);
+                    }
+                } else if let Some(error) = self.output.decode_reply(error_code)? {
+                    return Err(error);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(ApiError::new(
+                    "TIMEOUT",
+                    "Windows settings helper timed out.",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(15));
         }
-        let reply = self.output.reply.lock().unwrap();
-        let text = reply.as_ref().ok_or_else(|| {
-            ApiError::new("SUBSCRIPTION_WORKER", "Missing private worker response.")
-        })?;
-        if text.len() > 256 * 1024 * 1024 {
-            return Err(ApiError::new(
-                "LIMIT",
-                "Subscription worker response is too large.",
-            ));
-        }
-        serde_json::from_str(text)
-            .map(Some)
-            .map_err(|_| ApiError::new("SUBSCRIPTION_WORKER", "Invalid private worker response."))
     }
     pub fn started(&self) -> bool {
         self.output.started.load(Ordering::Acquire)
@@ -575,17 +588,41 @@ pub(crate) fn read_output(input: impl Read, mut emit: impl FnMut(String)) -> std
     }
 }
 
-fn helper_output(arguments: &str) -> bool {
-    matches!(
-        arguments,
-        "--proxy-helper"
-            | "--system-settings-helper"
-            | "wayrill-fakedns"
-            | "--subscription-worker"
-            | "wayrill-diagnose"
-            | "--managed-apply"
-            | "--resolve-zone"
-    )
+#[derive(Default, Clone, Copy)]
+enum OutputMode {
+    #[default]
+    Core,
+    // FakeDNS announces readiness while its pipe is still open.
+    Private,
+    // One JSON document on stdout, published at EOF. Never mix in stderr.
+    Reply(usize),
+}
+impl OutputMode {
+    fn for_process(arguments: &str) -> Self {
+        match arguments {
+            "--proxy-helper" | "--system-settings-helper" => Self::Reply(512 * 1024),
+            "--subscription-worker" | "wayrill-diagnose" | "--resolve-zone" => {
+                Self::Reply(256 * MIB)
+            }
+            "wayrill-fakedns" | "--managed-apply" => Self::Private,
+            _ => Self::Core,
+        }
+    }
+}
+
+fn read_reply(input: impl Read, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ApiError::io("Read private worker reply", e))?;
+    if bytes.len() > limit {
+        return Err(ApiError::new(
+            "LIMIT",
+            "Private worker response is too large.",
+        ));
+    }
+    Ok(bytes)
 }
 
 // Xray reports these failures at Info alongside its ordinary traffic logs.
@@ -612,52 +649,50 @@ fn outbound_failure(text: &str) -> bool {
 
 #[derive(Default)]
 struct CoreOutput {
-    reply: Mutex<Option<String>>,
-    readers_done: std::sync::atomic::AtomicUsize,
+    reply: std::sync::OnceLock<Result<Vec<u8>>>,
     lines: Arc<Mutex<Vec<String>>>,
     started: AtomicBool,
-    // The independent ICS keeper drains this bounded queue through its private
-    // status pipe. Other cores deliver decisions directly to the service log.
-    // Helper output is a private IPC reply, not a core diagnostic stream.
-    helper: bool,
+    mode: OutputMode,
     origin: u32,
     source: &'static str,
 }
 impl CoreOutput {
-    fn observe(&self, text: String, events: Option<&Events>, generation: u64) {
-        {
-            let mut reply = self.reply.lock().unwrap();
-            if let Some(reply) = reply.as_mut() {
-                if reply.len() <= 256 * 1024 * 1024 {
-                    reply.push_str(&text);
-                }
-                return;
-            }
+    fn decode_reply<T: serde::de::DeserializeOwned>(&self, error_code: &str) -> Result<Option<T>> {
+        let Some(reply) = self.reply.get() else {
+            return Ok(None);
+        };
+        let bytes = reply.as_deref().map_err(Clone::clone)?;
+        serde_json::from_slice(bytes)
+            .map(Some)
+            .map_err(|_| ApiError::new(error_code, "Invalid private worker response."))
+    }
+
+    fn remember(&self, text: String) {
+        let mut out = self.lines.lock().unwrap();
+        if out.len() == 64 {
+            out.remove(0);
         }
-        if !self.helper
-            && ((text.contains("core: Xray ") && text.trim_end().ends_with(" started"))
-                || text.trim_end() == "Wayrill TUN adapter ready")
+        out.push(text);
+    }
+
+    fn observe(&self, text: String, events: Option<&Events>, generation: u64) {
+        if !matches!(self.mode, OutputMode::Core) {
+            return self.remember(text);
+        }
+        if ((text.contains("core: Xray ") && text.trim_end().ends_with(" started"))
+            || text.trim_end() == "Wayrill TUN adapter ready")
             && !self.started.swap(true, Ordering::AcqRel)
         {
             crate::diagnostics::process(self.source, self.origin);
         }
         let level = wayrill_diagnostics::xray_level(&text);
         let failed_outbound = level == Some("info") && outbound_failure(&text);
-        if !self.helper
-            && !failed_outbound
+        if !failed_outbound
             && events.is_some_and(|e| {
                 e.routing
                     .ingest_from(generation, self.origin, self.source, &text)
             })
         {
-            return;
-        }
-        let mut out = self.lines.lock().unwrap();
-        if out.len() == 64 {
-            out.remove(0);
-        }
-        out.push(text.clone());
-        if self.helper {
             return;
         }
         if failed_outbound
@@ -667,7 +702,6 @@ impl CoreOutput {
         {
             crate::diagnostics::log(self.source, level.unwrap_or("info"), text.trim());
         }
-        drop(out);
         if let Some(e) = events {
             let message = text.trim();
             if !message.is_empty() {
@@ -677,6 +711,7 @@ impl CoreOutput {
                 );
             }
         }
+        self.remember(text);
     }
 }
 fn collect_output(
@@ -696,7 +731,6 @@ fn collect_output(
                 }
                 output.observe(text, events.as_deref(), generation)
             });
-            output.readers_done.fetch_add(1, Ordering::Release);
             if let Some(monitor) = monitor {
                 // The OS can close stderr just before signaling the process.
                 // Wait only on the reader thread, never in the lifecycle lock.
@@ -1005,18 +1039,8 @@ pub(crate) fn spawn_tun_with_token(
         drop(stdout_write);
         drop(stderr_write);
         let output = Arc::new(CoreOutput {
-            reply: Mutex::new(
-                matches!(
-                    arguments,
-                    "--subscription-worker"
-                        | "wayrill-diagnose"
-                        | "--managed-apply"
-                        | "--resolve-zone"
-                )
-                .then(String::new),
-            ),
             origin: info.dwProcessId,
-            helper: helper_output(arguments),
+            mode: OutputMode::for_process(arguments),
             source: if arguments == "wayrill-adapter" {
                 "TUN"
             } else {
@@ -1032,13 +1056,24 @@ pub(crate) fn spawn_tun_with_token(
             lines: output.lines.clone(),
             output: output.clone(),
         };
-        collect_output(
-            file(stdout_read),
-            output.clone(),
-            events.clone(),
-            generation,
-            None,
-        )?;
+        if let OutputMode::Reply(limit) = output.mode {
+            let stdout = file(stdout_read);
+            let reader = output.clone();
+            std::thread::Builder::new()
+                .name("wayrill-helper-reply".into())
+                .spawn(move || {
+                    let _ = reader.reply.set(read_reply(stdout, limit));
+                })
+                .map_err(|e| ApiError::io("Start helper reply reader", e))?;
+        } else {
+            collect_output(
+                file(stdout_read),
+                output.clone(),
+                events.clone(),
+                generation,
+                None,
+            )?;
+        }
         let monitor = component.map(|component| CoreMonitor {
             child: core.child.clone(),
             component,
@@ -1206,7 +1241,7 @@ mod output_tests {
             "wayrill-fakedns",
         ] {
             let output = CoreOutput {
-                helper: helper_output(arguments),
+                mode: OutputMode::for_process(arguments),
                 ..Default::default()
             };
             let events = Events::new();
@@ -1218,7 +1253,37 @@ mod output_tests {
             assert!(!output.started.load(Ordering::Acquire));
             assert_eq!(events.sequence(), 0);
         }
-        assert!(!helper_output("run -test"));
+    }
+
+    #[test]
+    fn private_json_waits_for_stdout_and_ignores_diagnostics() {
+        let output = CoreOutput {
+            mode: OutputMode::for_process("--system-settings-helper"),
+            ..Default::default()
+        };
+        let events = Events::new();
+        output.observe("unrelated stderr".into(), Some(&events), 1);
+        assert!(output
+            .decode_reply::<Value>("SETTINGS_ERROR")
+            .unwrap()
+            .is_none());
+        let data = json!({"value":"🪟".repeat(4096)});
+        let bytes = serde_json::to_vec(&data).unwrap();
+        output
+            .reply
+            .set(read_reply(bytes.as_slice(), bytes.len()))
+            .unwrap();
+        assert_eq!(
+            output.decode_reply::<Value>("SETTINGS_ERROR").unwrap(),
+            Some(data)
+        );
+        assert_eq!(events.sequence(), 0);
+        assert_eq!(
+            read_reply(bytes.as_slice(), bytes.len() - 1)
+                .unwrap_err()
+                .code,
+            "LIMIT"
+        );
     }
 
     #[test]

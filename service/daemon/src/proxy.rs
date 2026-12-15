@@ -452,34 +452,7 @@ fn run_helper_checked(
             )?
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        if let Some(code) = process.exit_code()? {
-            // The pipe reader can finish after process exit, including errors.
-            for _ in 0..30 {
-                let output = process.lines.lock().unwrap().join("");
-                if code == 0 {
-                    if let Ok(settings) = serde_json::from_str(&output) {
-                        return Ok(settings);
-                    }
-                } else if let Ok(error) = serde_json::from_str::<ApiError>(&output) {
-                    return Err(error);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            return Err(ApiError::new(
-                "PROXY_ERROR",
-                "Settings helper did not return valid settings.",
-            ));
-        }
-        if Instant::now() >= deadline {
-            return Err(ApiError::new(
-                "TIMEOUT",
-                "Settings helper exceeded eight seconds.",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    process.settings_reply(Duration::from_secs(8), "PROXY_ERROR")
 }
 pub struct ProxyManager {
     owner: String,

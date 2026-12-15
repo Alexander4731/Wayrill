@@ -568,7 +568,7 @@ impl Runtime {
         let compatible = match (&self.adapter, &self.settings, &self.core) {
             (Some(adapter), Some(settings), Some(_)) => {
                 adapter.identity_ready()?
-                    && super::reusable_settings(settings, settings)
+                    && super::allows_worker_replacement(settings)
                     && super::configuration::ready(adapter.index, settings)?
             }
             _ => false,

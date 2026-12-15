@@ -19,14 +19,7 @@ pub(super) fn network_key(config: &Value, capture: Option<&crate::capture::Plan>
         .flatten()
         .filter(|i| i["protocol"] == "tun")
         .map(|i| {
-            let mut settings = i["settings"].clone();
-            if let Some(settings) = settings.as_object_mut() {
-                settings.remove("userLevel");
-                settings.remove("name");
-                // The monitor pins Automatic to an effective alias in runtime
-                // copies. Compare the resolved live uplink separately below.
-                settings.remove("autoOutboundsInterface");
-            }
+            let settings = adapter_geometry(&i["settings"]);
             json!({"tag":i["tag"],"shared":sharing.is_some_and(|s| i["tag"]==s.tag),"settings":settings})
         })
         .collect();
@@ -51,7 +44,7 @@ fn replaceable(key: &Value) -> bool {
         !inputs.is_empty()
             && inputs
                 .iter()
-                .all(|i| i["settings"].is_object() && !uses_wfp(&i["settings"]))
+                .all(|i| allows_worker_replacement(&i["settings"]))
     })
 }
 
