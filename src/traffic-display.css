@@ -1,12 +1,14 @@
-.traffic-unit-settings {
+.traffic-display-settings {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+  min-width: 0;
+  margin: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 12px;
 }
-.traffic-unit-settings label {
+.traffic-display-settings label {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -15,24 +17,26 @@
   font-size: 11px;
   color: var(--text-secondary);
 }
-.traffic-units-disclosure {
-  position: relative;
+.traffic-display-settings label:last-of-type {
+  flex-basis: 120px;
 }
-.traffic-units-disclosure summary {
-  padding: 7px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  background: var(--surface-raised);
+.traffic-display-disclosure {
+  position: relative;
+  margin-left: auto;
+}
+.traffic-display-disclosure summary {
+  list-style: none;
   cursor: pointer;
 }
-.traffic-units-disclosure > .traffic-unit-settings {
+.traffic-display-disclosure > .traffic-display-settings {
   position: absolute;
   z-index: 2;
   right: 0;
   top: calc(100% + 6px);
   width: 360px;
   max-width: calc(100vw - 72px);
-  margin: 0;
+  max-height: calc(100vh - 170px);
+  overflow-y: auto;
   background: var(--surface-raised);
   border-color: var(--border-strong);
   box-shadow: 0 8px 24px var(--shadow-dialog);

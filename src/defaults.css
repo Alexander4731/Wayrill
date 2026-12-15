@@ -11,10 +11,6 @@
 .defaults-search > .search-control {
   flex: 1;
 }
-.defaults-search > span {
-  color: var(--text-secondary);
-  font-size: 11px;
-}
 .defaults-columns {
   flex: 1;
   min-height: 0;

@@ -50,9 +50,6 @@ function fixture(): RuntimeController {
     run: vi.fn(async () => ({})),
     setError: vi.fn(),
     setNotice: vi.fn(),
-    getEvents: session.getEvents,
-    subscribeEvents: session.subscribeEvents,
-    clearEvents: session.clearEvents,
   };
 }
 let root: Root, host: HTMLDivElement;

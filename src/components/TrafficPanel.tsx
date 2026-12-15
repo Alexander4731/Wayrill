@@ -1,6 +1,7 @@
 import { EditorTabs, EditorTabPanels, useEditorTabs } from './EditorTabs';
-import TrafficUnitSettings from './TrafficUnitSettings';
-import { useTrafficUnits } from '../trafficUnits';
+import TrafficDisplaySettings from './TrafficDisplaySettings';
+import { useTrafficDisplay } from '../trafficDisplay';
+import { focusMovedOutside } from './focusBoundary';
 import useModalDialog from './useModalDialog';
 import {
   RotateCcw,
@@ -10,6 +11,7 @@ import {
   ChevronsUpDown,
   Pause,
   Play,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -50,6 +52,7 @@ const contextKey = (runtime: RuntimeController) =>
   `${runtime.snapshot?.instanceId}:${runtime.snapshot?.traffic?.generation}:${runtime.snapshot?.traffic?.revision}:${runtime.snapshot?.traffic?.counterEpoch ?? 0}`;
 const byteTitle = (value: string | undefined) =>
   value == null ? 'No measurement' : `${value} bytes`;
+const totalDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 // Keep the history when the dialog closes, with rendering and endpoint paging
 // confined to the open dialog.
@@ -77,9 +80,9 @@ function TrafficPanel({
   history: ReturnType<typeof useTrafficHistory>;
   onClose: () => void;
 }) {
-  const units = useTrafficUnits();
-  const bytes = (value: string | undefined) => formatBytes(value, units.amount);
-  const rate = (value: number | null | undefined) => formatRate(value, units.rate);
+  const display = useTrafficDisplay();
+  const bytes = (value: string | undefined) => formatBytes(value, display.amount);
+  const rate = (value: number | null | undefined) => formatRate(value, display.rate);
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<'overview' | 'inbound' | 'outbound'>('overview');
   const [minutes, setMinutes] = useState(5),
@@ -115,11 +118,16 @@ function TrafficPanel({
       : !supported
         ? 'Update the networking service'
         : monitor.label;
-  const coreStatus =
-    !runtime.desktop || !runtime.connected
-      ? 'Core state unknown'
-      : `Core ${runtime.snapshot?.core?.state ?? 'state unknown'}`;
   const traffic = paused ? paused.traffic : currentTraffic;
+  const since = traffic?.accumulatedSinceMs ? new Date(traffic.accumulatedSinceMs) : null;
+  const totalLabel =
+    since && Number.isFinite(since.getTime()) ? (
+      <>
+        Total since <time dateTime={since.toISOString()}>{totalDate.format(since)}</time>
+      </>
+    ) : (
+      'Total'
+    );
   const points = paused ? paused.points : history.points;
   const endpoints = paused ? paused.endpoints : currentEndpoints;
   const emptyEndpointsMessage =
@@ -199,10 +207,10 @@ function TrafficPanel({
       onClose={onClose}
       onCancel={onClose}
       onPointerDown={(event) => {
-        const units = event.currentTarget.querySelector<HTMLDetailsElement>(
-          '.traffic-units-disclosure',
+        const menu = event.currentTarget.querySelector<HTMLDetailsElement>(
+          '.traffic-display-disclosure',
         );
-        if (units?.open && !units.contains(event.target as Node)) units.open = false;
+        if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
       }}
     >
       <div className="rule-editor-titlebar">
@@ -258,26 +266,24 @@ function TrafficPanel({
           {paused ? <Play size={14} /> : <Pause size={14} />}
           {paused ? 'Resume display' : 'Pause display'}
         </button>
-        <span role="status">
-          {paused ? (
-            <>
-              Display paused at{' '}
-              <time
-                dateTime={new Date(paused.timestamp).toISOString()}
-                title={new Date(paused.timestamp).toLocaleString()}
-              >
-                {sampleTime(paused.timestamp)}
-              </time>
-            </>
-          ) : (
-            'Live display'
-          )}
-        </span>
-        <span className="traffic-runtime-state" role="status">
-          {coreStatus} · <span className={live ? 'online' : ''}>{status}</span>
-        </span>
+        {paused && (
+          <span role="status">
+            Display paused at{' '}
+            <time
+              dateTime={new Date(paused.timestamp).toISOString()}
+              title={new Date(paused.timestamp).toLocaleString()}
+            >
+              {sampleTime(paused.timestamp)}
+            </time>
+          </span>
+        )}
+        {status && <span role="status">{status}</span>}
         <details
-          className="traffic-units-disclosure"
+          className="traffic-display-disclosure"
+          onBlur={(event) => {
+            if (focusMovedOutside(event.currentTarget, event.relatedTarget))
+              event.currentTarget.open = false;
+          }}
           onKeyDown={(event) => {
             if (event.key !== 'Escape' || !event.currentTarget.open) return;
             event.preventDefault();
@@ -286,8 +292,10 @@ function TrafficPanel({
             event.currentTarget.querySelector('summary')?.focus();
           }}
         >
-          <summary>Units</summary>
-          <TrafficUnitSettings />
+          <summary className="secondary-button">
+            <SlidersHorizontal size={14} aria-hidden="true" /> Units &amp; graph
+          </summary>
+          <TrafficDisplaySettings />
         </details>
       </div>
       <EditorTabs tabs={tabs} label="Traffic views" disabled={!!paused} />
@@ -352,7 +360,7 @@ function TrafficPanel({
                       </dd>
                     </div>
                     <div>
-                      <dt>Accumulated observed</dt>
+                      <dt>{totalLabel}</dt>
                       <dd
                         title={byteTitle(
                           traffic?.[
@@ -376,9 +384,8 @@ function TrafficPanel({
               ))}
             </div>
             <div className="action-row action-row--spread compact-controls traffic-chart-toolbar">
-              <h3>Rate history{paused ? ' · paused' : ''}</h3>
+              <h3>Rate history</h3>
               <label className="inline-field">
-                Show{' '}
                 <select
                   className="text-control"
                   aria-label="Traffic chart time window"
@@ -391,16 +398,15 @@ function TrafficPanel({
                 </select>
               </label>
             </div>
-            <TrafficChart points={points} minutes={minutes} unit={units.rate} />
+            <TrafficChart
+              points={points}
+              minutes={minutes}
+              unit={display.rate}
+              graphStyle={display.graphStyle}
+            />
           </>
         ) : (
           <>
-            <p className="runtime-scope">
-              {tab === 'inbound'
-                ? 'Traffic received from and returned to each input in this core session.'
-                : 'Traffic sent and received at each outbound in this core session. Chained outbounds can count the same payload at multiple stages; these rows are not added to the overall total.'}{' '}
-              {rate(0)} means measured idle traffic; — means no rate measurement.
-            </p>
             <div className="traffic-table-scroll">
               <table className="data-table data-table--sticky traffic-table">
                 <thead>
@@ -528,23 +534,6 @@ function TrafficPanel({
         )}
       </EditorTabPanels>
       <div className="rule-editor-footer">
-        <span>
-          {traffic?.generation
-            ? `${paused ? 'Displayed' : 'Counters from'} core session ${traffic.generation} · session revision ${traffic.revision}`
-            : 'No core session counters'}
-          {traffic?.lastSample && (
-            <>
-              {' '}
-              ·{' '}
-              <time
-                dateTime={new Date(traffic.lastSample.timestampMs).toISOString()}
-                title={`Last displayed sample: ${new Date(traffic.lastSample.timestampMs).toLocaleString()}`}
-              >
-                {sampleTime(traffic.lastSample.timestampMs)}
-              </time>
-            </>
-          )}
-        </span>
         <button className="secondary-button" onClick={onClose}>
           Close
         </button>

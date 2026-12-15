@@ -6,7 +6,7 @@ import {
   udpUrlProblem,
   loadOutboundTestSettings,
 } from '../outboundTestSettings';
-import { TRAFFIC_UNITS_KEY } from '../trafficUnits';
+import { TRAFFIC_DISPLAY_KEY, validTrafficDisplay } from '../trafficDisplay';
 import { TRAFFIC_SORTING_KEY } from '../trafficSorting';
 import { GRAPH_ACTIVITY_KEY } from '../graph/activity';
 import { UPDATE_DIRECT_KEY } from '../useUpdateDownloadPreference';
@@ -14,7 +14,7 @@ import { UPDATE_DIRECT_KEY } from '../useUpdateDownloadPreference';
 const keys = [
   THEME_STORAGE_KEY,
   testSettingsKey,
-  TRAFFIC_UNITS_KEY,
+  TRAFFIC_DISPLAY_KEY,
   TRAFFIC_SORTING_KEY,
   GRAPH_ACTIVITY_KEY,
   UPDATE_DIRECT_KEY,
@@ -63,12 +63,8 @@ export function validatePreferences(value: unknown): Preferences {
         udpUrlProblem(parsed.udpUrl))
     )
       throw new Error('Invalid outbound test preferences.');
-    if (
-      key === TRAFFIC_UNITS_KEY &&
-      (!['bits', 'bytes', 'binary'].includes(String(parsed.rate)) ||
-        !['bytes', 'binary'].includes(String(parsed.amount)))
-    )
-      throw new Error('Invalid traffic units.');
+    if (key === TRAFFIC_DISPLAY_KEY && !validTrafficDisplay(parsed))
+      throw new Error('Invalid traffic display settings.');
     if (key === TRAFFIC_SORTING_KEY)
       for (const scope of ['inbound', 'outbound']) {
         const sort = parsed[scope];

@@ -51,3 +51,50 @@ it('does not infer a legacy interval over skipped or non-increasing samples', ()
   );
   expect(path).toBe('M2.00,10.00h0.001M3.00,20.00h0.001M3.00,30.00h0.001V40.00H5.00');
 });
+
+it('keeps line styles on measured samples without overshooting peaks or crossing gaps', () => {
+  const points = [
+    { ...point(1, 0, 0), intervalMs: 2000 },
+    { ...point(2, 50, 0), elapsedMs: 2300, intervalMs: 300 },
+    { ...point(3, 60, 0), elapsedMs: 6000, intervalMs: 3700 },
+    point(4, 0, 0),
+    point(5, null, 0),
+    point(6, 80, 0),
+    point(7, 40, 0),
+  ];
+  const line = (style: 'smooth' | 'sawtooth') =>
+    trafficRatePath(
+      points,
+      'uploadPerSecond',
+      1000,
+      (ms) => ms / 1000,
+      (v) => v,
+      style,
+    );
+  const straight = line('sawtooth');
+  const smooth = line('smooth');
+  // Both styles should reach the same samples, with a new run after the missing rate.
+  const runs = straight
+    .split('M')
+    .slice(1)
+    .map((run) => run.split(/[,HL]/).map(Number));
+  expect(runs).toEqual([
+    [1, 0, 2, 2.3, 50, 6, 60, 8, 0],
+    [10, 80, 12, 14, 40],
+  ]);
+  const segments = [...smooth.matchAll(/C([^CM]+)/g)];
+  const bounds = [
+    [0, 50],
+    [50, 60],
+    [0, 60],
+    [40, 80],
+  ];
+  expect(segments).toHaveLength(bounds.length);
+  segments.forEach(([, segment], i) => {
+    const [, first, , second] = segment.split(/[, ]/).map(Number);
+    const [low, high] = bounds[i];
+    expect(Math.min(first, second)).toBeGreaterThanOrEqual(low);
+    expect(Math.max(first, second)).toBeLessThanOrEqual(high);
+  });
+  expect(smooth.replace(/C\S+ \S+ /g, 'L')).toBe(straight);
+});

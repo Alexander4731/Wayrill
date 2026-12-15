@@ -17,10 +17,11 @@ mod picker;
 mod pool_open;
 #[allow(dead_code)]
 mod pool_transfer;
-mod release_page;
 mod release_update;
 mod routing_source;
+mod shell;
 mod shutdown;
+mod startup;
 mod tray;
 mod vault;
 
@@ -245,7 +246,7 @@ impl WindowRestore {
             "--restore-window=normal" => Some(Self::Normal),
             "--restore-window=maximized" => Some(Self::Maximized),
             "--restore-window=minimized" => Some(Self::Minimized),
-            "--restore-window=tray" => Some(Self::Tray),
+            startup::TRAY_ARG => Some(Self::Tray),
             _ => None,
         })
     }
@@ -370,7 +371,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             aquifer::aquifer_open,
-            release_page::open_release_page,
+            shell::open_release_page,
             release_update::install_update,
             release_update::cancel_update_download,
             pool_open::pool_open,
@@ -382,6 +383,7 @@ fn main() {
             companion::companion_rule_request,
             service_request,
             service_events_start,
+            startup::desktop_startup,
             tray::tray_quick_switch,
             shutdown::desktop_close_complete,
             shutdown::desktop_exit,

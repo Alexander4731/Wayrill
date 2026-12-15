@@ -1,4 +1,4 @@
-import { rateScale, unitDecimals, type RateUnit, type AmountUnit } from './trafficUnits';
+import { rateScale, unitDecimals, type RateUnit, type AmountUnit } from './trafficDisplay';
 /** Byte totals stay decimal strings on the wire; Number loses precision above 2^53. */
 export type TrafficPoint = {
   sampleId: number;
@@ -29,6 +29,7 @@ export type TrafficSnapshot = {
   downloadBytes: string;
   accumulatedUploadBytes: string;
   accumulatedDownloadBytes: string;
+  accumulatedSinceMs?: number | null;
   uploadPerSecond: number | null;
   downloadPerSecond: number | null;
   endpoints: TrafficEndpoint[];

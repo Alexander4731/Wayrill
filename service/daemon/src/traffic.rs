@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use wayrill_protocol::{ApiError, Result};
@@ -618,6 +618,32 @@ struct StoredTotals {
     owner_sid: String,
     upload_bytes: String,
     download_bytes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since_ms: Option<u64>,
+}
+
+impl StoredTotals {
+    fn load(path: &Path, owner: &str) -> Result<(Counts, Option<u64>)> {
+        let Some(saved) = storage::read::<Self>(path)? else {
+            return Ok((Counts::default(), None));
+        };
+        if saved.version != 1 || saved.owner_sid != owner {
+            return Err(ApiError::new(
+                "STATE_INTEGRITY",
+                "Traffic totals belong to another owner or format.",
+            ));
+        }
+        let parse = |bytes: &str| {
+            bytes
+                .parse()
+                .map_err(|_| ApiError::new("STATE_INTEGRITY", "Invalid traffic total."))
+        };
+        let counts = Counts {
+            up: parse(&saved.upload_bytes)?,
+            down: parse(&saved.download_bytes)?,
+        };
+        Ok((counts, saved.since_ms))
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -736,6 +762,7 @@ pub struct Traffic {
     owner: String,
     path: PathBuf,
     accumulated: Counts,
+    accumulated_since_ms: Option<u64>,
     session: Counts,
     counters: [BTreeMap<String, Endpoint>; 2],
     resolver_activity: ResolverActivity,
@@ -756,35 +783,45 @@ pub struct Traffic {
 }
 impl Traffic {
     pub fn new(owner: &str, path: PathBuf) -> Result<Self> {
-        let mut accumulated = Counts::default();
-        let recovered =
-            (|| -> Result<Counts> {
-                if let Some(saved) = storage::read::<StoredTotals>(&path)? {
-                    if saved.version != 1 || saved.owner_sid != owner {
-                        return Err(ApiError::new(
-                            "STATE_INTEGRITY",
-                            "Traffic totals belong to another owner or format.",
-                        ));
-                    }
-                    return Ok(Counts {
-                        up: saved.upload_bytes.parse().map_err(|_| {
-                            ApiError::new("STATE_INTEGRITY", "Invalid traffic total.")
-                        })?,
-                        down: saved.download_bytes.parse().map_err(|_| {
-                            ApiError::new("STATE_INTEGRITY", "Invalid traffic total.")
-                        })?,
-                    });
-                }
-                Ok(Counts::default())
-            })();
+        let recovered = StoredTotals::load(&path, owner);
         let storage_blocked = recovered.is_err();
-        if let Ok(saved) = recovered {
-            accumulated = saved;
-        }
-        Ok(Self{owner:owner.into(),path,accumulated,session:Counts::default(),counters:Default::default(),resolver_activity:Default::default(),last:None,started:Instant::now(),history:VecDeque::new(),sample_id:0,generation:0,revision:0,counter_epoch:0,rebaseline:false,state:"stopped",error:None,last_persist:Instant::now(),dirty:false,
-            storage_blocked,persistence_error:storage_blocked.then_some("Saved traffic totals could not be loaded. The existing file is preserved; new totals are session-only until the file is repaired.")})
+        let (accumulated, accumulated_since_ms) = recovered.unwrap_or_default();
+        let now = Instant::now();
+        Ok(Self {
+            owner: owner.into(),
+            path,
+            accumulated,
+            accumulated_since_ms,
+            session: Counts::default(),
+            counters: Default::default(),
+            resolver_activity: ResolverActivity::default(),
+            last: None,
+            started: now,
+            history: VecDeque::new(),
+            sample_id: 0,
+            generation: 0,
+            revision: 0,
+            counter_epoch: 0,
+            rebaseline: false,
+            state: "stopped",
+            error: None,
+            last_persist: now,
+            dirty: false,
+            storage_blocked,
+            persistence_error: storage_blocked.then_some(
+                "Saved traffic totals could not be loaded. The existing file is preserved; new totals are session-only until the file is repaired.",
+            ),
+        })
     }
     pub fn begin(&mut self, generation: u64, revision: u64, config: &Value) {
+        // Legacy totals already containing traffic have no known start date.
+        if self.accumulated_since_ms.is_none()
+            && self.accumulated.up == 0
+            && self.accumulated.down == 0
+        {
+            self.accumulated_since_ms = Some(timestamp_ms());
+            self.dirty = true;
+        }
         self.generation = generation;
         self.resolver_activity = ResolverActivity::default();
         self.rebaseline = false;
@@ -932,21 +969,27 @@ impl Traffic {
     pub fn counter_epoch(&self) -> u64 {
         self.counter_epoch
     }
-    pub fn reset(&mut self) -> Result<()> {
-        if self.storage_blocked {
-            return Err(ApiError::new("STATE_INTEGRITY", "Saved traffic totals could not be loaded. Repair the existing statistics file before resetting counters."));
-        }
-        // Commit first: a failed write must not report a durable reset or erase the visible totals.
+    fn save_totals(&self, counts: Counts, since_ms: Option<u64>) -> Result<()> {
         storage::write(
             &self.path,
             &StoredTotals {
                 version: 1,
                 owner_sid: self.owner.clone(),
-                upload_bytes: "0".into(),
-                download_bytes: "0".into(),
+                upload_bytes: counts.up.to_string(),
+                download_bytes: counts.down.to_string(),
+                since_ms,
             },
-        )?;
+        )
+    }
+    pub fn reset(&mut self) -> Result<()> {
+        if self.storage_blocked {
+            return Err(ApiError::new("STATE_INTEGRITY", "Saved traffic totals could not be loaded. Repair the existing statistics file before resetting counters."));
+        }
+        // Commit first: a failed write must not report a durable reset or erase the visible totals.
+        let since_ms = Some(timestamp_ms());
+        self.save_totals(Counts::default(), since_ms)?;
         self.accumulated = Counts::default();
+        self.accumulated_since_ms = since_ms;
         self.session = Counts::default();
         for endpoint in self.counters.iter_mut().flat_map(BTreeMap::values_mut) {
             for counter in [&mut endpoint.upload, &mut endpoint.download] {
@@ -982,15 +1025,7 @@ impl Traffic {
             return Ok(());
         }
         self.last_persist = Instant::now();
-        if let Err(e) = storage::write(
-            &self.path,
-            &StoredTotals {
-                version: 1,
-                owner_sid: self.owner.clone(),
-                upload_bytes: self.accumulated.up.to_string(),
-                download_bytes: self.accumulated.down.to_string(),
-            },
-        ) {
+        if let Err(e) = self.save_totals(self.accumulated, self.accumulated_since_ms) {
             self.persistence_error=Some("Traffic totals cannot currently be saved. Live counters continue; totals since the last successful save may be lost when the service exits.");
             return Err(e);
         }
@@ -1023,6 +1058,7 @@ impl Traffic {
             "sampleIntervalMs":SAMPLE_INTERVAL.as_millis() as u64,"sampleId":self.sample_id,"lastSample":point,
             "uploadBytes":self.session.up.to_string(),"downloadBytes":self.session.down.to_string(),
             "accumulatedUploadBytes":self.accumulated.up.to_string(),"accumulatedDownloadBytes":self.accumulated.down.to_string(),
+            "accumulatedSinceMs":self.accumulated_since_ms,
             "uploadPerSecond":if live { point.and_then(|p|p.upload_per_second) } else { None },
             "downloadPerSecond":if live { point.and_then(|p|p.download_per_second) } else { None },
             "endpointCounts":{"inbound":inbound,"outbound":outbound},
@@ -1524,11 +1560,13 @@ mod tests {
     #[test]
     fn reset_is_durable_and_rebaselines_without_recounting_old_bytes() {
         let mut t = tracker();
+        t.accumulated_since_ms = Some(1000);
         let now = Instant::now();
         t.record(&counters(100, 200), now, 1000).unwrap();
         t.reset().unwrap();
         let snap = t.snapshot();
         assert_eq!(snap["uploadBytes"], "0");
+        assert!(snap["accumulatedSinceMs"].as_u64().unwrap() > 1000);
         assert_eq!(snap["accumulatedDownloadBytes"], "0");
         assert_eq!(snap["counterEpoch"], 1);
         assert!(t.history()["points"].as_array().unwrap().is_empty());
@@ -1548,6 +1586,10 @@ mod tests {
         assert_eq!(t.snapshot()["revision"], 7);
         let restored = Traffic::new("test", t.path.clone()).unwrap();
         assert_eq!(restored.snapshot()["accumulatedUploadBytes"], "0");
+        assert_eq!(
+            restored.snapshot()["accumulatedSinceMs"],
+            snap["accumulatedSinceMs"]
+        );
         let _ = std::fs::remove_file(&t.path);
     }
     #[test]
@@ -1798,11 +1840,31 @@ mod tests {
         assert_eq!(t.snapshot()["uploadBytes"], "0");
     }
     #[test]
+    fn legacy_totals_keep_their_bytes_without_inventing_a_start_date() {
+        let path = tracker().path;
+        storage::write(
+            &path,
+            &json!({"version":1,"ownerSid":"test","uploadBytes":"0","downloadBytes":"400"}),
+        )
+        .unwrap();
+        let mut t = Traffic::new("test", path).unwrap();
+        t.begin(1, 7, &config());
+        t.record(&counters(100, 200), Instant::now(), 1000).unwrap();
+        t.stopped();
+        let restored = Traffic::new("test", t.path.clone()).unwrap();
+        assert_eq!(restored.snapshot()["accumulatedDownloadBytes"], "600");
+        assert!(restored.snapshot()["accumulatedSinceMs"].is_null());
+        let _ = std::fs::remove_file(&t.path);
+    }
+    #[test]
     fn persists_owner_scoped_totals_and_leaves_the_user_configuration_unchanged() {
         let mut t = tracker();
+        let since = t.snapshot()["accumulatedSinceMs"].as_u64().unwrap();
         t.record(&counters(100, 200), Instant::now(), 1).unwrap();
         t.persist().unwrap();
-        let recovered = Traffic::new("test", t.path.clone()).unwrap();
+        let mut recovered = Traffic::new("test", t.path.clone()).unwrap();
+        recovered.begin(2, 8, &config());
+        assert_eq!(recovered.snapshot()["accumulatedSinceMs"], since);
         assert_eq!(recovered.snapshot()["accumulatedDownloadBytes"], "200");
         let other = Traffic::new("other", t.path.clone()).unwrap();
         assert_eq!(other.snapshot()["accumulatedDownloadBytes"], "0");

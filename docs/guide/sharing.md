@@ -101,7 +101,7 @@ not continue after handback.
 
 ## If sharing fails
 
-Read the current stage in Run graph, then inspect Application logs with all
+Read the current stage in **Service → Status**, then inspect **Help → Application logs** with all
 sources and levels selected. Record which public/private adapters were intended
 and whether the failure followed Apply, Stop, a reboot or an external Windows
 change. Native ICS can take time; continuing progress is not proof of failure.

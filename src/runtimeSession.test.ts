@@ -62,7 +62,7 @@ function service() {
 }
 
 describe('runtime synchronization', () => {
-  it('updates live snapshots without evicting diagnostic events or duplicating replay', async () => {
+  it('keeps upgrade receipts and telemetry-only changes out of editor state', async () => {
     const env = service();
     await env.session.refresh();
     const before = env.session.getSnapshot().snapshot;
@@ -86,7 +86,6 @@ describe('runtime synchronization', () => {
     env.session.message(failure);
     expect(env.session.getSnapshot().snapshot).toBe(before);
     expect(env.session.getEditorState()).toBe(editorBefore);
-    const history = env.session.getEvents();
     const send = (sequence: number) =>
       env.session.message({
         ...failure,
@@ -107,17 +106,13 @@ describe('runtime synchronization', () => {
       uptimeSeconds: 202,
       core: { state: 'running' },
     });
-    expect(env.session.getEvents()).toBe(history);
-    expect(history).toEqual([failure]);
     expect(env.request).toHaveBeenCalledTimes(1);
   });
-  it('keeps core log bursts out of live runtime updates while retaining recent events', async () => {
+  it('keeps core log bursts out of live runtime updates', async () => {
     const { session } = service();
     await session.refresh();
     const onRuntime = vi.fn();
-    const onEvents = vi.fn();
     session.subscribe(onRuntime);
-    session.subscribeEvents(onEvents);
     for (let sequence = 1; sequence <= 300; sequence++)
       session.message({
         type: 'event',
@@ -128,14 +123,6 @@ describe('runtime synchronization', () => {
         kind: 'core.log',
         payload: { message: 'Connection failed.' },
       });
-    expect(session.getEvents()).toHaveLength(150);
-    expect(session.getEvents()[0]?.sequence).toBe(151);
-    expect(session.getEvents().at(-1)?.sequence).toBe(300);
-    expect(onEvents).toHaveBeenCalled();
-    onEvents.mockClear();
-    session.clearEvents();
-    expect(session.getEvents()).toEqual([]);
-    expect(onEvents).toHaveBeenCalled();
     expect(onRuntime).not.toHaveBeenCalled();
   });
 

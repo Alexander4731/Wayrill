@@ -18,7 +18,7 @@
 @import url('./geodata.css');
 @import url('./components/Capture.css');
 @import url('./defaults.css');
-@import url('./traffic-units.css');
+@import url('./traffic-display.css');
 @import url('./traffic.css');
 @import url('./components/diagnostics.css');
 @import url('./components/RoutingDiagnostics.css');

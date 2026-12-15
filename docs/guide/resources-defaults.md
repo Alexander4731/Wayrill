@@ -107,8 +107,8 @@ identity and connections remain specific to that node. Zero, false and an
 explicit empty value can be meaningful; clearing a value and overriding it with
 zero are not interchangeable.
 
-**Use Xray default** clears a shared app value. **Factory defaults** restores
-Wayrill's presets. For scope, buffering and native-import details, see
+For each shared setting, **Use Xray default** clears the app value and
+**Factory** restores Wayrill's preset. For scope, buffering and native-import details, see
 [Defaults and inheritance](../reference/defaults-catalog.md).
 
 ### UDP buffers

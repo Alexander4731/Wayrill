@@ -132,36 +132,38 @@ export default function TrafficRuleExport({
           {error || problem}
         </p>
       )}
-      <button
-        type="button"
-        className="primary-button preset-import-button"
-        disabled={busy || !!error}
-        onClick={() => void save()}
-      >
-        <Download size={16} />
-        Export file
-      </button>
-      {onExportPool && (
+      <div className="action-row">
         <button
           type="button"
-          className="secondary-button"
-          disabled={busy}
-          onClick={() => {
-            setProblem('');
-            void onExportPool().catch((reason: unknown) =>
-              setProblem(
-                typeof reason === 'string'
-                  ? reason
-                  : reason instanceof Error
-                    ? reason.message
-                    : 'Could not export to Pool.',
-              ),
-            );
-          }}
+          className="primary-button"
+          disabled={busy || !!error}
+          onClick={() => void save()}
         >
-          Export to Pool…
+          <Download size={16} />
+          Export file
         </button>
-      )}
+        {onExportPool && (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => {
+              setProblem('');
+              void onExportPool().catch((reason: unknown) =>
+                setProblem(
+                  typeof reason === 'string'
+                    ? reason
+                    : reason instanceof Error
+                      ? reason.message
+                      : 'Could not export to Pool.',
+                ),
+              );
+            }}
+          >
+            Export to Pool…
+          </button>
+        )}
+      </div>
     </section>
   );
 }

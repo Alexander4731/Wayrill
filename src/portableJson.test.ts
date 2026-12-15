@@ -9,7 +9,7 @@ import { parseEntry, type Stash, type Profile } from './profiles/import';
 import { defaultGroup } from './profiles/stashModel';
 import { policyProfileId, readPolicySources } from './graph/policySources';
 import { readProxyChain } from './graph/proxyChains';
-import { TRAFFIC_UNITS_KEY } from './trafficUnits';
+import { TRAFFIC_DISPLAY_KEY } from './trafficDisplay';
 import type { GraphState } from './graph/types';
 
 const stash = (): Stash => ({ format: 'wayrill.stash', version: 3, groups: [defaultGroup()] });
@@ -30,14 +30,14 @@ it('exports nested settings as JSON objects and lists, restoring the same execut
     'full',
     graph,
     stash(),
-    { [TRAFFIC_UNITS_KEY]: '{"rate":"bits","amount":"bytes"}' },
+    { [TRAFFIC_DISPLAY_KEY]: '{"rate":"bits","amount":"bytes","graphStyle":"smooth"}' },
     [],
   );
   const wire = portableBackup(content, 'write') as any;
   const traffic = wire.graph.nodes.find((n: any) => n.data.kind === 'routing-filter').data;
   expect(traffic.settings.rules).toBeInstanceOf(Array);
   expect(traffic.settings.outputs).toBeInstanceOf(Array);
-  expect(typeof wire.preferences[TRAFFIC_UNITS_KEY]).toBe('object');
+  expect(wire.preferences[TRAFFIC_DISPLAY_KEY].graphStyle).toBe('smooth');
   const dns = wire.graph.nodes.find((n: any) => n.data.kind === 'dns-routing-filter').data;
   expect(dns.settings.rules[0].domains).toEqual(['domain:lan', 'domain:home.arpa']);
   const decoded = roundTrip(content);

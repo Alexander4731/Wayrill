@@ -36,7 +36,6 @@ export interface CaptureSettingsRow {
   managed: boolean;
   conflict?: boolean;
   values: Record<string, string | boolean | null>;
-  expandVariables?: string[];
   request?: CaptureRequest | null;
   error?: { message: string };
 }
@@ -127,27 +126,4 @@ export function requestIssue(
     return 'Apply the selected graph input first.';
   if (!running) return 'Start the applied graph before pointing Windows to it.';
   return '';
-}
-/** Recreate the logged-on user's merged environment, regardless of the tab selected. */
-export function environmentCommands(rows: CaptureSettingsRow[]): string {
-  const user = rows.find((r) => r.channel === 'envUser');
-  const machine = rows.find((r) => r.channel === 'envMachine');
-  if (!user?.supported || !machine?.supported) return '';
-  const lines = ['# Run in the PowerShell session that needs these settings.'];
-  for (const name of ['http_proxy', 'https_proxy', 'ftp_proxy', 'all_proxy', 'no_proxy']) {
-    const source = typeof user.values[name] === 'string' ? user : machine;
-    const value = source.values[name];
-    // PowerShell treats typographic single quotes as delimiters too.
-    const literal =
-      typeof value === 'string' ? `'${value.replace(/['\u2018-\u201b]/g, '$&$&')}'` : '';
-    const expression = source.expandVariables?.includes(name)
-      ? `[Environment]::ExpandEnvironmentVariables(${literal})`
-      : literal;
-    lines.push(
-      typeof value === 'string'
-        ? `$env:${name} = ${expression}`
-        : `Remove-Item Env:${name} -ErrorAction SilentlyContinue`,
-    );
-  }
-  return lines.join('\n');
 }

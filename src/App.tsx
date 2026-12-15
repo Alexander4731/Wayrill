@@ -614,13 +614,6 @@ function GraphEditor({ layer, simulation }: AppProps) {
     [graphCompilation?.config, graphCompilation?.displayNames?.observed, runtime.savedConfig],
   );
   const runtimeView = graphActions.view;
-  if (analysis.pending) {
-    runtimeView.draftState = 'Checking the current draft…';
-    runtimeView.footer = runtimeView.footer.replace('Graph errors', 'Checking graph…');
-    runtimeView.description =
-      runtimeView.description.replace('Graph errors', 'Checking graph…') +
-      ' Current draft checks are pending.';
-  }
   const pan = mode === 'pan' || spaceHeld;
 
   useEffect(() => {
@@ -1305,7 +1298,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
     {
       label: 'Service',
       items: [
-        { label: 'Run graph…', action: () => setRuntimeOpen(true) },
+        { label: 'Status…', action: () => setRuntimeOpen(true) },
         { label: 'Routing playground…', action: () => setPlayground({ mode: 'route' }) },
         { label: 'Test this domain…', action: () => setPlayground({ mode: 'dns' }) },
       ],
@@ -1742,7 +1735,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
                               className={`runtime-indicator${runtimeView.running ? ' running' : ''}`}
                               title={runtimeView.description}
                               onClick={() => setRuntimeOpen(true)}
-                              aria-label={`Open Run graph. ${runtimeView.description}`}
+                              aria-label={`Open Status. ${runtimeView.description}`}
                             >
                               <span aria-hidden="true" className="runtime-dot" />
                               {runtimeView.routingLabel}
@@ -2063,7 +2056,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
                             ref={runtimeTrigger}
                             className={`status-runtime${runtimeView.running ? ' online' : ''}`}
                             title={runtimeView.description}
-                            aria-label={`Open Run graph. ${runtimeView.description}`}
+                            aria-label={`Open Status. ${runtimeView.description}`}
                             onClick={() => setRuntimeOpen(true)}
                           >
                             {runtimeView.footer}
@@ -2422,10 +2415,6 @@ function GraphEditor({ layer, simulation }: AppProps) {
                             setRuntimeOpen(false);
                             setDefaultsSection('resources');
                             setDefaultsOpen(true);
-                          }}
-                          onSystemCapture={() => {
-                            setRuntimeOpen(false);
-                            setWindowsCaptureOpen(true);
                           }}
                         />
                       )}

@@ -19,9 +19,6 @@
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
-.protocol-editor-window .rule-editor-titlebar p {
-  max-width: 700px;
-}
 .protocol-editor-window .rule-editor-diagnostics {
   max-height: 110px;
   overflow: auto;

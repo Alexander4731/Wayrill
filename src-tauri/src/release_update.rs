@@ -39,7 +39,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::SW_SHOWNORMAL,
 };
 
-use crate::{release_page::RELEASES, routing_source::proxy_port};
+use crate::{routing_source::proxy_port, shell::RELEASES};
 
 const RELEASE_API: &str = "https://api.github.com/repos/eliotcougar/Wayrill/releases";
 const MAX_METADATA: usize = 2 * 1024 * 1024;

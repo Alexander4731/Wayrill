@@ -31,7 +31,8 @@ enum Command {
 
 pub fn service_directory() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into()))
-        .join("Wayrill/Logs")
+        .join("Wayrill")
+        .join("Logs")
 }
 pub fn filename(stem: &str, copy: usize) -> String {
     if copy == 0 {

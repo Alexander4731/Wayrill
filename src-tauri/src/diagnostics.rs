@@ -71,7 +71,6 @@ pub fn diagnostics_open(
     source: String,
     crashes: Option<bool>,
 ) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
     let mut folder = directory(&app, &source)?;
     if crashes == Some(true) {
         folder.push(wayrill_diagnostics::CRASH_FOLDER);
@@ -79,12 +78,7 @@ pub fn diagnostics_open(
     if !folder.is_dir() {
         return Err("This component has not created its log folder yet.".into());
     }
-    std::process::Command::new("explorer.exe")
-        .arg(folder)
-        .creation_flags(0x08000000)
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    crate::shell::open(folder.as_os_str(), "the log folder")
 }
 #[tauri::command]
 pub fn diagnostics_record(message: String) {

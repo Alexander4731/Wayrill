@@ -48,9 +48,6 @@ export default function AppearanceSettings({
         />
         Traffic glow on graph
       </label>
-      <p className="field-hint">
-        Data outputs show throughput; links glow with recent routing matches.
-      </p>
       {trafficGlow.error && (
         <p className="notice notice--error" role="status">
           {trafficGlow.error}

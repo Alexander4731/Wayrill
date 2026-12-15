@@ -16,7 +16,6 @@ import {
   captureProxyInputs,
   initialCaptureRequest,
   requestIssue,
-  environmentCommands,
   type CaptureChannel,
   type CaptureRequest,
   type CaptureSettingsRow,
@@ -56,7 +55,6 @@ function ProxySection({
   }, [channel, inputs, row]);
   const field = <K extends keyof CaptureRequest>(key: K, value: CaptureRequest[K]) =>
     setRequest((r) => ({ ...r, [key]: value }));
-  const commands = environmentCommands(environmentRows);
   const desktop = desktopServiceAvailable();
   const issue = requestIssue(request, inputs, running, !!row?.advancedSupported);
   const windowsScope =
@@ -320,29 +318,6 @@ function ProxySection({
           </button>
         )}
       </div>
-      {environment && (
-        <details className="disclosure capture-help">
-          <summary>Apply environment changes</summary>
-          <p>
-            Restart the app and its parent terminal. Launch a new terminal from Start; new tabs in
-            an existing terminal can inherit old values. If values remain stale, sign out and back
-            in. Services can retain the old machine environment until Windows restarts.
-          </p>
-          <p>
-            User values override system values. Remove the user value to inherit its system
-            counterpart. Programs choose which variables they support; HTTPS_PROXY normally points
-            to an HTTP CONNECT proxy.
-          </p>
-          {commands && (
-            <>
-              <p>For an existing PowerShell session (user overrides system):</p>
-              <pre className="code-block" tabIndex={0}>
-                {commands}
-              </pre>
-            </>
-          )}
-        </details>
-      )}
     </section>
   );
 }
@@ -591,7 +566,6 @@ export default function SystemCaptureSettings({
         {pending && <p role="status">Working…</p>}
       </div>
       <div className="rule-editor-footer">
-        <p className="field-help">Changes apply immediately. Stop restores owned settings.</p>
         <button className="secondary-button" disabled={closeBlocked} onClick={onClose}>
           Close
         </button>

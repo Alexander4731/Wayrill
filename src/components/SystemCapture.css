@@ -40,13 +40,6 @@
 .capture-proxy-section > .runtime-actions {
   margin-top: 16px;
 }
-.capture-help {
-  margin-top: var(--space-4);
-}
-.capture-help p {
-  font-size: 12px;
-  line-height: 1.55;
-}
 .capture-scope-select {
   max-width: 300px;
   margin-bottom: 14px;
@@ -65,10 +58,6 @@
   margin: var(--space-2) 22px 0;
   font-size: 12px;
   color: var(--text-muted);
-}
-.system-capture-window .rule-editor-footer .field-help {
-  margin: 0;
-  flex: 1;
 }
 .windows-settings-embedded {
   position: static;

@@ -8,6 +8,7 @@ import {
   diagnosticSourceNames,
   diagnosticText,
   maskDiagnosticText,
+  type DiagnosticEntry,
   type DiagnosticSource,
 } from '../diagnostics';
 import { desktopServiceAvailable, errorText } from '../serviceClient';
@@ -79,14 +80,14 @@ export default function DiagnosticsDialog({
   const display = held ?? live;
   const entries = useMemo(() => diagnosticEntries(display?.sources ?? []), [display?.sources]);
   const sourceChoices = useMemo(() => {
-    const choices = new Map<string, string>();
-    for (const entry of entries)
-      choices.set(
-        diagnosticSourceId(entry),
-        `${diagnosticSourceNames[entry.source]} / ${entry.component ?? 'Unparsed'}`,
-      );
+    const choices = new Map<string, DiagnosticEntry>();
+    for (const entry of entries) choices.set(diagnosticSourceId(entry), entry);
     return [...choices]
-      .map(([id, name]) => ({ id, name }))
+      .map(([id, { source, component }]) => ({
+        id,
+        source,
+        name: `${diagnosticSourceNames[source]} / ${component ?? 'Unparsed'}`,
+      }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [entries]);
   const levelChoices = useMemo(
@@ -109,9 +110,9 @@ export default function DiagnosticsDialog({
     [entries, sourceVisibility, levelVisibility],
   );
   const selectedFiles = new Set(
-    entries
-      .filter((entry) => logItemVisible(sourceVisibility, diagnosticSourceId(entry)))
-      .map((entry) => entry.source),
+    sourceChoices
+      .filter(({ id }) => logItemVisible(sourceVisibility, id))
+      .map(({ source }) => source),
   );
   const folderSource =
     selectedFiles.size === 1 && selectedFiles.has('desktop') ? 'desktop' : 'service';

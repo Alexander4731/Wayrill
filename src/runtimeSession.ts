@@ -15,7 +15,6 @@ import type { DisplayNames } from './graph/displayNames';
 import {
   errorText,
   type ResourceScheduleVersion,
-  type ServiceEvent,
   type ServiceMessage,
   type ServiceSnapshot,
   type TransportState,
@@ -108,7 +107,7 @@ function isServiceBusy(error: unknown): boolean {
 }
 
 function isRuntimeSnapshot(value: unknown, instanceId: string): value is ServiceSnapshot {
-  // An upgrade receipt also has a core field. It belongs in Events, not runtime state.
+  // Upgrade receipts also have a core field but cannot replace a snapshot.
   return (
     jsonRecord(value) &&
     value.instanceId === instanceId &&
@@ -151,8 +150,6 @@ export class RuntimeSession {
   private listeners = new Set<() => void>();
   private editorState = this.state;
   private editorStatus = editorStatus(this.state.snapshot);
-  private events: ServiceEvent[] = [];
-  private eventListeners = new Set<() => void>();
   private epoch = 0;
   private transportEpoch = 0;
   private cursor = { instanceId: '', sequence: 0 };
@@ -172,20 +169,6 @@ export class RuntimeSession {
       this.listeners.delete(listener);
     };
   };
-  getEvents = () => this.events;
-  subscribeEvents = (listener: () => void) => {
-    this.eventListeners.add(listener);
-    return () => {
-      this.eventListeners.delete(listener);
-    };
-  };
-  clearEvents = () => {
-    if (this.events.length) this.updateEvents([]);
-  };
-  private updateEvents(events: ServiceEvent[]) {
-    this.events = events;
-    for (const listener of this.eventListeners) listener();
-  }
   update = (patch: Partial<RuntimeState>) => {
     const before = this.state;
     this.state = {
@@ -242,18 +225,8 @@ export class RuntimeSession {
       void this.refresh().catch(() => {});
       return;
     }
-    // Replay belongs to the acknowledged instance. Keep old log messages, but
-    // reject their state snapshots and stale frames from an earlier connection.
+    // Only newer frames from the acknowledged instance can advance runtime state.
     if (this.cursor.instanceId && message.instanceId !== this.cursor.instanceId) return;
-    // Periodic snapshots drive the live view, not diagnostic history. Replayed
-    // events keep their original identity and should appear only once.
-    if (
-      message.kind !== 'service.snapshot' &&
-      !this.events.some(
-        (event) => event.instanceId === message.instanceId && event.sequence === message.sequence,
-      )
-    )
-      this.updateEvents([...this.events, message].slice(-150));
     if (message.sequence <= this.cursor.sequence || message.kind === 'core.log') return;
     this.cursor = { instanceId: message.instanceId, sequence: message.sequence };
     if (message.kind === 'subscriptions.changed' || message.kind === 'subscriptions.progress') {

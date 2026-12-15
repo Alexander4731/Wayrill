@@ -8,7 +8,7 @@ A route in the log proves the router made a decision. DNS resolution, the connec
 
 | Symptom | First check |
 | --- | --- |
-| No routing starts | Read Check/Validate and the current error in Service → Run graph…. Confirm the complete matching service is installed. |
+| No routing starts | Read Check/Validate and the current error in **Service → Status**. Confirm the complete matching service is installed. |
 | An outbound test fails | Try a known working profile and inspect the selected test URL. The server or the test endpoint may be unreachable. |
 | Outbound tests pass, but an app fails | Confirm that the app enters the graph through the intended proxy or capture source. Inspect DNS and the filter Traffic log. |
 | A destination appears on the wrong output | Inspect rule order, the matched rule and any domain/IP/application alternatives. |
@@ -22,7 +22,7 @@ A Windows “Internet available” indicator is not a substitute for these check
 
 ## Routing stopped or keeps recovering
 
-Check the routing state in **Service → Run graph**. The Windows service can be running while routing is stopped. If recovery is active, inspect the reported uplink and adapter. After sleep or an interface change, an explicitly selected interface may be temporarily unavailable. Restore it or choose a working one. **Stop** cancels the current routing intent.
+Check the routing state in **Service → Status**. The Windows service can be running while routing is stopped. If recovery is active, inspect the reported uplink and adapter. After sleep or an interface change, an explicitly selected interface may be temporarily unavailable. Restore it or choose a working one. **Stop** cancels the current routing intent.
 
 For a managed graph, click the Pool indicator to distinguish a failed refresh from failed routing. A check that retains a previous delivery does not imply that routing was started. See [Pool recovery](join-pool.md#when-a-delivery-cannot-be-used).
 
@@ -35,7 +35,7 @@ With sharing enabled, one **wayrill-attribution.exe** handles local process attr
 ## Rebuild after a failed recovery
 
 If Stop and Start cannot get past an interrupted activation or upgrade, open
-the working graph you want to use. In **Service → Run graph…**, choose
+the working graph you want to use. In **Service → Status…**, choose
 **Rebuild routing…**. Wayrill validates the graph, backs up the old runtime
 state and recreates its capture adapters before starting that graph. Your
 editor graphs and Stash are kept.

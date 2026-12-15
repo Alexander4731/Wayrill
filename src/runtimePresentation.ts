@@ -1,4 +1,5 @@
 import type { RuntimeState } from './runtimeSession';
+import type { ServiceSnapshot } from './serviceClient';
 import type { RuntimeCompilation } from './graph/runtime';
 import { matchesApplied, matchesCapture } from './runtimeState';
 
@@ -7,13 +8,34 @@ type RuntimeViewState = Pick<
   'connected' | 'snapshot' | 'savedConfig' | 'savedCapture' | 'savedRevision' | 'savedDisplayNames'
 > & { desktop: boolean; capabilities?: string[] };
 
+function proxyStatus(proxy?: ServiceSnapshot['systemProxy']) {
+  if (!proxy) return { value: 'Unknown' };
+  if (proxy.conflict)
+    return { value: 'External change', detail: 'External proxy settings were preserved' };
+  if (proxy.recoveryPending)
+    return { value: 'Recovery pending', detail: 'Proxy restoration needs attention' };
+  if (proxy.managed)
+    return {
+      value: 'Managed by Wayrill',
+      detail: 'User proxy settings · apps may bypass this proxy',
+    };
+  return { value: 'Not managed' };
+}
+
 // The applied profile includes the capture sidecar. A cached snapshot is useful
 // history, but cannot establish what is running while the service is offline.
 export function runtimePresentation(
   runtime: RuntimeViewState,
   draft: RuntimeCompilation | null,
-  poolDocumentMatches?: boolean,
-  syncingPool = false,
+  {
+    poolDocumentMatches,
+    syncingPool,
+    pending,
+  }: {
+    poolDocumentMatches?: boolean;
+    syncingPool?: boolean;
+    pending?: boolean;
+  } = {},
 ) {
   const { snapshot, desktop } = runtime;
   const current = desktop && runtime.connected && !!snapshot;
@@ -60,27 +82,16 @@ export function runtimePresentation(
     : desktop
       ? 'Offline'
       : 'Preview';
-  function comparison(): [string, string] {
-    if (!current) return ['Offline', 'Draft comparison unavailable'];
-    if (syncingPool) return ['Syncing Pool graph…', 'Loading the applied Pool graph…'];
-    if (!snapshot.config.present) return ['Draft not applied', 'Draft has not been applied'];
-    if (!profileCurrent) return ['Comparing draft…', 'Refreshing draft comparison'];
-    if (poolDocumentMatches)
-      return [
-        'Pool graph up to date',
-        `Showing the applied Pool graph · revision ${snapshot.config.revision}`,
-      ];
-    if (!draft) return ['Graph errors', 'Fix graph errors to compare the draft'];
-    if (poolDocumentMatches === false)
-      return [
-        'Unapplied local edits',
-        'Local edits are pending. Routing uses the applied Pool graph.',
-      ];
-    return appliedMatch
-      ? ['Draft matches', `Draft matches applied revision ${snapshot.config.revision}`]
-      : ['Draft changed', 'Draft has unapplied changes'];
+  function comparison() {
+    if (syncingPool) return 'Syncing Pool graph…';
+    if (!snapshot?.config.present) return 'Draft not applied';
+    if (!profileCurrent) return 'Comparing draft…';
+    if (poolDocumentMatches) return 'Pool graph up to date';
+    if (pending) return 'Checking graph…';
+    if (!draft) return 'Graph errors';
+    if (poolDocumentMatches === false) return 'Unapplied local edits';
+    return appliedMatch ? 'Draft matches' : 'Draft changed';
   }
-  const [shortState, draftState] = comparison();
   const resourceState = !resourcesChanged
     ? ''
     : snapshot.resources?.reloadPending
@@ -95,42 +106,36 @@ export function runtimePresentation(
     detail:
       !current && desktop && snapshot?.config.present
         ? `Last known: revision ${snapshot.config.revision} · comparison unavailable`
-        : [draftState, resourceState].filter(Boolean).join(' · '),
+        : '',
   };
-  const proxy = {
-    value: !current
+  const proxy = proxyStatus(current ? snapshot.systemProxy : undefined);
+  const running = current && snapshot.core.state === 'running' && !recoveryLabel;
+  const tunState =
+    !current || !snapshot.tun
       ? 'Unknown'
-      : snapshot.systemProxy.conflict
-        ? 'External change'
-        : snapshot.systemProxy.recoveryPending
-          ? 'Recovery pending'
-          : snapshot.systemProxy.managed
-            ? 'Managed by Wayrill'
-            : 'Not managed',
-    detail: !current
-      ? unavailable
-      : snapshot.systemProxy.conflict
-        ? 'External settings are preserved; review ownership below'
-        : snapshot.systemProxy.recoveryPending
-          ? 'Restoration needs attention; review ownership below'
-          : 'User proxy settings · apps may bypass this proxy',
-  };
+      : snapshot.network?.state === 'waiting'
+        ? 'Waiting for uplink'
+        : snapshot.network?.state === 'settling' || snapshot.network?.state === 'reconnecting'
+          ? 'Reconnecting'
+          : snapshot.tun.state;
+  const tun = { value: tunState, running: running && tunState === 'running' };
   const footer = !desktop
     ? 'Draft only · browser session'
     : !current
       ? 'Runtime unknown · service offline'
-      : `Xray ${core.value}${snapshot.config.present ? ` · r${snapshot.config.revision}` : ''} · ${shortState}${resourceState ? ` · ${resourceState}` : ''}`;
+      : `Xray ${core.value}${snapshot.config.present ? ` · r${snapshot.config.revision}` : ''} · ${comparison()}${resourceState ? ` · ${resourceState}` : ''}`;
   return {
     current,
-    profileCurrent,
-    running: current && snapshot.core.state === 'running' && !recoveryLabel,
+    running,
     routingLabel,
     appliedMatch,
     core,
     applied,
     proxy,
-    draftState,
+    tun,
     footer,
-    description: `${recoveryLabel ? `${recoveryLabel}. ` : ''}${footer}. Windows proxy: ${proxy.value}. Core state does not establish traffic flow.`,
+    description: [recoveryLabel, footer, proxy.detail && `Windows proxy: ${proxy.value}`]
+      .filter(Boolean)
+      .join(' · '),
   };
 }

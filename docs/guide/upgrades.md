@@ -27,4 +27,4 @@ Check the graph before applying, especially after moving a backup to a different
 
 ## If routing does not resume
 
-Read **Service → Run graph** and **Help → Application logs** before restarting. Save diagnostics while the failure is still visible. Check the installer's recovery message if one was written. A previous service may be unable to interpret newer configuration fields. Reinstall the matching version and [restore a compatible backup](backups.md) if necessary. Use [routing rebuild](troubleshooting.md#rebuild-after-a-failed-recovery) only after reviewing its effects on traffic protection.
+Read **Service → Status** and **Help → Application logs** before restarting. Save diagnostics while the failure is still visible. Check the installer's recovery message if one was written. A previous service may be unable to interpret newer configuration fields. Reinstall the matching version and [restore a compatible backup](backups.md) if necessary. Use [routing rebuild](troubleshooting.md#rebuild-after-a-failed-recovery) only after reviewing its effects on traffic protection.

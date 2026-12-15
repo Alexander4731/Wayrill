@@ -51,9 +51,6 @@ export default function useRuntime() {
     run: session.run,
     setError: (error: string) => session.update({ error }),
     setNotice: (notice: string) => session.update({ notice }),
-    getEvents: session.getEvents,
-    subscribeEvents: session.subscribeEvents,
-    clearEvents: session.clearEvents,
   };
   return { runtime, session };
 }

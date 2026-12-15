@@ -38,7 +38,7 @@ as a generic way to clear a value.
 | **Transport tuning** | Settings for the selected transport, such as WebSocket, gRPC, XHTTP, mKCP or Hysteria. |
 | **Additional core options** | Shared native JSON settings for cases beyond the named controls. |
 | **Core, routing & policy** | Logging, routing-domain strategy, native statistics/metrics and policy levels. |
-| **Traffic display** | Display units for traffic measurements. |
+| **Traffic display** | Units for rates and totals, and the graph style in Traffic statistics. |
 
 Use the search field to locate a setting by name, transport or scope. Controls
 apply only to compatible protocols and active transports. An inactive transport's
@@ -59,10 +59,10 @@ explicit node overrides. Undo/Redo includes values and inheritance state.
 In **Outbound tests**, use **Save test settings** to keep your changes across
 graphs. **Updates** and **Traffic display** apply immediately.
 
-**Use Xray default** removes one app value. **Use all Xray defaults** clears the
-shared app values. **Factory defaults** restores Wayrill's presets; it does not
-erase each node's explicit overrides. Defaults travel with the graph/backup, so
-review them when loading another configuration.
+For an individual setting, **Use Xray default** clears its shared value and
+**Factory** restores Wayrill's preset. Both preserve explicit node overrides.
+Defaults travel with the graph or backup, so review them when loading another
+configuration.
 
 Configuration-wide logging, routing strategy and policy are shared core options,
 not independent copies on every node. Native core-options edits and these

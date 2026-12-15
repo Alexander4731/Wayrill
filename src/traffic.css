@@ -2,9 +2,6 @@
   width: min(1000px, calc(100vw - 40px));
   height: min(700px, calc(100vh - 40px));
 }
-.traffic-window .online {
-  color: var(--success);
-}
 .traffic-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -178,9 +175,6 @@
   flex-shrink: 0;
   border-bottom: 1px solid var(--border);
   font-size: 12px;
-}
-.traffic-runtime-state {
-  margin-left: auto;
 }
 .traffic-up {
   stroke-dasharray: 7 5;

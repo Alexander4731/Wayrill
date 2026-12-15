@@ -111,19 +111,27 @@ Open **View → Traffic statistics…** or use the button beside the live
 upload/download rates at the bottom right of the main window. The window includes overview totals and rate history,
 plus **Traffic sources** and **Outbounds** tables.
 
-Click a table header to sort; click again to change direction. Sorting and the
-chosen rate/amount units are remembered. The chart's time window changes the
-displayed history. A dash means a rate measurement is unavailable; a measured
-zero means the sampled route was idle.
+Open **Units & graph** to choose the units for rates and totals and the style of the rate history.
+**Bars** holds each average across its measured interval. **Sawtooth** connects samples with straight
+lines. **Smooth** rounds the transitions while preserving the measured peaks. All three leave gaps
+where measurements are missing. Wayrill remembers these choices and also shows them in
+**Settings → General settings → Traffic display**.
+
+Click a table header to sort and click again to reverse the order. Wayrill remembers the sort order.
+A dash means a rate measurement is unavailable. A measured zero means the sampled route was idle.
 
 These are observed payload counters through Xray, not a complete Windows adapter
 meter. Policy groups, aliases and chains are compiled routes, so a graph card
 does not necessarily correspond to one independent network counter. Do not add
 every composite/member row together as if it represented unrelated traffic.
 
-**Pause** holds the display while collection continues. **Reset counters** resets
-session, accumulated and endpoint counters and clears chart history. It does not
-reset Windows counters or a provider's quota.
+**Core session total** starts over when Xray restarts. **Total since** includes
+traffic across restarts and shows when counting began in your local time.
+Older counters without a recorded start date show **Total** until you reset them.
+
+**Pause display** holds the display while collection continues. **Reset counters**
+starts a new counting period, clears chart history and resets the session and
+endpoint counters. Windows counters and your provider's quota are unaffected.
 
 If a rate looks implausible, record the time and whether routing was restarting
 or counters were reset, then save [diagnostics](troubleshooting.md). For one

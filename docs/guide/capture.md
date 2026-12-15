@@ -49,7 +49,7 @@ to the management mode. Other VPN adapters are not Wayrill-owned resources.
 
 Automatic uplink selection reconciles network changes. An explicitly named
 adapter is not silently replaced by an unrelated interface when it disappears.
-Use Run graph and Application logs to inspect waiting or recovery states after
+Use **Service → Status** and **Help → Application logs** to inspect waiting or recovery states after
 a Wi-Fi or adapter change.
 
 ### Retain or remove adapters
@@ -108,15 +108,16 @@ Another app can change these settings. If Wayrill reports External changes,
 review the current values and its restore/keep choices. Stop restores settings
 only where ownership still matches; it preserves unrelated edits.
 
-### Environment variables need a new process environment
+### After changing proxy environment variables
 
-Existing apps do not receive a new environment merely because a variable was
-saved. The panel provides commands for an immediate terminal session. Launch the
-target program from that session, or sign out and back in before testing the
-persistent user values. Services may need a restart to read system values.
-User variables can override system variables; check both scopes if clearing one
-appears ineffective. `socks5h` lets the proxy resolve names; `socks5` requests
-local resolution in clients that follow that convention.
+Restart the app so it reads the new values. If you launch it from a terminal,
+open a fresh terminal from Start first. A new tab in an existing terminal can
+inherit the old values. If the app still sees them, sign out and back in.
+Windows services may need a restart to pick up system changes.
+
+User variables override system variables. Check both scopes if clearing one
+appears ineffective. For clients that support these conventions, `socks5h` lets
+the proxy resolve names and `socks5` requests local resolution.
 
 ### Inspect WinHTTP by channel
 

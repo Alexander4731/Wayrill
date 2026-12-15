@@ -478,20 +478,10 @@ export default function DnsEditor({
         onClose={close}
       >
         <div className="rule-editor-titlebar">
-          <div>
-            <h2 id="dns-editor-title">
-              {title} · {node.data.label}
-            </h2>
-            <p>
-              {group
-                ? 'Query traffic follows this group’s outgoing path.'
-                : graph.poolId && !layerMode && !handler
-                  ? 'This filter comes from your Pool. Applying edits to its published preferences pauses Pool routing updates.'
-                  : handler
-                    ? 'Control DNS request handling and the shared Xray resolver.'
-                    : 'Matching groups are tried in order, then eligible fallback servers. Answer IP checks follow resolution.'}
-            </p>
-          </div>
+          <h2 id="dns-editor-title">
+            {title}
+            {node.data.label && node.data.label !== title && ` · ${node.data.label}`}
+          </h2>
           <button
             className="icon-button"
             aria-label="Close editor"
@@ -553,11 +543,10 @@ export default function DnsEditor({
                       <span>{entries.filter((r) => r.enabled).length} active</span>
                     </div>
                     <p className="rule-order-help">
-                      {(group || handler) && (
+                      {group && (
                         <>
-                          {group
-                            ? 'Equivalent adjacent servers may run in parallel when enabled in DNS routing.'
-                            : 'Top to bottom · first enabled request policy wins.'}
+                          Equivalent adjacent servers may run in parallel when enabled in DNS
+                          routing.
                           <br />
                         </>
                       )}
@@ -927,12 +916,6 @@ export default function DnsEditor({
                                   onChange={(qType) => setPolicy({ qType })}
                                 />
                               </fieldset>
-                              <p className="editor-note">
-                                Policies use the first enabled match. Domain and record-type
-                                conditions must both match. Resolve uses the connected DNS
-                                filter/server group for A/AAAA. Forward uses one plaintext endpoint
-                                and the Forward queries path.
-                              </p>
                             </>
                           )}
                           {rule && !handler && !group && (
@@ -1243,28 +1226,11 @@ export default function DnsEditor({
                   }}
                 />
               ) : tab === 'export' ? (
-                <>
-                  <DnsRuleExport filter={filter} name={node.data.label} />
-                  {onExportPool && (
-                    <button
-                      className="secondary-button"
-                      onClick={() => {
-                        setExportError('');
-                        void onExportPool(filter).catch((reason: unknown) =>
-                          setExportError(
-                            typeof reason === 'string'
-                              ? reason
-                              : reason instanceof Error
-                                ? reason.message
-                                : 'Could not export to Pool.',
-                          ),
-                        );
-                      }}
-                    >
-                      Export to Pool…
-                    </button>
-                  )}
-                </>
+                <DnsRuleExport
+                  filter={filter}
+                  name={node.data.label}
+                  onExportPool={onExportPool ? () => onExportPool(filter) : undefined}
+                />
               ) : tab === 'presets' ? (
                 <RoutingPresetPicker
                   kind="dns"
@@ -1307,6 +1273,11 @@ export default function DnsEditor({
           )}
         </EditorTabPanels>
         <div className="rule-editor-diagnostics" aria-live="polite" inert={saving}>
+          {graph.poolId && !layerMode && node.data.kind === 'dns-routing-filter' && (
+            <p className="warning">
+              Applying edits to published DNS preferences pauses Pool routing updates.
+            </p>
+          )}
           {removed.length > 0 && (
             <p className="warning">
               Apply removes {removed.length} connection(s) belonging to removed outputs. Undo

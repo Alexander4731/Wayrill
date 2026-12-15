@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { RateUnit } from '../trafficUnits';
+import type { GraphStyle, RateUnit } from '../trafficDisplay';
 import type { TrafficPoint } from '../traffic';
 import { trafficRatePath, trafficScale } from '../trafficPresentation';
 
@@ -7,10 +7,12 @@ export default memo(function TrafficChart({
   points,
   minutes,
   unit,
+  graphStyle = 'bars',
 }: {
   points: TrafficPoint[];
   minutes: number;
   unit?: RateUnit;
+  graphStyle?: GraphStyle;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ width: 1000, height: 220 });
@@ -36,8 +38,8 @@ export default memo(function TrafficChart({
   const scale = trafficScale(points, unit);
   const x = (elapsedMs: number) => left + ((elapsedMs - start) / span) * (right - left);
   const y = (rate: number) => bottom - (rate / scale.top) * (bottom - top);
-  const upload = trafficRatePath(points, 'uploadPerSecond', start, x, y);
-  const download = trafficRatePath(points, 'downloadPerSecond', start, x, y);
+  const upload = trafficRatePath(points, 'uploadPerSecond', start, x, y, graphStyle);
+  const download = trafficRatePath(points, 'downloadPerSecond', start, x, y, graphStyle);
   return (
     <figure className="traffic-chart">
       <figcaption>
@@ -46,7 +48,7 @@ export default memo(function TrafficChart({
         Download
         <span
           className="traffic-chart-caption"
-          title={`Automatic scale based on retained history. Last ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}; gaps indicate missing samples.`}
+          title={`Automatic scale based on retained history. Last ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}. Gaps indicate missing samples.`}
         >
           0–{scale.label(scale.top)} {scale.unit}
         </span>
@@ -59,10 +61,8 @@ export default memo(function TrafficChart({
       >
         <title>Traffic rates over time</title>
         <desc>
-          Steps show the average rate for each measured interval. Upload uses a dashed line;
-          download uses a solid line. Both share the same vertical scale in {scale.unit}. Gaps are
-          missing measurements. Current rates and totals appear above; missing measurements are
-          shown with an em dash.
+          Each sample is the average rate over its measurement interval. The dashed upload line and
+          solid download line share a scale in {scale.unit}. Gaps indicate missing measurements.
         </desc>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
@@ -93,6 +93,7 @@ export default memo(function TrafficChart({
                 fill="none"
                 strokeWidth="2.5"
                 strokeLinecap="round"
+                strokeLinejoin="round"
                 vectorEffect="non-scaling-stroke"
               />
             ),

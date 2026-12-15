@@ -66,6 +66,7 @@ export default function PolicyEditor({
     [saving, setSaving] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
     isGroup = node.data.kind === 'policy-group';
+  const title = isGroup ? 'Edit Group' : 'Observatory';
   const needsTag = isGroup && !node.data.native && !node.data.settings.tag;
   const connected = graph.edges.find(
     (e) => e.source === node.id && e.sourceHandle === 'observation',
@@ -321,12 +322,10 @@ export default function PolicyEditor({
       }}
     >
       <div className="rule-editor-titlebar">
-        <div>
-          <h2 id="policy-editor-title">
-            {isGroup ? 'Edit Group' : 'Observatory'} · {node.data.label}
-          </h2>
-          {!isGroup && <p>Shared observatory · probes travel through the observed outbounds.</p>}
-        </div>
+        <h2 id="policy-editor-title">
+          {title}
+          {node.data.label && node.data.label !== title && ` · ${node.data.label}`}
+        </h2>
         <button className="icon-button" aria-label="Close policy editor" onClick={onClose}>
           <X size={18} />
         </button>

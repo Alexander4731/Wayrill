@@ -7,7 +7,7 @@ import {
   type ObservationSummary,
 } from '../observatorySummary';
 import { formatRate } from '../traffic';
-import { useTrafficUnits } from '../trafficUnits';
+import { useTrafficDisplay } from '../trafficDisplay';
 import { useLiveSnapshot, type RuntimeController } from '../useRuntime';
 
 const noObservations = new Map<string, ObservationSummary>();
@@ -51,7 +51,7 @@ export function LiveTrafficRates({
   runtime: RuntimeController;
   onOpen: () => void;
 }) {
-  const { rate } = useTrafficUnits();
+  const { rate } = useTrafficDisplay();
   const snapshot = useLiveSnapshot(runtime.snapshot, runtime.connected);
   const traffic = runtime.connected ? snapshot?.traffic : null;
   return (

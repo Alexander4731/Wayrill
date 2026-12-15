@@ -1,4 +1,4 @@
-use std::ptr;
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
 use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
 
 pub(crate) const RELEASES: &str = "https://github.com/eliotcougar/Wayrill/releases";
@@ -20,21 +20,28 @@ pub fn open_release_page(tag: Option<String>) -> Result<(), String> {
             format!("{RELEASES}/tag/{tag}")
         }
     };
-    let page: Vec<u16> = page.encode_utf16().chain(Some(0)).collect();
-    // This synchronous command runs on the desktop event thread. The shell
-    // opens only HTTPS pages under the project's fixed release path.
+    open(page.as_ref(), "the GitHub release page")
+}
+
+// Only called with app-owned directories or validated release URLs. Pass the
+// target directly to the shell, without Explorer's command-line parsing.
+pub(crate) fn open(target: &OsStr, description: &str) -> Result<(), String> {
+    let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             windows::core::w!("open").as_ptr(),
-            page.as_ptr(),
+            target.as_ptr(),
             ptr::null(),
             ptr::null(),
             SW_SHOWNORMAL,
         )
     };
     if result as isize <= 32 {
-        return Err("Windows could not open the GitHub release page.".into());
+        return Err(format!(
+            "Windows could not open {description} (shell error {}).",
+            result as isize
+        ));
     }
     Ok(())
 }

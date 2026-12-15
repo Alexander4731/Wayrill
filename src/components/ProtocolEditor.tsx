@@ -539,14 +539,9 @@ export default function ProtocolEditor({
       onClose={onClose}
     >
       <div className="rule-editor-titlebar">
-        <div>
-          <h2 id="protocol-editor-title">
-            {spec?.protocol === 'tun'
-              ? spec.title
-              : `${spec?.title ?? 'Native Xray'} ${direction === 'inbound' ? 'inbound' : 'outbound'}`}
-          </h2>
-          {spec?.note && <p>{spec.note}</p>}
-        </div>
+        <h2 id="protocol-editor-title">
+          {spec?.protocol === 'tun' ? spec.title : `${spec?.title ?? 'Native Xray'} ${direction}`}
+        </h2>
         <button className="icon-button" aria-label="Close protocol editor" onClick={onClose}>
           <X size={18} />
         </button>

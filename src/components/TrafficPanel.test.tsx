@@ -27,6 +27,7 @@ const traffic: TrafficSnapshot = {
   downloadBytes: '40000',
   accumulatedUploadBytes: '100000',
   accumulatedDownloadBytes: '200000',
+  accumulatedSinceMs: Date.UTC(2026, 7, 9, 12),
   uploadPerSecond: 1024,
   downloadPerSecond: 2048,
   endpoints: [
@@ -200,8 +201,10 @@ it('freezes exact counters and history, keeps runtime status current, and resume
   await render(runtime());
   await click('Pause display');
   const heldChart = host.querySelector('figure')!.innerHTML;
+  const totalStart = () => host.querySelector('dt time')?.getAttribute('datetime');
   const next = {
     ...traffic,
+    accumulatedSinceMs: Date.UTC(2026, 9, 2, 18),
     generation: 3,
     revision: 9,
     uploadBytes: '999999',
@@ -215,6 +218,7 @@ it('freezes exact counters and history, keeps runtime status current, and resume
   expect(host.textContent).toContain('Display paused at');
   expect(host.textContent).toContain('Service offline');
   expect(host.textContent).toContain('session changed');
+  expect(totalStart()).toBe(new Date(traffic.accumulatedSinceMs!).toISOString());
   expect(host.querySelector('[title="12345 bytes"]')).not.toBeNull();
   expect(host.querySelector('[title="999999 bytes"]')).toBeNull();
   expect(host.querySelector('figure')!.innerHTML).toBe(heldChart);
@@ -222,9 +226,10 @@ it('freezes exact counters and history, keeps runtime status current, and resume
   expect(host.querySelector('[role="tab"][aria-disabled="true"]')).not.toBeNull();
   await render(runtime(next));
   await click('Resume display');
+  expect(totalStart()).toBe(new Date(next.accumulatedSinceMs).toISOString());
   expect(host.querySelector('[title="999999 bytes"]')).not.toBeNull();
   expect(host.textContent).toContain('4.0 KiB/s');
-  expect(host.textContent).toContain('core session 3');
+  expect(host.querySelector('[title="12345 bytes"]')).toBeNull();
 });
 it('rejects a delayed history response from before Reset counters in the same core generation', async () => {
   let old: ((v: unknown) => void) | undefined;

@@ -1,7 +1,7 @@
 import useEditorSave from './useEditorSave';
 import AdvancedSettings from './AdvancedSettings';
 import { basicGlobalSettings } from '../graph/settingsLayout';
-import TrafficUnitSettings from './TrafficUnitSettings';
+import TrafficDisplaySettings from './TrafficDisplaySettings';
 import OutboundTestSettings from './OutboundTestSettings';
 import UpdateDownloadOption from './UpdateDownloadOption';
 import type { OutboundTests } from '../useOutboundTests';
@@ -19,7 +19,6 @@ import { Search, Settings2, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyDefaults,
-  bindingsFor,
   defaultSections,
   defaultsProblems,
   effectiveDefaults,
@@ -32,12 +31,7 @@ import { largeGraph } from '../graph/analysis';
 import useGraphAnalysis from '../useGraphAnalysis';
 import type { Diagnostic, GlobalDefaults, GraphState, SettingValue } from '../graph/types';
 import { SettingField } from './SettingField';
-import {
-  coreDefaultField,
-  coreDefaultHint,
-  configuredDefaultHint,
-  embeddedCoreDefaults,
-} from '../graph/coreDefaults';
+import { coreDefaultField, coreDefaultHint, configuredDefaultHint } from '../graph/coreDefaults';
 import PolicyFields from './PolicyFields';
 import { jsonEqual, jsonRecord, parseJson } from '../graph/xrayJson';
 import {
@@ -63,7 +57,11 @@ const preferenceSections = [
     title: 'Updates',
     keywords: 'download updates directly installer wayrill connection',
   },
-  { id: 'display', title: 'Traffic display', keywords: 'rate amount units' },
+  {
+    id: 'display',
+    title: 'Traffic display',
+    keywords: 'rate amount units statistics graph chart style bars sawtooth smooth',
+  },
 ] as const;
 const settingsSections = [...preferenceSections, ...defaultSections];
 
@@ -90,9 +88,9 @@ export default function GeneralSettings({
   const requested = useRequestedDiagnostic();
   const dialog = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState<GlobalDefaults>(() =>
-    structuredClone(graph.defaults ?? factoryDefaults()),
-  );
+  const saved = graph.defaults ?? factoryDefaults();
+  const [draft, setDraft] = useState(() => structuredClone(saved));
+  const [defaultResources] = useState(factoryResources);
   const [section, setSection] = useState<string>(
     globalFields.find((f) => f.key === requested?.fieldKey)?.section ??
       (requested?.fieldKey === 'resources' ? 'resources' : (initialSection ?? 'inputs')),
@@ -117,8 +115,8 @@ export default function GeneralSettings({
   const showGraphControls = !!visible.length || showResources;
   const { invalid: invalidPolicy, report: policyValidity } = useFieldValidity();
   const [policyRevision, setPolicyRevision] = useState(0);
-  const resetPolicyDraft = (key?: string) => {
-    if (!key || key === 'policy') setPolicyRevision((revision) => revision + 1);
+  const resetPolicyDraft = (key: string) => {
+    if (key === 'policy') setPolicyRevision((revision) => revision + 1);
   };
   let policy: Record<string, unknown> | null = null;
   try {
@@ -157,33 +155,9 @@ export default function GeneralSettings({
   ];
   const errors = issues.filter((i) => i.severity === 'error');
   const changed =
-    (JSON.stringify(draft.localPoolSettings ?? []) !==
-    JSON.stringify(graph.defaults?.localPoolSettings ?? [])
-      ? 1
-      : 0) +
-    globalFields.filter(
-      (f) => draft.settings[f.key] !== (graph.defaults ?? factoryDefaults()).settings[f.key],
-    ).length +
-    (JSON.stringify(draft.resources ?? factoryResources()) !==
-    JSON.stringify(graph.defaults?.resources ?? factoryResources())
-      ? 1
-      : 0);
-  const { overridden, affected } = useMemo(() => {
-    if (!showGraphControls) return { overridden: 0, affected: 0 };
-    const changedKeys = new Set(
-      globalFields
-        .filter((f) => draft.settings[f.key] !== graph.defaults?.settings[f.key])
-        .map((f) => f.key),
-    );
-    return {
-      overridden: graph.nodes.reduce((n, node) => n + (node.data.overrides?.length ?? 0), 0),
-      affected: graph.nodes.filter((node) =>
-        bindingsFor(node.data.kind).some(
-          (b) => changedKeys.has(b.key) && !node.data.overrides?.includes(b.nodeKey),
-        ),
-      ).length,
-    };
-  }, [graph, draft.settings, showGraphControls]);
+    !jsonEqual(draft.settings, saved.settings) ||
+    !jsonEqual(draft.localPoolSettings ?? [], saved.localPoolSettings ?? []) ||
+    !jsonEqual(draft.resources ?? defaultResources, saved.resources ?? defaultResources);
   const large = showGraphControls && largeGraph(graph);
   const previewGraph = useMemo(() => {
     if (!showGraphControls || errors.length) return graph;
@@ -361,16 +335,9 @@ export default function GeneralSettings({
       onClose={onClose}
     >
       <div className="rule-editor-titlebar">
-        <div>
-          <h2 id="defaults-title">
-            <Settings2 size={18} /> General settings
-          </h2>
-          <p>
-            {showGraphControls
-              ? `Unset graph defaults use Xray ${embeddedCoreDefaults.version}.`
-              : 'App preferences apply to all graphs.'}
-          </p>
-        </div>
+        <h2 id="defaults-title">
+          <Settings2 size={18} /> General settings
+        </h2>
         <button className="icon-button" aria-label="Close general settings" onClick={onClose}>
           <X size={18} />
         </button>
@@ -389,24 +356,20 @@ export default function GeneralSettings({
       </div>
       <div className="defaults-columns">
         <nav className="defaults-navigation" aria-label="Settings categories">
-          {settingsSections.map((s) => {
-            const count = globalFields.filter((f) => f.section === s.id).length;
-            return (
-              <button
-                key={s.id}
-                aria-pressed={!query && section === s.id}
-                onClick={() => {
-                  setSection(s.id);
-                  setSearch('');
-                  if (content.current) content.current.scrollTop = 0;
-                }}
-              >
-                <span>{s.title}</span>
-                {count > 0 && <small>{count}</small>}
-                {s.id === 'outbound-tests' && testSettingsChanged && <small>Unsaved</small>}
-              </button>
-            );
-          })}
+          {settingsSections.map((s) => (
+            <button
+              key={s.id}
+              aria-pressed={!query && section === s.id}
+              onClick={() => {
+                setSection(s.id);
+                setSearch('');
+                if (content.current) content.current.scrollTop = 0;
+              }}
+            >
+              <span>{s.title}</span>
+              {s.id === 'outbound-tests' && testSettingsChanged && <small>Unsaved</small>}
+            </button>
+          ))}
         </nav>
         <div className="defaults-content" ref={content}>
           {!query && showGraphControls && section !== 'resources' && (
@@ -421,12 +384,12 @@ export default function GeneralSettings({
                 <div key={key}>{poolPreference(key)}</div>
               ))}
               <ResourceFields
-                value={draft.resources ?? factoryResources()}
+                value={draft.resources ?? defaultResources}
                 onChange={(resources) =>
                   setDraft((current) => {
                     let next: GlobalDefaults = { ...current, resources };
                     if (graph.poolId) {
-                      const original = current.resources ?? factoryResources();
+                      const original = current.resources ?? defaultResources;
                       for (const key of poolSettingKeys.filter(isPoolResourceKey)) {
                         const primary = (file: (typeof resources.files)[number]) =>
                           file.kind === poolResourceKinds[key] && file.enabled;
@@ -458,7 +421,7 @@ export default function GeneralSettings({
               ) : item.id === 'updates' ? (
                 <UpdateDownloadOption preference={updateDownload} />
               ) : (
-                <TrafficUnitSettings />
+                <TrafficDisplaySettings />
               )}
             </section>
           ))}
@@ -530,28 +493,6 @@ export default function GeneralSettings({
       )}
       {showGraphControls ? (
         <div className="rule-editor-footer">
-          <span>
-            {changed ? changed + ' changed · ' + affected + ' node(s) affected' : 'No changes'}
-            {overridden > 0 && ` · ${overridden} independent settings retained`}
-          </span>
-          <button
-            className="secondary-button"
-            onClick={() => {
-              setDraft(resetCoreDefault(draft));
-              resetPolicyDraft();
-            }}
-          >
-            Use all Xray defaults
-          </button>
-          <button
-            className="secondary-button"
-            onClick={() => {
-              setDraft(factoryDefaults());
-              resetPolicyDraft();
-            }}
-          >
-            Factory defaults
-          </button>
           <button className="secondary-button" onClick={onClose}>
             Cancel
           </button>

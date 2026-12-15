@@ -76,7 +76,7 @@ from the main toolbar's Apply action, which changes running routing.
 4. Use **Start**, **Apply** or **Restart** on the main toolbar. Its label reflects
    whether routing is stopped and whether the draft differs from the applied
    configuration.
-5. Inspect **Service → Run graph…** for the actual running state and applied
+5. Inspect **Service → Status…** for the actual running state and applied
    revision. The graph's appearance alone does not establish that it is active.
 
 During startup and shutdown, a progress overlay shows the current stage and

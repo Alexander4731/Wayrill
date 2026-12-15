@@ -46,7 +46,11 @@ export default function createGraphRuntimeActions(
   const captureAvailable =
     (!tunApplications || runtime.capabilities.includes('windows.tun.applications')) &&
     (!compiled?.capture?.tunSharing || runtime.capabilities.includes('windows.ics.graph'));
-  const view = runtimePresentation(runtime, compiled, poolDocumentMatches, syncingPool);
+  const view = runtimePresentation(runtime, compiled, {
+    poolDocumentMatches,
+    syncingPool,
+    pending: checks.pending,
+  });
   const mode = view.appliedMatch
     ? snapshot?.core.state === 'stopped'
       ? 'start'
@@ -113,7 +117,7 @@ export default function createGraphRuntimeActions(
           !observationAvailable ||
           !protocolAvailable ||
           !capacityAvailable
-        ? 'The service does not support this draft. Open Run graph for details.'
+        ? 'The service does not support this draft. Open Status for details.'
         : '';
   const serviceUnavailable = !desktop
     ? 'Requires the Windows app.'

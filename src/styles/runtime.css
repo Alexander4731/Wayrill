@@ -1,6 +1,22 @@
+.startup-tray {
+  padding-inline-start: var(--space-6);
+}
+.startup-tray:has(input:disabled) {
+  color: var(--text-muted);
+}
 .runtime-window {
   width: min(1080px, calc(100vw - 48px));
   height: min(740px, calc(100vh - 48px));
+}
+.runtime-window.runtime-status {
+  height: fit-content;
+  max-height: calc(100vh - 48px);
+}
+.runtime-status .workspace-area {
+  flex-basis: auto;
+}
+.runtime-status .runtime-scope:last-child {
+  margin-bottom: 0;
 }
 .runtime-diagnostics {
   display: grid;
@@ -19,12 +35,6 @@
 }
 .xray-import-window .runtime-actions {
   margin-bottom: 15px;
-}
-.runtime-connection {
-  margin-left: auto;
-  padding-inline: var(--space-2);
-  color: var(--text-secondary);
-  font-size: 11px;
 }
 .runtime-window .online {
   color: var(--success);
@@ -76,57 +86,6 @@
 .runtime-scope {
   margin: 16px 0;
 }
-.runtime-events-body {
-  overflow: hidden;
-}
-.runtime-events-body:not([hidden]),
-.runtime-event-log {
-  display: flex;
-  flex-direction: column;
-}
-.runtime-event-log {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  gap: var(--space-3);
-}
-.runtime-event-controls {
-  flex-shrink: 0;
-}
-.runtime-event-search {
-  flex: 1 1 180px;
-}
-.runtime-events {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  padding: 12px;
-  font: 11px/1.65 var(--font-mono);
-}
-.runtime-events > div {
-  display: grid;
-  grid-template-columns: 75px minmax(130px, 180px) minmax(0, 1fr);
-  gap: 9px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-}
-.runtime-events time {
-  color: var(--text-muted);
-}
-.runtime-events strong {
-  color: var(--success);
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-.runtime-events span {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text);
-}
-
 .graph-check-status {
   align-self: center;
   margin-right: auto;

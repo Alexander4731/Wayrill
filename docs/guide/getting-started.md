@@ -73,10 +73,15 @@ The Windows controller service remains available while routing is stopped.
 Windows Services showing it as Running does not mean that your graph is active.
 Use Wayrill's routing status to check that.
 
-After verifying a working setup, **Settings → Startup…** can enable **Start
-routing at boot before sign-in**. It uses the applied configuration. A Stop
-cancels the current run. With this option enabled, the next Windows boot starts
-a new run. [Back up](backups.md) the setup before making larger changes.
+In **Settings → Startup…**, choose when routing and the editor start independently.
+
+- **Start routing at boot before sign-in** runs the applied configuration when
+  Windows boots. If you stop routing, the next boot starts a new run.
+- **Start Wayrill when I sign in** opens the editor for your Windows account.
+  Select **Start minimized to the system tray** to keep the window hidden until
+  you open it from the tray or Start menu.
+
+Choose **Apply** to save. [Back up](backups.md) the setup before making larger changes.
 
 If something fails, use [Troubleshooting](troubleshooting.md) to distinguish a
 server problem from capture, DNS or rule selection.

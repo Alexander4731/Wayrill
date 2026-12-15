@@ -2585,6 +2585,10 @@
         "accumulatedDownloadBytes": {
           "$ref": "#/$defs/byteTotal"
         },
+        "accumulatedSinceMs": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
         "uploadPerSecond": {
           "type": ["number", "null"],
           "minimum": 0

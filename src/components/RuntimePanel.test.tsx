@@ -56,9 +56,6 @@ function fixture(): RuntimeController {
     run: vi.fn(async () => ({})),
     setError: vi.fn(),
     setNotice: vi.fn(),
-    getEvents: session.getEvents,
-    subscribeEvents: session.subscribeEvents,
-    clearEvents: session.clearEvents,
   };
 }
 async function render(runtime: RuntimeController) {

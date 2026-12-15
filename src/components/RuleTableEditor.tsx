@@ -457,17 +457,17 @@ export default function RuleTableEditor({
       <div className="rule-editor-titlebar">
         <div>
           <h2 id="rule-editor-title">Routing filter · {node.data.label}</h2>
-          <p>
-            First enabled match wins.
-            {graph.edges.some(
-              (edge) =>
-                edge.source === node.id &&
-                graph.nodes.some(
-                  (target) => target.id === edge.target && isRuleTableKind(target.data.kind),
-                ),
-            ) &&
-              ' A child filter finishes that path, including its default; evaluation does not return to the parent.'}
-          </p>
+          {graph.edges.some(
+            (edge) =>
+              edge.source === node.id &&
+              graph.nodes.some(
+                (target) => target.id === edge.target && isRuleTableKind(target.data.kind),
+              ),
+          ) && (
+            <p>
+              Traffic sent to a child filter never returns to this filter, even if no rule matches.
+            </p>
+          )}
         </div>
         <button className="icon-button" aria-label="Close editor" disabled={saving} onClick={close}>
           <X size={18} />
@@ -1054,7 +1054,7 @@ export default function RuleTableEditor({
               />
             ) : (
               <div className="rule-plan-preview">
-                <p>This node’s rules. Run graph compiles all connected paths.</p>
+                <p>Preview for this node. Applying the graph includes all connected paths.</p>
                 <pre className="code-block" tabIndex={0}>
                   {JSON.stringify(plan, null, 2)}
                 </pre>

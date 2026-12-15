@@ -2,45 +2,63 @@ import { useSyncExternalStore } from 'react';
 import { jsonRecord, parseJson } from './graph/xrayJson';
 export type RateUnit = 'bits' | 'bytes' | 'binary';
 export type AmountUnit = 'bytes' | 'binary';
-export interface TrafficUnits {
+export type GraphStyle = 'bars' | 'sawtooth' | 'smooth';
+interface TrafficDisplay {
   rate: RateUnit;
   amount: AmountUnit;
+  graphStyle: GraphStyle;
 }
-export const TRAFFIC_UNITS_KEY = 'wayrill.traffic.units';
-export const defaultTrafficUnits: TrafficUnits = { rate: 'binary', amount: 'binary' };
+// Keep the original key so existing unit preferences and backups still work.
+export const TRAFFIC_DISPLAY_KEY = 'wayrill.traffic.units';
+const defaults: TrafficDisplay = { rate: 'binary', amount: 'binary', graphStyle: 'bars' };
 const validRate = (v: unknown): v is RateUnit =>
   typeof v === 'string' && ['bits', 'bytes', 'binary'].includes(v);
 const validAmount = (v: unknown): v is AmountUnit =>
   typeof v === 'string' && ['bytes', 'binary'].includes(v);
-export function createTrafficUnitsController(target: Window) {
-  const parse = (text: string | null): TrafficUnits => {
+const validStyle = (v: unknown): v is GraphStyle =>
+  v === 'bars' || v === 'sawtooth' || v === 'smooth';
+
+export function validTrafficDisplay(value: Record<string, unknown>) {
+  return (
+    validRate(value.rate) &&
+    validAmount(value.amount) &&
+    (value.graphStyle === undefined || validStyle(value.graphStyle))
+  );
+}
+
+function displayWith(value: Record<string, unknown>, fallback: TrafficDisplay): TrafficDisplay {
+  return {
+    rate: validRate(value.rate) ? value.rate : fallback.rate,
+    amount: validAmount(value.amount) ? value.amount : fallback.amount,
+    graphStyle: validStyle(value.graphStyle) ? value.graphStyle : fallback.graphStyle,
+  };
+}
+
+export function createTrafficDisplayController(target: Window) {
+  const parse = (text: string | null): TrafficDisplay => {
     try {
       const parsed: unknown = parseJson(text ?? '{}');
-      const v = jsonRecord(parsed) ? parsed : {};
-      return {
-        rate: validRate(v?.rate) ? v.rate : 'binary',
-        amount: validAmount(v?.amount) ? v.amount : 'binary',
-      };
+      return jsonRecord(parsed) ? displayWith(parsed, defaults) : defaults;
     } catch {
-      return { ...defaultTrafficUnits };
+      return defaults;
     }
   };
-  let units: TrafficUnits = { ...defaultTrafficUnits },
+  let display = defaults,
     error = '';
   try {
-    units = parse(target.localStorage.getItem(TRAFFIC_UNITS_KEY));
+    display = parse(target.localStorage.getItem(TRAFFIC_DISPLAY_KEY));
   } catch {
-    error = 'Saved traffic units could not be read.';
+    error = 'Saved traffic display settings could not be read.';
   }
-  let snapshot = { ...units, error };
+  let snapshot = { ...display, error };
   const listeners = new Set<() => void>();
   const publish = () => {
-    snapshot = { ...units, error };
+    snapshot = { ...display, error };
     listeners.forEach((f) => f());
   };
   const stored = (e: StorageEvent) => {
-    if (e.key !== null && e.key !== TRAFFIC_UNITS_KEY) return;
-    units = parse(e.key === null ? null : e.newValue);
+    if (e.key !== null && e.key !== TRAFFIC_DISPLAY_KEY) return;
+    display = parse(e.key === null ? null : e.newValue);
     error = '';
     publish();
   };
@@ -53,16 +71,13 @@ export function createTrafficUnitsController(target: Window) {
         listeners.delete(f);
       };
     },
-    set: (next: Partial<TrafficUnits>) => {
-      units = {
-        rate: validRate(next.rate) ? next.rate : units.rate,
-        amount: validAmount(next.amount) ? next.amount : units.amount,
-      };
+    set: (next: Partial<TrafficDisplay>) => {
+      display = displayWith(next, display);
       try {
-        target.localStorage.setItem(TRAFFIC_UNITS_KEY, JSON.stringify(units));
+        target.localStorage.setItem(TRAFFIC_DISPLAY_KEY, JSON.stringify(display));
         error = '';
       } catch {
-        error = 'Traffic units changed for this session, but could not be saved.';
+        error = 'Traffic display settings changed for this session, but could not be saved.';
       }
       publish();
     },
@@ -72,9 +87,9 @@ export function createTrafficUnitsController(target: Window) {
     },
   };
 }
-let controller: ReturnType<typeof createTrafficUnitsController> | undefined;
-export function useTrafficUnits() {
-  controller ??= createTrafficUnitsController(window);
+let controller: ReturnType<typeof createTrafficDisplayController> | undefined;
+export function useTrafficDisplay() {
+  controller ??= createTrafficDisplayController(window);
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   return { ...snapshot, set: controller.set };
 }

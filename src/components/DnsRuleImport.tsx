@@ -192,7 +192,15 @@ export default function DnsRuleImport({
   );
 }
 
-export function DnsRuleExport({ filter, name }: { filter: DnsFilter; name: string }) {
+export function DnsRuleExport({
+  filter,
+  name,
+  onExportPool,
+}: {
+  filter: DnsFilter;
+  name: string;
+  onExportPool?: () => Promise<void>;
+}) {
   const [embed, setEmbed] = useState(false),
     [busy, setBusy] = useState(false),
     [problem, setProblem] = useState('');
@@ -203,11 +211,12 @@ export function DnsRuleExport({ filter, name }: { filter: DnsFilter; name: strin
   } catch (error) {
     invalid = error instanceof Error ? error.message : String(error);
   }
-  async function save() {
+  const saveFile = () => exportFile('DNS rules.wayrill-dns-rules.json', text);
+  async function save(action: () => Promise<unknown>) {
     setBusy(true);
     setProblem('');
     try {
-      await exportFile('DNS rules.wayrill-dns-rules.json', text);
+      await action();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error));
     } finally {
@@ -221,15 +230,33 @@ export function DnsRuleExport({ filter, name }: { filter: DnsFilter; name: strin
           <input
             type="checkbox"
             checked={embed}
+            disabled={busy}
             onChange={(event) => setEmbed(event.target.checked)}
           />
           Embed overrides
         </label>
       )}
-      <button className="primary-button" disabled={busy || !!invalid} onClick={() => void save()}>
-        <Download size={14} />
-        Export file
-      </button>
+      <div className="action-row">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={busy || !!invalid}
+          onClick={() => void save(saveFile)}
+        >
+          <Download size={16} />
+          Export file
+        </button>
+        {onExportPool && (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={busy}
+            onClick={() => void save(onExportPool)}
+          >
+            Export to Pool…
+          </button>
+        )}
+      </div>
       {(invalid || problem) && (
         <p className="field-message error" role="alert">
           {invalid || problem}
