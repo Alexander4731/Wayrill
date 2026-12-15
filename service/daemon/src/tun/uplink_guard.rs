@@ -45,8 +45,8 @@ fn check_capture_mode(
     weak_send: bool,
     sharing: bool,
 ) -> Result<()> {
-    // A confirmed ICS handoff clears IPv4 forwarding. The keeper journals and
-    // disables IPv6 forwarding before the host capture routes are installed.
+    // The keeper completes the confirmed ICS handoff, including any saved
+    // forwarding restored by Windows on boot, before host routes go live.
     // This is preflight only; readiness/runtime still require both flags off.
     check_mode(name, family, forwarding && !sharing, weak_send)
 }

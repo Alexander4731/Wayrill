@@ -1756,6 +1756,9 @@ pub struct Manager {
     host_attribution: crate::attribution::Host,
     applications: Option<attribution::Provider>,
     sharing: sharing::Manager,
+    // A suspended handoff inherited at service startup can have stale IPv4
+    // forwarding. A live uplink change must never acquire that permission.
+    resume_shared_ipv4: bool,
     keeper: Option<keeper::Client>,
     sharing_poll: Instant,
     running: Option<update::Running>,
@@ -1791,6 +1794,7 @@ impl Manager {
             host_attribution,
             applications: None,
             sharing: sharing::Manager::new(data, worker_root)?,
+            resume_shared_ipv4: sharing_guard::active(data),
             keeper: None,
             sharing_poll: Instant::now(),
             running: None,
@@ -2090,7 +2094,12 @@ impl Manager {
         let options = plan.sharing_options.take();
         if plan.primary.shared_source {
             let options = options.ok_or_else(|| invalid("ICS sharing selection is missing."))?;
-            self.start_shared(plan.primary, options, None, false)?;
+            self.start_shared(
+                plan.primary,
+                options,
+                None,
+                forwarding::HostCapture::default(),
+            )?;
             self.running = Some(update::Running {
                 key,
                 host_settings: None,
@@ -2160,7 +2169,13 @@ impl Manager {
                 shared,
                 options,
                 Some(index),
-                same_uplink && expected_routes.iter().any(|(ip, _)| ip.is_ipv6()) || client_ipv6,
+                forwarding::HostCapture {
+                    resume_ipv4: self.resume_shared_ipv4
+                        && same_uplink
+                        && expected_routes.iter().any(|(ip, _)| ip.is_ipv4()),
+                    ipv6: same_uplink && expected_routes.iter().any(|(ip, _)| ip.is_ipv6())
+                        || client_ipv6,
+                },
             )?;
         }
         let guard = uplink_guard::Guard::new(&plan.primary.uplink, &original_settings)?;
@@ -2216,16 +2231,17 @@ impl Manager {
         mut plan: AdapterPlan,
         options: sharing::Options,
         host_index: Option<u32>,
-        host_ipv6: bool,
+        host: forwarding::HostCapture,
     ) -> Result<()> {
         let packets = plan.take_packets()?;
         // A timeout is an uncertain native mutation. Keep the client for retirement.
         self.keeper = Some(keeper::Client::spawn()?);
         self.keeper.as_mut().unwrap().attach(
             "start",
-            json!({"options":options,"settings":plan.adapter_settings,"hostIndex":host_index,"hostIpv6":host_ipv6}),
+            json!({"options":options,"settings":plan.adapter_settings,"hostIndex":host_index,"host":host}),
             packets,
         )?;
+        self.resume_shared_ipv4 = false;
         if self.uplink.is_none() {
             self.uplink = Some(plan.uplink);
         }
@@ -2285,6 +2301,9 @@ impl Manager {
         Ok(())
     }
     pub fn retire(&mut self, sharing: crate::lifecycle::SharingExit) -> Result<()> {
+        if sharing != crate::lifecycle::SharingExit::Suspend {
+            self.resume_shared_ipv4 = false;
+        }
         self.pause_sharing()?;
         self.retirement_pending = Some(sharing);
         // Park capture while retaining its lease AND Wintun handle. A keeper

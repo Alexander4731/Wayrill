@@ -1,13 +1,20 @@
-//! A narrow active IPv6 forwarding lease on the confirmed original ICS uplink.
-//! The sharing journal durably checkpoints each phase before Windows is changed.
+//! Active forwarding on the confirmed ICS uplink. Windows manages IPv4 with
+//! the sharing roles. IPv6 needs a separate, journalled lease.
 use super::guid_luid;
 use serde::{Deserialize, Serialize};
 use wayrill_protocol::{ApiError, Result};
 use windows_sys::Win32::{
     Foundation::ERROR_NOT_FOUND,
     NetworkManagement::IpHelper::{GetIpInterfaceEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW},
-    Networking::WinSock::AF_INET6,
+    Networking::WinSock::{AF_INET, AF_INET6},
 };
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct HostCapture {
+    pub resume_ipv4: bool,
+    pub ipv6: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,26 +51,26 @@ impl Lease {
     }
 }
 
-fn row(id: &str) -> Result<Option<MIB_IPINTERFACE_ROW>> {
+fn row(id: &str, family: u16) -> Result<Option<MIB_IPINTERFACE_ROW>> {
     let mut row = MIB_IPINTERFACE_ROW {
-        Family: AF_INET6,
+        Family: family,
         InterfaceLuid: guid_luid(id)?,
         ..Default::default()
     };
     let code = unsafe { GetIpInterfaceEntry(&mut row) };
     if code == ERROR_NOT_FOUND {
-        return Ok(None); // IPv6 is not configured; never enable it implicitly.
+        return Ok(None); // Never configure a missing IP family implicitly.
     }
     if code != 0 {
         return Err(ApiError::io(
-            "Read ICS uplink IPv6 forwarding",
+            "Read ICS uplink forwarding",
             std::io::Error::from_raw_os_error(code as i32),
         ));
     }
     Ok(Some(row))
 }
 pub(super) fn read(id: &str) -> Result<Option<bool>> {
-    Ok(row(id)?.map(|r| r.ForwardingEnabled != 0))
+    Ok(row(id, AF_INET6)?.map(|r| r.ForwardingEnabled != 0))
 }
 pub(super) fn required(id: &str) -> Result<bool> {
     read(id)?.ok_or_else(|| {
@@ -74,28 +81,46 @@ pub(super) fn required(id: &str) -> Result<bool> {
     })
 }
 pub(super) fn set(id: &str, forwarding: bool) -> Result<()> {
-    let mut row = row(id)?.ok_or_else(|| {
+    set_active(id, AF_INET6, forwarding)
+}
+
+pub(super) fn ipv4_enabled(id: &str) -> Result<bool> {
+    Ok(row(id, AF_INET)?.is_some_and(|r| r.ForwardingEnabled != 0))
+}
+
+// Never turn on native IPv4 forwarding here. Only handing the public role
+// back to Windows on explicit Stop may do that.
+pub(super) fn suspend_ipv4(id: &str) -> Result<()> {
+    set_active(id, AF_INET, false)
+}
+
+fn set_active(id: &str, family: u16, forwarding: bool) -> Result<()> {
+    let mut current = row(id, family)?.ok_or_else(|| {
         ApiError::new(
             "TUN_FORWARDING_ADAPTER",
-            "The recorded ICS uplink IPv6 interface is unavailable.",
+            "The recorded ICS uplink interface is unavailable.",
         )
     })?;
-    if (row.ForwardingEnabled != 0) != forwarding {
+    if (current.ForwardingEnabled != 0) != forwarding {
         // Read-modify-write the current row; preserve MTU, metrics, discovery,
         // weak-host flags and all other configurable fields. No persistent store.
-        row.ForwardingEnabled = u8::from(forwarding);
-        let code = unsafe { SetIpInterfaceEntry(&mut row) };
+        current.ForwardingEnabled = u8::from(forwarding);
+        if family == AF_INET {
+            // Required by SetIpInterfaceEntry even if Get returned a prefix.
+            current.SitePrefixLength = 0;
+        }
+        let code = unsafe { SetIpInterfaceEntry(&mut current) };
         if code != 0 {
             return Err(ApiError::io(
-                "Set ICS uplink IPv6 forwarding",
+                "Set ICS uplink forwarding",
                 std::io::Error::from_raw_os_error(code as i32),
             ));
         }
     }
-    if required(id)? != forwarding {
+    if row(id, family)?.is_none_or(|r| (r.ForwardingEnabled != 0) != forwarding) {
         return Err(ApiError::new(
             "TUN_FORWARDING_VERIFY",
-            "Windows did not retain the requested ICS uplink IPv6 forwarding setting. Its recovery record was retained.",
+            "Windows did not retain the requested ICS uplink forwarding setting. Its recovery record was retained.",
         ));
     }
     Ok(())

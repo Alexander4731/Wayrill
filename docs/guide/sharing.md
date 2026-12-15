@@ -8,6 +8,11 @@ Windows continues to provide IPv4 DHCP, NAT, gateway DNS and its sharing firewal
 Wayrill manages the sharing transition through its service. This beta supports
 one ICS TUN node per graph.
 
+If Windows reloads IPv4 forwarding on the shared uplink after a reboot,
+Wayrill can clear the active flag when it resumes the same protected sharing
+pair and the PC's TUN also captures IPv4 there. Your saved Windows setting
+stays intact. You do not need to turn sharing off and on to resume routing.
+
 ## Keep shared traffic independent
 
 Host TUN and ICS TUN have distinct entry points in the same router. Follow each **Data** connection separately. If both connect to one filter, they share its destination decisions. To route a TV differently from a browser on the host, give ICS TUN its own filter. An application rule for a Windows browser cannot identify a TV app.

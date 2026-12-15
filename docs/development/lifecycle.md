@@ -115,6 +115,16 @@ that state during construction. Foreground native work runs inside its correlate
 command handler; periodic inspection reports separate maintenance activity while
 a command waits for that inspection to finish.
 
+On reboot Windows can reload the original uplink's saved IPv4 forwarding flag
+while the native sharing roles remain suspended. There is then no public role
+to release to clear the flag. For a host TUN capturing IPv4 on that same uplink,
+the recovering keeper checks the inherited barrier against the saved pair and
+confirms the completed ICS TUN handoff. It can then clear residual forwarding
+in the active interface row before the coordinator checks the uplink and installs
+host routes. This leaves the persistent setting intact. Explicit Stop returns
+the public role to Windows. A live forwarding change, an unprotected saved pair
+or a different uplink grants no permission to make this repair.
+
 Opt-in app protection adds a separate service-owned WFP barrier around disruptive
 transitions. Arm it before retiring routing; readiness and owned Windows settings
 must be proved before release. Failed cutover retains the barrier during recovery.

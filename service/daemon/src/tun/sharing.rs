@@ -206,6 +206,22 @@ struct StoredJournal {
     ipv6_clients: Option<clients::Lease>,
 }
 impl Journal {
+    fn owns_handoff(&self, snapshot: &Snapshot) -> bool {
+        self.intent == LeaseIntent::Managed
+            && self.pending().is_none()
+            && !self.conflicted
+            && snapshot
+                .connection(&self.original_public.id)
+                .is_some_and(|c| c.role.is_none())
+            && snapshot
+                .connection(&self.owned_public)
+                .is_some_and(|c| c.role == Some(0))
+            && snapshot
+                .connection(&self.private.id)
+                .is_some_and(|c| c.role == Some(1))
+            && compatible(self, snapshot)
+    }
+
     fn read(path: &Path) -> Result<Option<Self>> {
         let Some(stored) = storage::read::<StoredJournal>(path)? else {
             return Ok(None);
@@ -1241,13 +1257,13 @@ impl Manager {
         next.observe(&after)?;
         self.commit_journal(next)
     }
-    pub fn move_to(
+    pub(super) fn move_to(
         &mut self,
         uplink: &str,
         owned_public: &str,
-        host_ipv6: bool,
+        host: forwarding::HostCapture,
         client_ipv6: bool,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let _transaction = super::keeper::mutation_lock()?;
         self.preflight(uplink, true)?;
         let before = self.read()?;
@@ -1261,7 +1277,8 @@ impl Manager {
                 "Restore the previous sharing lease first.",
             ));
         }
-        let (public, private) = if before.roles().len() < 2 || remembered_recovery {
+        let roles = before.roles();
+        let (public, private, resume_ipv4) = if roles.len() < 2 || remembered_recovery {
             let pair = self.remembered.as_ref().ok_or_else(|| {
                 error(
                     "ICS_TOPOLOGY",
@@ -1271,9 +1288,22 @@ impl Manager {
             if !remembered_recovery {
                 pair.available(&before)?;
             }
-            (pair.public.clone(), pair.private.clone())
+            // Windows can reload saved IPv4 forwarding at boot without the
+            // public role. No native role will be released to clear it. Only
+            // resume the exact protected pair, never a saved selection alone.
+            let resume = host.resume_ipv4
+                && roles.is_empty()
+                && pair.restore_native
+                && super::sharing_guard::protects(
+                    self.data(),
+                    &pair.private.id,
+                    &pair.previous_public,
+                )?
+                && forwarding::ipv4_enabled(&pair.public.id)?;
+            (pair.public.clone(), pair.private.clone(), resume)
         } else {
-            topology(&before, uplink)?
+            let (public, private) = topology(&before, uplink)?;
+            (public, private, false)
         };
         if before
             .connection(owned_public)
@@ -1284,7 +1314,7 @@ impl Manager {
                 "The owned sharing adapter is unavailable or already shared.",
             ));
         }
-        let ipv6_forwarding = if host_ipv6 {
+        let ipv6_forwarding = if host.ipv6 {
             Lease::capture(&public.id)?.map(|mut lease| {
                 if let Some(original) = self
                     .remembered
@@ -1350,9 +1380,24 @@ impl Manager {
             self.last_error = Some(e.clone());
             return Err(e);
         }
+        if resume_ipv4 {
+            // The existing ICS journal and forwarding barrier now own this
+            // exact handoff. Never change the saved Windows setting.
+            if !self
+                .journal
+                .as_ref()
+                .is_some_and(|j| j.owns_handoff(&after))
+            {
+                return Err(error(
+                    "ICS_CONFLICT",
+                    "Sharing changed during recovery. The uplink was left unchanged.",
+                ));
+            }
+            forwarding::suspend_ipv4(&public.id)?;
+        }
         self.activate_ipv6()?;
         self.last_error = None;
-        Ok(true)
+        Ok(())
     }
     fn activate_ipv6(&mut self) -> Result<()> {
         let Some(j) = self.journal.as_mut() else {
@@ -2069,6 +2114,34 @@ mod tests {
             c.role = None;
         }
         snapshot
+    }
+    #[test]
+    fn forwarding_recovery_needs_the_complete_confirmed_handoff() {
+        let mut j = journal();
+        let mut current = Snapshot {
+            connections: vec![
+                j.original_public.clone(),
+                j.private.clone(),
+                connection(&j.owned_public, Some(0)),
+            ],
+        };
+        current.connections[0].role = None;
+        j.observe(&current).unwrap();
+        assert!(j.owns_handoff(&current));
+        let mut missing = current.clone();
+        missing.connections.pop();
+        // A disappearing adapter is recoverable, but no authority to write.
+        assert!(compatible(&j, &missing));
+        assert!(!j.owns_handoff(&missing));
+        current.connections[0].role = Some(0);
+        assert!(!j.owns_handoff(&current));
+        current.connections[0].role = None;
+        j.begin(Change {
+            id: j.private.id.clone(),
+            role: None,
+        })
+        .unwrap();
+        assert!(!j.owns_handoff(&current));
     }
     #[test]
     fn saved_native_pair_remains_a_confirmed_selection_without_active_ics() {

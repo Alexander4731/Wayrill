@@ -77,7 +77,7 @@ struct Start {
     settings: Value,
     packets: [usize; 2],
     host_index: Option<u32>,
-    host_ipv6: bool,
+    host: super::forwarding::HostCapture,
 }
 
 #[derive(Deserialize)]
@@ -498,8 +498,10 @@ impl Runtime {
         if !sharing::valid_options(&start.options) {
             return Err(failure("Invalid sharing selection."));
         }
-        if (start.host_ipv6 || start.options.ipv6) && start.host_index.is_none() {
-            return Err(failure("Host IPv6 forwarding requires an owned host TUN."));
+        if (start.host.resume_ipv4 || start.host.ipv6 || start.options.ipv6)
+            && start.host_index.is_none()
+        {
+            return Err(failure("Host forwarding requires an owned host TUN."));
         }
         let host_luid = start
             .host_index
@@ -555,7 +557,7 @@ impl Runtime {
         self.host_luid = host_luid;
         self.options = Some(start.options.clone());
         self.sharing
-            .move_to(&uplink, &guid, start.host_ipv6, start.options.ipv6)?;
+            .move_to(&uplink, &guid, start.host, start.options.ipv6)?;
         self.adapter
             .as_mut()
             .unwrap()

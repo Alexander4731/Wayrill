@@ -78,6 +78,10 @@ fn capture_luid(id: &str) -> u64 {
 pub(super) fn active(data: &Path) -> bool {
     path(data).is_file()
 }
+pub(super) fn protects(data: &Path, private: &str, capture: &str) -> Result<bool> {
+    Ok(load(data)?
+        .is_some_and(|g| g.release.is_none() && g.private == private && g.capture == capture))
+}
 pub(super) fn requested(data: &Path) -> Result<Option<SharingExit>> {
     Ok(load(data)?
         .and_then(|g| g.release)
@@ -308,10 +312,13 @@ mod tests {
             release: None,
         };
         storage::write(&path(&data), &guard).unwrap();
+        assert!(protects(&data, &guard.private, &guard.capture).unwrap());
+        assert!(!protects(&data, &guard.capture, &guard.private).unwrap());
         assert_eq!(requested(&data).unwrap(), None);
         assert!(request_release(&data, SharingExit::Suspend).is_err());
         assert_eq!(requested(&data).unwrap(), None);
         request_release(&data, SharingExit::Native).unwrap();
+        assert!(!protects(&data, &guard.private, &guard.capture).unwrap());
         assert_eq!(requested(&data).unwrap(), Some(SharingExit::Native));
         request_release(&data, SharingExit::Disable).unwrap();
         assert_eq!(requested(&data).unwrap(), Some(SharingExit::Disable));
