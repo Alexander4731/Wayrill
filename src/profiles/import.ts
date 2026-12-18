@@ -1,11 +1,10 @@
 import { encodeStashGroup, decodeStashGroups } from './stashEncoding';
 import { validHealth, normalizeMaintenance, validMaintenance } from './subscriptionState';
-import { jsonText, jsonArray, jsonRecord, parseJson } from '../graph/xrayJson';
+import { jsonArray, jsonRecord, parseJson } from '../graph/xrayJson';
 import { DEFAULT_GROUP_ID, type StashDraft } from './stashModel';
 import { parseOverrides } from '../graph/defaults';
 import { parseNativeProjection } from '../graph/xrayProjection';
 import { validatePreparedProfile, remapPreparedSubscriptions } from '../graph/composites';
-import { boundedText } from '../text';
 import { LIMITS } from '../limits';
 import { getDefinition, validateSettings } from '../graph/catalog';
 import { outboundProblems } from '../graph/outbounds';
@@ -19,13 +18,18 @@ import {
   protocolOutboundKinds,
   specForProtocol,
 } from '../graph/protocols';
-import { protocolLink } from '@wayrill/core/protocolLinks';
-import { decodeBase64 } from '@wayrill/core/base64';
+import {
+  createSubscriptionImporter,
+  matchSubscriptionEntries,
+  MAX_STASH,
+  MAX_ENTRIES,
+  type ImportedEntry,
+  type ImportedGroup,
+  type ProfileImportResult,
+} from '@wayrill/core/subscriptionImport';
 import { basicOutboundSettings, vlessLinkSettings } from '@wayrill/core/profileImport';
 export { decodeBase64 } from '@wayrill/core/base64';
-export const MAX_IMPORT = 32 * 1024 * 1024;
-export const MAX_STASH = 64 * 1024 * 1024;
-export const MAX_ENTRIES = 50000;
+export { MAX_IMPORT, MAX_STASH, MAX_ENTRIES } from '@wayrill/core/subscriptionImport';
 export type ProfileKind =
   | Extract<NodeKind, 'vless-outbound' | 'socks-outbound' | 'direct-outbound' | 'block-outbound'>
   | (typeof protocolOutboundKinds)[number]
@@ -36,54 +40,29 @@ export interface Profile {
   kind: ProfileKind;
   settings: Record<string, SettingValue>;
 }
-export interface StashEntry {
+export interface StashEntry extends ImportedEntry<Profile> {
   starred?: boolean;
   sourceCopyOf?: string;
   health?: import('./subscriptionState').SubscriptionHealth;
   retained?: boolean;
-  locked?: boolean;
-  manual?: boolean;
-  sourceName?: string;
-  sourceProtocol?: string;
   draft?: StashDraft;
-  id: string;
-  name: string;
-  protocol: string;
-  address: string;
-  raw: string;
-  profile: Profile | null;
-  problem: string;
 }
-export interface StashGroup {
+export interface StashGroup extends ImportedGroup<StashEntry> {
   maintenancePaused?: boolean;
   maintenance?: import('./subscriptionState').SubscriptionMaintenance;
   lastTestAt?: number;
   testCycleAt?: number;
-  id: string;
-  name: string;
-  url: string;
-  userAgent: string;
-  headers: Record<string, string>;
-  allowHttp: boolean;
-  updatedAt: number | null;
-  entries: StashEntry[];
 }
 export interface Stash {
   format: 'wayrill.stash';
   version: 3;
   groups: StashGroup[];
 }
-export interface ImportResult {
-  groups: StashGroup[];
-  duplicates: number;
-  rejected: number;
-  problems: string[];
-}
+export type ImportResult = ProfileImportResult<StashGroup>;
 const record = (x: unknown): Record<string, unknown> =>
   x && typeof x === 'object' && !jsonArray(x) ? (x as Record<string, unknown>) : {};
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const json = (x: unknown) => JSON.stringify(x);
-const label = (x: string, fallback: string) => boundedText(x.trim(), 128) || fallback;
 function checked(kind: ProfileKind, settings: Record<string, SettingValue>): Profile {
   const merged = validateSettings(kind, {
     ...getDefinition(kind).defaults,
@@ -136,177 +115,12 @@ export function xrayOutbound(raw: unknown): Profile {
   }
   return checked(kind, s);
 }
-export function parseEntry(raw: string, index = 1): StashEntry {
-  const result: StashEntry = {
-    id: crypto.randomUUID(),
-    name: `Configuration ${index}`,
-    protocol: 'unknown',
-    address: '',
-    raw,
-    profile: null,
-    problem: '',
-  };
-  if (raw.length > 128 * 1024) {
-    result.problem = 'Entry exceeds 128 KiB.';
-    return result;
-  }
-  try {
-    if (raw.trim().startsWith('{')) {
-      const o = record(parseJson(raw));
-      result.name = label(str(o.tag), result.name);
-      result.protocol = str(o.protocol) || 'unknown';
-      result.profile = xrayOutbound(o);
-    } else {
-      const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(raw);
-      if (!match) throw new Error('Unrecognized configuration format.');
-      result.protocol = match[1].toLowerCase();
-      try {
-        const u = new URL(raw);
-        result.name = label(decodeURIComponent(u.hash.slice(1)), result.name);
-        if (result.protocol === 'vless' || u.username)
-          result.address = u.hostname.replace(/^\[|\]$/g, '');
-      } catch {
-        /* Protocol-specific opaque URI; retain original. */
-      }
-      if (result.protocol === 'vless') result.profile = vlessLink(raw);
-      else {
-        const parsed = protocolLink(raw, LIMITS.configBytes);
-        if (parsed.name) result.name = label(parsed.name, result.name);
-        result.profile = xrayOutbound(parsed.config);
-        result.address = jsonText(record(parsed.config.settings).address ?? result.address);
-      }
-    }
-    result.address = String(result.profile.settings.address ?? result.address);
-  } catch (problem) {
-    result.problem = problem instanceof Error ? problem.message : 'Could not map configuration.';
-  }
-  return result;
-}
-function newGroup(name: string): StashGroup {
-  return {
-    id: crypto.randomUUID(),
-    name: label(name, 'Imported configurations'),
-    url: '',
-    userAgent: '',
-    headers: {},
-    allowHttp: false,
-    updatedAt: Date.now(),
-    entries: [],
-  };
-}
-function metadata(raw: unknown): StashGroup | null {
-  const o = record(raw);
-  const url = str(o.url ?? o.Url);
-  if (!url) return null;
-  const group = newGroup(str(o.remarks ?? o.Remarks ?? o.name));
-  group.url = url;
-  group.userAgent = str(o.userAgent ?? o.UserAgent);
-  group.allowHttp = o.allowInsecureUrl === true;
-  group.updatedAt = null;
-  const headers = o.requestHeaders ?? o.RequestHeaders;
-  if (headers) {
-    let h: unknown = headers;
-    if (typeof headers === 'string') h = parseJson(headers);
-    if (!Object.values(record(h)).every((v) => typeof v === 'string'))
-      throw new Error('Request headers must contain text values.');
-    group.headers = record(h) as Record<string, string>;
-  }
-  return group;
-}
-export function importProfiles(input: string, name = 'Imported configurations'): ImportResult {
-  const bytes = new TextEncoder().encode(input).length;
-  if (bytes > MAX_IMPORT) {
-    if (bytes <= MAX_STASH && input.trimStart().startsWith('{')) {
-      try {
-        const o: unknown = parseJson(input);
-        if (jsonRecord(o) && o.format === 'wayrill.stash')
-          return {
-            ...parseStash(input),
-            duplicates: 0,
-            rejected: 0,
-            problems: [],
-          };
-      } catch {
-        /* Preserve the generic size error for other inputs. */
-      }
-    }
-    throw new Error('Import exceeds 32 MiB; Wayrill stash files support 64 MiB.');
-  }
-  let text = input.replace(/^\uFEFF/, '').trim();
-  if (!text) throw new Error('The import is empty.');
-  if (!text.startsWith('{') && !text.startsWith('[') && !text.includes('://'))
-    text = decodeBase64(text).trim();
-  const result: ImportResult = {
-      groups: [],
-      duplicates: 0,
-      rejected: 0,
-      problems: [],
-    },
-    group = newGroup(name);
-  let rows: unknown[];
-  if (text.startsWith('{') || text.startsWith('[')) {
-    let value: unknown;
-    try {
-      value = parseJson(text);
-    } catch {
-      throw new Error('Invalid subscription/configuration JSON.');
-    }
-    const o = record(value);
-    if (jsonRecord(o) && o.format === 'wayrill.stash')
-      return { ...parseStash(text), duplicates: 0, rejected: 0, problems: [] };
-    if (jsonArray(value)) rows = value;
-    else if (jsonArray(o.outbounds)) rows = o.outbounds;
-    else if (jsonArray(o.subItem)) rows = o.subItem;
-    else if (jsonArray(o.subscriptions)) rows = o.subscriptions;
-    else rows = [value];
-  } else
-    rows = text
-      .split(/\r?\n/)
-      .map((x) => x.trim())
-      .filter((x) => x && !x.startsWith('#'));
-  if (rows.length > MAX_ENTRIES) throw new Error('An import may contain at most 50,000 entries.');
-  const seen = new Set<string>();
-  rows.forEach((row, index) => {
-    const sub = typeof row === 'object' ? metadata(row) : null;
-    if (sub) {
-      const source = record(row);
-      if (
-        ['MoreUrl', 'moreUrl', 'ConvertTarget', 'convertTarget', 'Filter', 'filter'].some(
-          (key) => source[key],
-        )
-      )
-        result.problems.push(
-          `Group ${sub.name}: source-app conversion, extra URLs and filter preferences are not imported. Add extra URLs as separate groups.`,
-        );
-      result.groups.push(sub);
-      return;
-    }
-    const entry = parseEntry(typeof row === 'string' ? row : json(row), index + 1);
-    if (entry.protocol === 'unknown') {
-      result.rejected++;
-      if (result.problems.length < 30) result.problems.push(`Entry ${index + 1}: ${entry.problem}`);
-      return;
-    }
-    const identity = entry.profile
-      ? json([
-          entry.profile.kind,
-          Object.entries(entry.profile.settings)
-            .filter(([key]) => key !== 'tag')
-            .sort(([a], [b]) => a.localeCompare(b)),
-        ])
-      : entry.raw;
-    if (seen.has(identity)) {
-      result.duplicates++;
-      return;
-    }
-    seen.add(identity);
-    group.entries.push(entry);
-  });
-  if (group.entries.length) result.groups.unshift(group);
-  if (!result.groups.length)
-    throw new Error('No recognizable configurations or subscription groups were found.');
-  return result;
-}
+export const { parseEntry, importProfiles } = createSubscriptionImporter({
+  parseStash,
+  vlessLink,
+  xrayOutbound,
+  maxConfigBytes: LIMITS.configBytes,
+});
 export function parseStash(text: string): Stash {
   if (new TextEncoder().encode(text).length > 64 * 1024 * 1024)
     throw new Error('Stash exceeds 64 MiB.');
@@ -371,7 +185,7 @@ export function parseStash(text: string): Stash {
           (k) => e[k] !== undefined && typeof e[k] !== 'boolean',
         ) ||
         (e.health !== undefined && !validHealth(e.health)) ||
-        ['sourceName', 'sourceProtocol', 'sourceCopyOf'].some(
+        ['sourceName', 'sip008Id', 'sourceProtocol', 'sourceCopyOf'].some(
           (k) => e[k] !== undefined && (typeof e[k] !== 'string' || String(e[k]).length > 1024),
         )
       )
@@ -468,15 +282,6 @@ export function stashByteLength(stash: Stash): number {
   serializedStashGroups(stash);
   return serialized!.bytes;
 }
-const entryIdentity = (entry: StashEntry) =>
-  entry.profile
-    ? json([
-        entry.profile.kind,
-        Object.entries(entry.profile.settings)
-          .filter(([key]) => key !== 'tag')
-          .sort(([a], [b]) => a.localeCompare(b)),
-      ])
-    : entry.raw;
 export function refreshSummary(before: StashGroup, after: StashGroup) {
   const old = new Map(before.entries.map((entry) => [entry.id, entry]));
   let added = 0,
@@ -504,59 +309,19 @@ function reconcileEntries(
   incoming: StashEntry[],
   protectedIds: ReadonlySet<string>,
 ): StashEntry[] {
-  const identities = new Map<string, StashEntry[]>();
-  const oldIds = new Set<string>();
-  // Reverse once and pop so matching preserves source order without the
-  // quadratic array shifts caused by large sets of equivalent profiles.
-  for (let i = old.length - 1; i >= 0; i--) {
-    const entry = old[i];
-    oldIds.add(entry.id);
-    const key = entryIdentity(entry);
-    const entries = identities.get(key) ?? [];
-    entries.push(entry);
-    identities.set(key, entries);
-  }
-  const used = new Set<string>();
-  const matches = incoming.map((entry) => {
-    const previous = identities.get(entryIdentity(entry))?.pop();
-    if (previous) used.add(previous.id);
-    return previous;
-  });
-  // Only unique unmatched names can identify a changed configuration. Repeated
-  // names are ambiguous, so their replacements are reported as added/removed.
-  const key = (e: StashEntry) => json([e.sourceName ?? e.name, e.sourceProtocol ?? e.protocol]);
-  const remaining = new Map<string, StashEntry[]>(),
-    counts = new Map<string, number>();
-  for (const entry of old)
-    if (!used.has(entry.id)) {
-      const name = key(entry),
-        entries = remaining.get(name) ?? [];
-      entries.push(entry);
-      remaining.set(name, entries);
-    }
-  incoming.forEach((entry, i) => {
-    if (!matches[i]) counts.set(key(entry), (counts.get(key(entry)) ?? 0) + 1);
-  });
+  const matches = matchSubscriptionEntries(old, incoming);
+  const oldIds = new Set(old.map((entry) => entry.id));
   // A Stash-format source can carry local IDs. Only a reconciled match can
   // claim an existing ID; an added entry or fork must have its own identity.
   const newEntry = (entry: StashEntry) =>
     oldIds.has(entry.id) ? { ...entry, id: crypto.randomUUID() } : entry;
   const kept = new Set<string>();
   const refreshed = incoming.map((entry, i) => {
-    const exact = matches[i];
-    let previous = exact;
-    if (!exact) {
-      const name = key(entry);
-      // An ambiguous incoming name cannot claim an old entry. Only scan each
-      // candidate bucket for its single eligible incoming entry.
-      if (counts.get(name) === 1) {
-        const options = remaining.get(name);
-        const unlocked = options?.filter((e) => !e.locked && !e.manual);
-        const copies = unlocked?.filter((e) => e.sourceCopyOf);
-        const alternatives = copies?.length ? copies : unlocked?.length ? unlocked : options;
-        if (alternatives?.length === 1) previous = alternatives[0];
-      }
-    }
+    const { exact, candidates } = matches[i];
+    const unlocked = candidates?.filter((e) => !e.locked && !e.manual);
+    const copies = unlocked?.filter((e) => e.sourceCopyOf);
+    const alternatives = copies?.length ? copies : unlocked?.length ? unlocked : candidates;
+    const previous = exact ?? (alternatives?.length === 1 ? alternatives[0] : undefined);
     if (!previous) return newEntry(entry);
     if (!exact && (previous.locked || previous.manual))
       return { ...newEntry(entry), sourceCopyOf: previous.id };

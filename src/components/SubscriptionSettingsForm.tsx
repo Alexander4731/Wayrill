@@ -250,7 +250,7 @@ export default function SubscriptionSettingsForm({
                 spellCheck={false}
                 value={content}
                 onChange={(event) => setContent(event.target.value)}
-                placeholder="Paste links, a plain/Base64 subscription, Xray JSON, or subscription-group JSON."
+                placeholder="Paste share links, a plain or Base64 subscription, or JSON from Xray, SIP008 or a subscription group."
               />
             </label>
           ) : (

@@ -30,6 +30,17 @@ or **Import file** for a local file. Share links, plain/Base64 subscription list
 and supported configuration JSON are accepted. Review unsupported entries before
 assuming that every imported profile can run.
 
+For VMess, you can paste either a standard `vmess://user-id@host:port` link
+or the older Base64 JSON form. The `encryption` parameter selects the VMess
+cipher. The separate `security` parameter controls transport security, including
+TLS. The bundled Xray uses automatic encryption for the legacy VMess values
+`none` and `zero`.
+
+For Shadowsocks, you can import a SIP008 JSON subscription or its server
+array. When the provider supplies stable server IDs, links and stars follow
+each server through renames and password changes. Entries that require an
+unsupported plugin stay in Stash for review.
+
 Give a URL subscription a recognizable **Group name**. **Download via** selects
 Direct connection or Running Wayrill proxy. The proxy choice needs a working
 running proxy and does not silently fall back to Direct if it is unavailable.

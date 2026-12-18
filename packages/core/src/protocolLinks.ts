@@ -12,7 +12,8 @@ export function protocolLink(
 ): { config: Record<string, unknown>; name?: string } {
   let scheme = text.slice(0, text.indexOf(':')).toLowerCase(),
     source = text;
-  if (scheme === 'vmess') {
+  // The legacy payload is Base64 JSON. Only a URI authority can contain @.
+  if (scheme === 'vmess' && !text.split(/[?#]/, 1)[0].includes('@')) {
     const value = parseXrayJson(
         decode(text.slice(text.indexOf('://') + 3).split('#')[0]),
         undefined,
@@ -148,9 +149,11 @@ export function protocolLink(
     scheme === 'wireguard'
       ? ['publickey', 'presharedkey', 'reserved', 'address', 'mtu', 'dns', 'keepalive', 'fm']
       : common.concat(
-          ['hysteria2', 'hy2', 'hysteria'].includes(scheme)
-            ? ['obfs', 'obfs-password', 'mport', 'hop-interval', 'up', 'down']
-            : [],
+          scheme === 'vmess'
+            ? ['encryption', 'extra']
+            : ['hysteria2', 'hy2', 'hysteria'].includes(scheme)
+              ? ['obfs', 'obfs-password', 'mport', 'hop-interval', 'up', 'down']
+              : [],
         );
   for (const key of q.keys())
     if (!allowed.includes(key))
@@ -204,7 +207,16 @@ export function protocolLink(
       } as Record<string, string>
     )[scheme] ?? scheme;
   if (
-    !['shadowsocks', 'socks', 'http', 'trojan', 'wireguard', 'hysteria', 'masque'].includes(scheme)
+    ![
+      'vmess',
+      'shadowsocks',
+      'socks',
+      'http',
+      'trojan',
+      'wireguard',
+      'hysteria',
+      'masque',
+    ].includes(scheme)
   )
     throw new Error(
       'This share-link protocol is not mapped by the pinned core. Original retained.',
@@ -241,6 +253,22 @@ export function protocolLink(
                   ? { version: 2 }
                   : {}),
         };
+  if (scheme === 'vmess') {
+    if (!user || password || /[:@\s]/.test(userInfo()))
+      throw new Error('VMess requires a user ID without a password. Original retained.');
+    // Xray also accepts short custom IDs and derives a UUID from their UTF-8 bytes.
+    if (
+      new TextEncoder().encode(user).length > 30 &&
+      !/^[\da-f]{8}-?[\da-f]{4}-?[\da-f]{4}-?[\da-f]{4}-?[\da-f]{12}$/i.test(user)
+    )
+      throw new Error('VMess requires a UUID or a custom ID of at most 30 bytes.');
+    // VMess encryption belongs to the account. The URI's security controls TLS.
+    const encryption = q.get('encryption') ?? 'auto';
+    settings.id = user;
+    settings.security = ['aes-128-gcm', 'chacha20-poly1305', 'none', 'zero'].includes(encryption)
+      ? encryption
+      : 'auto';
+  }
   const network = q.get('type') ?? (['hysteria', 'masque'].includes(scheme) ? scheme : 'raw'),
     security =
       q.get('security') ??
@@ -255,6 +283,8 @@ export function protocolLink(
     throw new Error('Unsupported link transport. Original retained.');
   if (!['none', 'tls', 'reality'].includes(security))
     throw new Error('Unsupported link security. Original retained.');
+  if (scheme === 'vmess' && (network === 'hysteria' || network === 'masque'))
+    throw new Error('Unsupported VMess transport. Original retained.');
   const stream: Record<string, unknown> = {
     network: network === 'tcp' ? 'raw' : network,
     security,
@@ -285,6 +315,12 @@ export function protocolLink(
       path: q.get('path') ?? '/',
       ...(stream.network === 'xhttp' ? { mode: q.get('mode') ?? 'auto' } : {}),
     };
+  if (q.has('extra')) {
+    const extra = parseXrayJson(q.get('extra')!, undefined, maxConfigBytes);
+    if (network !== 'xhttp' || !jsonRecord(extra))
+      throw new Error('The extra parameter requires XHTTP and a JSON object. Original retained.');
+    stream.xhttpSettings = { ...record(stream.xhttpSettings), extra };
+  }
   if (stream.network === 'grpc')
     stream.grpcSettings = {
       serviceName: q.get('serviceName') ?? '',

@@ -13,6 +13,47 @@ import { preparedEntry } from '../graph/composites';
 import { applyStashedProfile } from './graph';
 import { policyProfile } from '../graph/policySources';
 
+it('keeps SIP008 links and locks when a provider renames and reorders servers with new credentials', () => {
+  const servers = [
+    '11111111-2222-4333-8444-555555555555',
+    '11111111-2222-4333-8444-666666666666',
+  ].map((id, i) => ({
+    id,
+    remarks: 'Same name',
+    server: 'edge.example.test',
+    server_port: 8000 + i,
+    method: 'aes-128-gcm',
+    password: 'old',
+  }));
+  const { stash } = runtimeFixture();
+  const group = stash.groups[0];
+  group.entries = importProfiles(JSON.stringify(servers)).groups[0].entries;
+  const [first, second] = group.entries;
+  first.starred = true;
+  second.locked = true;
+  const updated = [...servers]
+    .reverse()
+    .map((row, i) => ({ ...row, remarks: 'New ' + i, password: 'new' }));
+  const refresh = (before: string, rows: unknown[]) =>
+    subscriptionEngine({
+      operation: 'refresh',
+      stash: before,
+      groupId: group.id,
+      text: JSON.stringify({ version: 1, servers: rows }),
+    }).stash!;
+  const next = refresh(serializeStash(stash), updated);
+  const entries = parseStash(next).groups[0].entries;
+  expect(entries).toHaveLength(3);
+  expect(entries[0]).toMatchObject({ sourceCopyOf: second.id, name: 'New 0' });
+  expect(entries[1]).toMatchObject({ id: first.id, starred: true, name: 'New 1' });
+  expect(entries[2]).toEqual(second);
+  expect(JSON.parse(String(entries[1].profile!.settings.json)).settings.password).toBe('new');
+  expect(parseStash(refresh(next, updated)).groups[0].entries).toEqual(entries);
+  expect(() => refresh(next, [updated[0], { ...updated[1], plugin: 'obfs-local' }])).toThrow(
+    /preserved/,
+  );
+});
+
 it('settles an older pending provider update before an explicit choice from the saved library', () => {
   const { graph, stash } = runtimeFixture();
   const publication = subscriptionEngine({

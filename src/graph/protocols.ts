@@ -697,6 +697,16 @@ export function protocolProblems(data: RuleNodeData): Diagnostic[] {
         issues.push(add('A server password is required.'));
       if (spec.protocol === 'vmess' && !value('id'))
         issues.push(add('A VMess user ID is required.'));
+      if (
+        spec.protocol === 'vmess' &&
+        ['none', 'zero'].includes(String(value('security')).toLowerCase())
+      )
+        issues.push(
+          add(
+            'The bundled Xray uses automatic VMess encryption for legacy none and zero settings.',
+            'warning',
+          ),
+        );
     }
     const accounts = value('clients') ?? value('users');
     if (

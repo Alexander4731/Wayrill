@@ -140,6 +140,117 @@ describe.each([
     },
   ],
 ] as const)('%s outbound import/export', (_app, importer, render) => {
+  it('separates account encryption from stream security in standard VMess URIs', () => {
+    const base = `vmess://${fixtureId}@[2001:db8::1]:443`;
+    const links = [
+      base +
+        '?encryption=aes-128-gcm&security=tls&sni=example.test&type=ws&path=%2Fa%252Fb#M%C3%BCnchen',
+      base + '?encryption=none&security=tls',
+      base + '?encryption=chacha20-poly1305',
+      base,
+      base + '?encryption=unrecognized',
+    ];
+    const result = importer.importProfiles(btoa(links.join('\n')));
+    expect(result.duplicates).toBe(1);
+    const entries = result.groups[0].entries;
+    expect(entries[0]).toMatchObject({ name: 'München', address: '2001:db8::1' });
+    const configs = entries.map((entry) =>
+      render(JSON.parse(String(entry.profile!.settings.json))),
+    );
+    expect(configs).toMatchObject([
+      {
+        protocol: 'vmess',
+        settings: { id: fixtureId, address: '2001:db8::1', port: 443, security: 'aes-128-gcm' },
+        streamSettings: {
+          network: 'ws',
+          security: 'tls',
+          tlsSettings: { serverName: 'example.test' },
+          wsSettings: { path: '/a%2Fb' },
+        },
+      },
+      { settings: { security: 'none' }, streamSettings: { security: 'tls' } },
+      { settings: { security: 'chacha20-poly1305' } },
+      { settings: { security: 'auto' } },
+    ]);
+    for (const link of [
+      base + '?encryption=none&encryption=auto',
+      base + '?aid=1',
+      base.replace(fixtureId, fixtureId + ':password'),
+      base + '?security=tls&insecure=1',
+    ]) {
+      expect(importer.parseEntry(link)).toMatchObject({ profile: null, raw: link });
+    }
+  });
+
+  it('imports SIP008 server lists and envelopes without interpreting credentials or custom URLs', () => {
+    const first = {
+      id: fixtureId,
+      remarks: '東京',
+      server: 'ss.example.test',
+      server_port: 8388,
+      method: 'chacha20-ietf-poly1305',
+      password: 'p%40ss:@+🦊',
+      plugin: '',
+      plugin_opts: '',
+      url: 'https://example.invalid/metadata',
+    };
+    const servers = [
+      first,
+      { ...first, id: undefined, server: '2001:db8::1', server_port: '443', method: 'aes-256-gcm' },
+    ];
+    for (const doc of [servers, { version: 1, servers, bytes_used: 5, bytes_remaining: 100 }]) {
+      const imported = importer.importProfiles(JSON.stringify(doc));
+      expect(imported.groups).toHaveLength(1);
+      const group = imported.groups[0];
+      expect(group.url).toBe('');
+      expect(group.entries[0].id).not.toBe(fixtureId);
+      expect(group.entries[0].name).toBe('東京');
+      expect(
+        group.entries.map((entry) => render(JSON.parse(String(entry.profile!.settings.json)))),
+      ).toMatchObject([
+        {
+          protocol: 'shadowsocks',
+          settings: {
+            address: first.server,
+            port: 8388,
+            method: first.method,
+            password: first.password,
+          },
+        },
+        {
+          protocol: 'shadowsocks',
+          settings: {
+            address: '2001:db8::1',
+            port: 443,
+            method: 'aes-256-gcm',
+            password: first.password,
+          },
+        },
+      ]);
+    }
+    expect(() => importer.importProfiles(JSON.stringify({ version: 2, servers }))).toThrow(
+      /version/,
+    );
+    expect(() =>
+      importer.importProfiles(JSON.stringify([first, { ...first, password: 'different' }])),
+    ).toThrow(/ID/);
+    for (const change of [
+      { server_port: 8388.5 },
+      { server_port: '1e3' },
+      { server_port: 65536 },
+      { plugin: 'obfs-local' },
+      { plugin_opts: 'obfs=http' },
+      { method: 'aes-128-cfb' },
+    ]) {
+      const raw = JSON.stringify({ ...first, ...change });
+      expect(importer.parseEntry(raw)).toMatchObject({
+        raw,
+        profile: null,
+        problem: expect.stringMatching(/.+/),
+      });
+    }
+  });
+
   it('preserves credentials and socket options when importing legacy SOCKS JSON', () => {
     const raw = {
       protocol: 'socks',

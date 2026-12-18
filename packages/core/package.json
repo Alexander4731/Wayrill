@@ -15,6 +15,7 @@
     "./trafficTuning": "./src/trafficTuning.ts",
     "./protocolLinks": "./src/protocolLinks.ts",
     "./profileImport": "./src/profileImport.ts",
+    "./subscriptionImport": "./src/subscriptionImport.ts",
     "./base64": "./src/base64.ts",
     "./routingPredicates": "./src/routingPredicates.ts",
     "./nativePredicates": "./src/nativePredicates.ts",
