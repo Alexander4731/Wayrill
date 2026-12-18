@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseTrafficRules } from './trafficRuleImport';
+import { parseTrafficRules, selectV2rayNMatch } from './trafficRuleImport';
 import {
   readRuleTable,
   tableSettings,
@@ -48,6 +48,18 @@ const row = (id: string, domain = ['domain:source.example']) => ({
 const attach = (rules: unknown, base = table) =>
   attachTrafficSource(base, parse(rules), bindings, 'replace', location);
 const update = (current: RuleTable, rules: unknown) => refreshTrafficSource(current, parse(rules));
+it('remembers an unversioned source choice across save and refresh, but respects explicit versions', () => {
+  const list = [{ ...row('web'), ip: ['192.0.2.0/24'] }];
+  const source = selectV2rayNMatch(parse(list), 'all');
+  const imported = attachTrafficSource(table, source, bindings, 'replace', location);
+  const saved = readRuleTable(tableSettings(imported));
+  const updated = update(saved, [{ ...list[0], ip: ['203.0.113.0/24'] }]);
+  expect(updated.rules[0].targetMatch).toBe('all');
+  expect(updated.rules[0].conditions.ip).toBe('203.0.113.0/24');
+  const versioned = update(updated, { ruleVersion: 0, ruleSet: list, finalOutboundTag: 'proxy' });
+  expect(versioned.rules[0].targetMatch).toBe('any');
+  expect(versioned.defaultOutput).toBe('direct');
+});
 const edit = (current: RuleTable, index: number, changes: Partial<TableRule>): RuleTable => ({
   ...current,
   rules: current.rules.map((r, i) => (i === index ? editSourcedRule(r, changes) : r)),

@@ -36,7 +36,7 @@ import { captureRuleVariants, hasCaptureOnlyApplications, type TableRule } from 
 import { effectiveDefaults, factoryDefaults } from './defaults';
 import { udpListenerEnvironment } from './udpListeners';
 import type { GraphState, RuleNode } from './types';
-import { getRoutingInput, type RoutingInput } from './routingTrace';
+import { getRoutingInput, markIPFallbacks, type RoutingInput } from './routingTrace';
 import { jsonRecord } from './xrayJson';
 
 export interface RuntimeCompilation {
@@ -339,6 +339,7 @@ function compileActiveRuntimeGraph(source: GraphState, generated: boolean): Runt
   }
   sharedConfigRules(graph, config);
   const capture = compileCaptureRouting(graph, config);
+  markIPFallbacks(config.routing);
   if (new TextEncoder().encode(JSON.stringify(config)).length > LIMITS.configBytes)
     throw new Error(
       `The compiled configuration exceeds the service limit of ${CONFIG_LIMIT_LABEL}.`,

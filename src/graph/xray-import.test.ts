@@ -126,6 +126,8 @@ describe('Complete native Xray graph conversion', () => {
   });
   it('preserves every JSON field, ordered array, omission, false and zero across save/open and repeated imports', () => {
     const original = nativeFixture();
+    const routing = original.routing as { rules: unknown[] };
+    routing.rules.push({ type: 'field', ip: ['192.0.2.0/24'], outboundTag: 'direct' });
     let graph = graphOf(original);
     expect(graph.nodes.filter((n) => n.data.kind === 'socks-outbound')).toHaveLength(1);
     for (let i = 0; i < 3; i++) {

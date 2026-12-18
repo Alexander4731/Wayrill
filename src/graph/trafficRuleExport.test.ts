@@ -173,6 +173,45 @@ it('maps every connection to Main, Direct and Block to the fixed v2rayN destinat
   ).toBe('proxy');
 });
 
+it('exports alternatives as adjacent rows with shared constraints and keeps required categories together', () => {
+  const conditions = { domain: 'full:example.test', ip: '192.0.2.0/24', port: '443' };
+  const original = table(
+    row(conditions, { applications: [process] }),
+    row(conditions, {
+      id: 'together',
+      targetMatch: 'all',
+      enabled: false,
+      applications: [process],
+    }),
+  );
+  delete original.tunAmbiguity;
+  const current = exportCompatibleRules(original, destinations);
+  const legacy = exportCompatibleRules(original, destinations, 'legacy');
+  const rows = JSON.parse(current.text);
+  const common = {
+    port: '443',
+    outboundTag: 'My server',
+    enabled: true,
+    type: 'field',
+    remarks: 'Work 🦊',
+  };
+  expect(rows.slice(0, 4)).toEqual([
+    { ...common, domain: ['full:example.test'] },
+    { ...common, ip: ['192.0.2.0/24'] },
+    { ...common, process: ['browser.exe'] },
+    {
+      ...common,
+      enabled: false,
+      domain: ['full:example.test'],
+      ip: ['192.0.2.0/24'],
+      process: ['browser.exe'],
+    },
+  ]);
+  expect(current.omitted).toEqual([]);
+  expect(JSON.parse(legacy.text)).toEqual([...rows.slice(0, 3), rows[4]]);
+  expect(legacy.omitted).toHaveLength(1);
+});
+
 it('skips incompatible AND rules and selector-only rules rather than weakening them', () => {
   const service = {
     kind: 'service',
@@ -201,7 +240,7 @@ it('skips incompatible AND rules and selector-only rules rather than weakening t
       },
     ),
   );
-  const result = exportCompatibleRules(original, destinations);
+  const result = exportCompatibleRules(original, destinations, 'legacy');
   expect(JSON.parse(result.text)).toEqual([
     {
       type: 'field',

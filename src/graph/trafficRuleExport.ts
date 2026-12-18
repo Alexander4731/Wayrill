@@ -5,6 +5,7 @@ import type { GraphState, RuleNode } from './types';
 import {
   captureRuleFields,
   effectiveRoutingFields,
+  fieldVariants,
   projectNativeRule,
   readRuleTable,
   tableSettings,
@@ -89,10 +90,11 @@ export interface CompatibleExport {
   omitted: string[];
 }
 
-/** Stock v2rayN ORs the destination/process fields and ANDs the common predicates. */
+/** Split alternatives in order so both generations keep the same common constraints. */
 export function exportCompatibleRules(
   table: RuleTable,
   destinations: Record<string, string>,
+  version: 'legacy' | 'current' = 'current',
 ): CompatibleExport {
   readRuleTable(tableSettings(table));
   const rows: Record<string, unknown>[] = [],
@@ -141,21 +143,21 @@ export function exportCompatibleRules(
           `${label}: omitted ${unavailable} Windows app, service or child-process selector(s).`,
         );
       }
-      if (rule.targetMatch === 'all' && activeTargets.length > 1)
-        throw new Error(
-          'requires destination/process conditions together; v2rayN treats them as alternatives',
-        );
+      if (version === 'legacy' && rule.targetMatch === 'all' && activeTargets.length > 1)
+        throw new Error('combined conditions require v2rayN 8.0.5 or later');
       const predicates = Object.fromEntries(
         Object.entries(fields).filter(([key]) => supported.has(key)),
       );
       if (!Object.keys(predicates).length) throw new Error('has no compatible conditions');
-      rows.push({
-        type: 'field',
-        ...predicates,
-        outboundTag: destination(rule.output),
-        enabled: rule.enabled,
-        remarks: rule.name,
-      });
+      const outboundTag = destination(rule.output);
+      for (const variant of fieldVariants(rule, predicates))
+        rows.push({
+          type: 'field',
+          ...variant,
+          outboundTag,
+          enabled: rule.enabled,
+          remarks: rule.name,
+        });
     } catch (error) {
       omitted.push(
         `${label}: skipped — ${error instanceof Error ? error.message : 'unsupported rule'}.`,

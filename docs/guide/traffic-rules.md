@@ -36,6 +36,19 @@ HTTPS connection commonly uses TCP and may be recognized as TLS. **No detected
 protocols selected means any protocol**. Name detection depends on the incoming
 traffic and cannot recover every encrypted name or protocol.
 
+### When a destination is a name
+
+With **Routing domain strategy** set to **IPIfNonMatch**, Wayrill first tries
+the information already available. If no rule matches, it can look up the
+destination and retry the filter's IP rules before taking **Unmatched traffic**.
+If the lookup fails, the filter keeps its configured fallback.
+
+For example, a rule for port 443 can send traffic to a second filter that
+blocks a specific subnet. A DNS lookup in that filter can select the subnet
+rule without changing the first filter's decision. An explicit match-all
+rule counts as a match. Use **Unmatched traffic** when you want IP rules to
+get a second chance.
+
 ## Test a rule before relying on it
 
 Suppose a browser should go Direct for an intranet domain and use a proxy elsewhere. Put the domain exception above the broad browser rule. If the rule should apply **only** when both the browser and the domain match, choose **AND**. With **OR**, all destinations visited by that browser and visits to the domain from any app can match.
@@ -74,6 +87,13 @@ The editor can import Wayrill or compatible v2rayN rules from a file or URL.
    keeps the existing default route.
 3. Accept the import and connect any new outputs. Check the graph before Apply.
 
+Wayrill reads the matching mode and final outbound from a versioned v2rayN
+profile. A copied list may lack that information. If a rule combines domain,
+IP or process conditions, choose the version that produced the list. In
+v2rayN 8.0.5 and later all populated categories must match. Earlier versions
+accept any one of them. Wayrill remembers your choice for an attached source.
+Appending or updating rules keeps the local **Unmatched traffic** output.
+
 An attached source can be refreshed with **Update from source**. User-added
 domain, IP and application entries, new rules and supported local changes survive
 merging and de-duplication. Customized rules that disappear from the provider are
@@ -98,6 +118,10 @@ Use the filter's **Export rules…** action and choose a format:
   such as Windows service selectors or child-process details. Outputs leading to
   Main, Direct and Block map to `proxy`, `direct` and `block`. Review other output
   names and supply matching resources and inbound tags in the receiving app.
+  Choose the receiving version. Alternatives become consecutive rules with
+  the same port and network constraints. Only the 8.0.5 and later format can
+  require a domain, IP and process together. The earlier format lists any
+  rules it has to omit before you save.
 
 Use [filter backups](backups.md) to move Traffic or DNS filters within Wayrill,
 including their supported dependencies.

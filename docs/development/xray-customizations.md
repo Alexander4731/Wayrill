@@ -15,7 +15,7 @@ notes record the state at the time of their review.
 | Standard executable | `xray.exe` runs the main graph when neither TUN adapter is active. It includes the shared patches and socket initializer. |
 | TUN-capable executable | `wayrill-tun.exe` adds TUN hooks and helper commands. It runs the restricted main graph with regular TUN, ICS TUN, or both. |
 | Shared FakeDNS authority | Separate restricted process running `wayrill-tun.exe wayrill-fakedns`; not a third independently maintained binary |
-| Patches | [Shared FakeDNS](../../service/xray-patches/shared-fakedns.patch), [uTLS handshake timeout](../../service/xray-patches/utls-handshake-timeout.patch), [resolver activity](../../service/xray-patches/resolver-activity.patch), [UDP association and datagram handling](../../service/xray-patches/udp-safety.patch), [Direct IPv6 route availability](../../service/xray-patches/direct-ipv6-route.patch) |
+| Patches | [Shared FakeDNS](../../service/xray-patches/shared-fakedns.patch), [uTLS handshake timeout](../../service/xray-patches/utls-handshake-timeout.patch), [resolver activity](../../service/xray-patches/resolver-activity.patch), [UDP association and datagram handling](../../service/xray-patches/udp-safety.patch), [Direct IPv6 route availability](../../service/xray-patches/direct-ipv6-route.patch), [filter fallback routing](../../service/xray-patches/routing-fallback.patch) |
 | Private worker patch | [Attributed UDP routing](../../service/xray-patches/tun-udp-routes.patch) |
 | Private worker patch | [TUN TCP lifetime](../../service/xray-patches/tun-tcp-lifetime.patch) |
 | Initializers and additions | [core-init](../../service/core-init), [core-control](../../service/core-control), [tun-core](../../service/tun-core) |
@@ -34,6 +34,25 @@ below also lists the Go files and hooks that the builder adds to the private
 worker.
 
 ## Active changes
+
+### IP retries in chained filters
+
+Both cores support a private `wayrillPath` field on generated routing rules.
+[The graph compiler](../../src/graph/routingTrace.ts) assigns a positive scope
+number followed by one decision per filter. Positive numbers identify explicit
+branches and zero represents **Unmatched traffic**. The path travels with the
+rule through configuration loading, instrumentation and RoutingService reloads.
+It is independent of mutable rule tags and array positions.
+
+Under `IPIfNonMatch`, a first-pass match through an unmatched output permits a
+retry of earlier destination-IP rules. At the first different decision, the
+selected path must have taken the unmatched output. This keeps a child lookup
+inside the branch selected by its parent. A failed lookup keeps the original
+route. DNS requests marked to skip resolution never initiate another lookup.
+Native rules without a filter path retain upstream behavior. The tests exercise a
+protobuf reload and the graph integration suite uses offline DNS answers.
+
+### Routing observations
 
 The service also instruments its runtime configuration using upstream `ruleTag`
 and dispatcher Info logs, in [routing_log.rs](../../service/daemon/src/routing_log.rs).

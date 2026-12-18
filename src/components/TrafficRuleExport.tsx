@@ -25,6 +25,7 @@ export default function TrafficRuleExport({
     [problem, setProblem] = useState(''),
     [busy, setBusy] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
+  const compatible = format !== 'wayrill';
   const resolved = Object.fromEntries(
     table.outputs.map((output) => {
       const mapping = compatibleOutput(table, graph, node, output.id);
@@ -37,7 +38,12 @@ export default function TrafficRuleExport({
     omitted: string[] = [];
   try {
     if (format === 'wayrill') text = exportWayrillRules(table, node.data.label, embedOverrides);
-    else ({ text, count, omitted } = exportCompatibleRules(table, resolved));
+    else
+      ({ text, count, omitted } = exportCompatibleRules(
+        table,
+        resolved,
+        format === 'legacy' ? 'legacy' : 'current',
+      ));
   } catch (issue) {
     error = issue instanceof Error ? issue.message : 'Could not export rules.';
   }
@@ -73,15 +79,16 @@ export default function TrafficRuleExport({
           }}
         >
           <option value="wayrill">Wayrill</option>
-          <option value="v2rayn">Compatible v2rayN</option>
+          <option value="v2rayn">Compatible v2rayN · 8.0.5 and later</option>
+          <option value="legacy">Compatible v2rayN · earlier versions</option>
         </select>
       </label>
       {table.source && (
         <label className="check-control">
           <input
             type="checkbox"
-            checked={format === 'v2rayn' || embedOverrides}
-            disabled={busy || format === 'v2rayn'}
+            checked={compatible || embedOverrides}
+            disabled={busy || compatible}
             onChange={(event) => setEmbedOverrides(event.target.checked)}
           />
           Embed overrides
@@ -90,7 +97,7 @@ export default function TrafficRuleExport({
       {format === 'wayrill' && table.source && !embedOverrides && (
         <p className="field-help">Includes the source location and local overrides.</p>
       )}
-      {format === 'v2rayn' && (
+      {compatible && (
         <>
           <p className="field-help">
             Use proxy, direct, block, or an outbound name that exists in v2rayN. Referenced inbound

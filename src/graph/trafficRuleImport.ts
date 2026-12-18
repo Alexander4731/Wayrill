@@ -21,6 +21,8 @@ import {
 
 export interface ImportedTrafficRules {
   format?: 'wayrill';
+  v2rayNMatch?: RuleSource['v2rayNMatch'];
+  unversioned?: 'simple' | 'combined';
   rules: (Omit<TableRule, 'id'> & { sourceId?: string; sourceName?: boolean })[];
   source?: RuleSource;
   roles: { id: string; name: string; tag: string; kind: 'outbound' | 'balancer' }[];
@@ -164,7 +166,30 @@ function blockFields(raw: unknown, label: string) {
   return { conditions, applications, enabled: boolean(block.enabled, true, label) };
 }
 
-/** v2rayN lists use destination/application OR; native Xray routing objects use AND. */
+function outputRole(
+  result: ImportedTrafficRules,
+  tag: string,
+  label: string,
+  kind: 'outbound' | 'balancer' = 'outbound',
+) {
+  if (!tag.trim() || tag.length > 256 || [...tag].some((character) => character.charCodeAt(0) < 32))
+    throw new Error(`${label}: missing or invalid destination tag.`);
+  const id = `${kind}:${tag}`;
+  if (!result.roles.some((r) => r.id === id))
+    result.roles.push({ id, tag, kind, name: boundedText(tag, 64) });
+  return id;
+}
+
+/** Only unversioned lists can be reinterpreted. A profile's RuleVersion wins on refresh. */
+export function selectV2rayNMatch(source: ImportedTrafficRules, match: RuleSource['v2rayNMatch']) {
+  if (!source.unversioned || !match || source.v2rayNMatch === match) return source;
+  return {
+    ...source,
+    v2rayNMatch: match,
+    rules: source.rules.map((row) => ({ ...row, targetMatch: match })),
+  };
+}
+
 export function parseTrafficRules(textValue: string): ImportedTrafficRules {
   const parsed = parseXrayJson(textValue);
   if (jsonRecord(parsed) && parsed.format === trafficRulesFormat) {
@@ -184,11 +209,13 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
   }
   let rawRules: unknown = parsed,
     native = false,
+    version: 0 | 1 | undefined,
+    finalTag: string | undefined,
     domainStrategy: unknown;
   if (jsonRecord(parsed)) {
     const root = names(
       parsed,
-      ['routing', 'rules', 'ruleSet', 'domainStrategy'],
+      ['routing', 'rules', 'ruleSet', 'domainStrategy', 'ruleVersion', 'finalOutboundTag'],
       'Routing document',
     );
     let section = root;
@@ -196,16 +223,22 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
       section = names(root.routing, ['rules', 'domainStrategy'], 'Routing');
       native = true;
     }
-    if (section.ruleSet !== undefined)
+    if (!native && section.ruleSet !== undefined) {
+      if (section.ruleVersion != null) {
+        if (section.ruleVersion !== 0 && section.ruleVersion !== 1)
+          throw new Error('Unsupported v2rayN RuleVersion. Wayrill supports versions 0 and 1.');
+        version = section.ruleVersion;
+      }
+      finalTag = text(section.finalOutboundTag, 'Final outbound tag');
       rawRules =
         typeof section.ruleSet === 'string' ? parseXrayJson(section.ruleSet) : section.ruleSet;
-    else {
+    } else {
       rawRules = section.rules;
       native = true;
     }
-    domainStrategy = section.domainStrategy;
+    domainStrategy = !native && section.domainStrategy === '' ? undefined : section.domainStrategy;
   }
-  if (!jsonArray(rawRules) || !rawRules.length)
+  if (!jsonArray(rawRules) || (!rawRules.length && !finalTag))
     throw new Error('Choose a v2rayN rule list, RuleSet export or Xray routing object.');
   // A stock export can include 128 ordered rules plus a final catch-all.
   if (rawRules.length > 129) throw new Error('A traffic filter import supports at most 128 rules.');
@@ -219,6 +252,8 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
     roles: [],
     notes: [],
     sourceRules: rawRules.length,
+    v2rayNMatch: version === 1 ? 'all' : version === 0 ? 'any' : undefined,
+    unversioned: !native && version === undefined ? 'simple' : undefined,
     ...(domainStrategy ? { domainStrategy: jsonText(domainStrategy) } : {}),
   };
   let skippedDns = 0;
@@ -239,16 +274,7 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
       balancer = text(row.balancerTag, `${label} balancer tag`);
     if (outbound && balancer) throw new Error(`${label}: choose one destination type.`);
     const tag = balancer || outbound || (native ? '' : 'proxy');
-    if (
-      !tag.trim() ||
-      tag.length > 256 ||
-      [...tag].some((character) => character.charCodeAt(0) < 32)
-    )
-      throw new Error(`${label}: missing or invalid destination tag.`);
-    const kind = balancer ? 'balancer' : 'outbound',
-      output = `${kind}:${tag}`;
-    if (!result.roles.some((r) => r.id === output))
-      result.roles.push({ id: output, tag, kind, name: boundedText(tag, 64) });
+    const output = outputRole(result, tag, label, balancer ? 'balancer' : 'outbound');
     let conditions: Record<string, string> = {},
       applications: ApplicationSelector[] | undefined;
     let enabled = boolean(row.enabled, true, `${label} enabled`);
@@ -284,17 +310,28 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
     if (Object.values(conditions).some((v) => v.length > 16384))
       throw new Error(`${label}: a condition exceeds 16,384 characters.`);
     const active = Object.entries(conditions).filter(([, v]) => v.trim());
+    if (result.unversioned === 'simple') {
+      const categories = [
+        conditions.domain?.trim(),
+        conditions.ip?.trim(),
+        conditions.process?.trim() || applications?.some((app) => app.enabled),
+      ];
+      if (categories.filter(Boolean).length > 1) result.unversioned = 'combined';
+    }
     const matchAll =
       !applications?.length &&
       active.every(
-        ([k, v]) => (k === 'port' && v === '0-65535') || (k === 'network' && v === 'tcp,udp'),
+        ([k, v]) =>
+          (k === 'port' && (v === '0-65535' || v === '1-65535')) ||
+          (k === 'network' && v === 'tcp,udp') ||
+          (!native && k === 'ip' && (v === '0.0.0.0/0\n::/0' || v === '::/0\n0.0.0.0/0')),
       );
     const rule: ImportedTrafficRules['rules'][number] = {
       name: boundedText(text(row.remarks, `${label} name`).trim(), 128) || label,
       enabled,
       output,
       conditions,
-      targetMatch: native ? 'all' : 'any',
+      targetMatch: native ? 'all' : (result.v2rayNMatch ?? 'any'),
       matchAll,
       ...(applications?.length ? { applications } : {}),
       ...(typeof row.id === 'string' && row.id.trim()
@@ -312,13 +349,16 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
     }
     result.rules.push(rule);
   }
-  if (!result.rules.length) throw new Error('This file contains no traffic routing rules.');
+  if (!result.rules.length && !finalTag)
+    throw new Error('This file contains no traffic routing rules.');
   let last = result.rules.length - 1;
   while (last >= 0 && !result.rules[last].enabled) last--;
-  if (last >= 0 && result.rules[last].matchAll) {
+  if (!native && last >= 0 && result.rules[last].matchAll) {
     result.defaultOutput = result.rules[last].output;
     result.rules.splice(last, 1);
     result.notes.push('Final catch-all moved to Unmatched traffic.');
+  } else if (finalTag !== undefined) {
+    result.defaultOutput = outputRole(result, finalTag || 'proxy', 'Final outbound tag');
   } else result.notes.push('No final catch-all: the current Unmatched traffic output is kept.');
   if (result.rules.length > 128)
     throw new Error('A traffic filter import supports at most 128 rules.');

@@ -30,6 +30,8 @@ export interface RuleSource {
   viaWayrill: boolean;
   updatedAt: string;
   bindings: Record<string, string>;
+  /** v2rayN clipboard and URL lists need not carry the profile's RuleVersion. */
+  v2rayNMatch?: 'any' | 'all';
 }
 const text = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length <= max && !value.includes('\0');
@@ -46,6 +48,7 @@ export function validateRuleSource(raw: unknown): RuleSource {
     typeof raw.viaWayrill !== 'boolean' ||
     !text(raw.updatedAt, 64) ||
     !Number.isFinite(Date.parse(raw.updatedAt)) ||
+    (raw.v2rayNMatch !== undefined && raw.v2rayNMatch !== 'any' && raw.v2rayNMatch !== 'all') ||
     !jsonRecord(raw.bindings) ||
     Object.keys(raw.bindings).length > 128 ||
     Object.entries(raw.bindings).some(([key, value]) => !text(key, 512) || !text(value, 128))

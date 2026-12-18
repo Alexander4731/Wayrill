@@ -10,6 +10,9 @@ import (
 
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/app/router/command"
+	"github.com/xtls/xray-core/common/log"
+	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -17,6 +20,19 @@ import (
 type scenario struct {
 	Routing conf.RouterConfig
 	Flows   []json.RawMessage
+	Answers answers
+}
+
+type answers map[string][]net.IP
+
+func (answers) Type() any    { return dns.ClientType() }
+func (answers) Start() error { return nil }
+func (answers) Close() error { return nil }
+func (a answers) LookupIP(domain string, _ dns.IPOption) ([]net.IP, uint32, error) {
+	if len(a[domain]) == 0 {
+		return nil, 0, dns.ErrEmptyResponse
+	}
+	return a[domain], 60, nil
 }
 
 func routes(input scenario) ([]string, error) {
@@ -24,10 +40,8 @@ func routes(input scenario) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	// These scenarios exercise pure routing decisions, without resolver, policy
-	// providers or dispatch. Reject accidental dependencies instead of testing a
-	// silently modified configuration or accessing the network.
-	if config.DomainStrategy != router.Config_AsIs || config.Script != "" || len(config.BalancingRule) != 0 {
+	// DNS is available only through explicitly supplied offline fixtures.
+	if (config.DomainStrategy != router.Config_AsIs && input.Answers == nil) || config.Script != "" || len(config.BalancingRule) != 0 {
 		return nil, fmt.Errorf("fixture requires routing providers")
 	}
 	for _, rule := range config.Rule {
@@ -36,7 +50,7 @@ func routes(input scenario) ([]string, error) {
 		}
 	}
 	r := new(router.Router)
-	if err := r.Init(context.Background(), config, nil, nil, nil); err != nil {
+	if err := r.Init(context.Background(), config, input.Answers, nil, nil); err != nil {
 		return nil, err
 	}
 	defer r.Close()
@@ -72,7 +86,14 @@ func run() error {
 	return json.NewEncoder(os.Stdout).Encode(results)
 }
 
+// Xray reports negative DNS answers on stdout by default. Keep the result
+// channel strictly JSON and retain the diagnostic messages in the test log.
+type diagnosticLog struct{}
+
+func (diagnosticLog) Handle(msg log.Message) { fmt.Fprintln(os.Stderr, msg) }
+
 func main() {
+	log.RegisterHandler(diagnosticLog{})
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

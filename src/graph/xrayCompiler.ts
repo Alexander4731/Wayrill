@@ -10,6 +10,7 @@ import { captureRuleVariants, hasCaptureOnlyApplications } from './rules';
 import { compileCaptureRouting } from './capture';
 import { allOutboundNodes } from './nativePool';
 import { routingPaths, RoutingPathError } from './routingPaths';
+import { markIPFallbacks } from './routingTrace';
 import { LIMITS, CONFIG_LIMIT_LABEL, OUTBOUND_LIMIT_LABEL } from '../limits';
 import {
   compileFakeDnsPools,
@@ -595,6 +596,7 @@ export function compileXrayGraph(
   }
   sharedConfigRules(graph, config);
   const capture = compileCaptureRouting(graph, config);
+  if (runtimeNat) markIPFallbacks(routing);
   checkJson(config);
   if (new TextEncoder().encode(JSON.stringify(config)).length > LIMITS.configBytes)
     throw new Error(`The exported configuration exceeds ${CONFIG_LIMIT_LABEL}.`);

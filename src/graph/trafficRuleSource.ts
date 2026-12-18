@@ -13,7 +13,11 @@ import {
   type TableRule,
   type RuleTable,
 } from './rules';
-import { importTrafficRules, type ImportedTrafficRules } from './trafficRuleImport';
+import {
+  importTrafficRules,
+  selectV2rayNMatch,
+  type ImportedTrafficRules,
+} from './trafficRuleImport';
 import { bindOutputs, type PresetBindings, type PresetMode } from './routingPresets';
 import type { RuleEdits, SourceRule, SourceRow, RuleSource } from './ruleSourceModel';
 import type { RuleNodeData } from './types';
@@ -255,7 +259,13 @@ export function attachTrafficSource(
   return validate({
     ...imported,
     rules,
-    source: { ...location, version: 1, bindings: mapped, updatedAt: new Date().toISOString() },
+    source: {
+      ...location,
+      version: 1,
+      bindings: mapped,
+      updatedAt: new Date().toISOString(),
+      v2rayNMatch: parsed.v2rayNMatch,
+    },
   });
 }
 export function refreshTrafficSource(
@@ -264,6 +274,7 @@ export function refreshTrafficSource(
   bindings: PresetBindings = {},
 ): RuleTable {
   if (!table.source) throw new Error('Choose a filter source first.');
+  parsed = selectV2rayNMatch(parsed, parsed.v2rayNMatch ?? table.source.v2rayNMatch);
   checkIdentities(parsed);
   const resolved = { ...table.source.bindings, ...bindings };
   const roles = parsed.roles.filter((r) => parsed.rules.some((row) => row.output === r.id));
@@ -326,6 +337,7 @@ export function refreshTrafficSource(
     rules,
     source: {
       ...table.source,
+      v2rayNMatch: parsed.v2rayNMatch ?? table.source.v2rayNMatch,
       bindings: Object.fromEntries(
         Object.entries(resolved).filter(([role]) => rolesInUse.has(role)),
       ),

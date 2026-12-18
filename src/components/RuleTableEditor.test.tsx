@@ -32,6 +32,45 @@ const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
     (b) => b.getAttribute('aria-label') === name || b.textContent?.trim() === name,
   )!;
+it('requires a matching choice for combined v2rayN lists and saves that choice with the source', async () => {
+  const graph = createRoutingExample();
+  const node = graph.nodes.find((n) => n.id === 'routes')!;
+  const apply = vi.fn();
+  await act(() =>
+    root.render(<RuleTableEditor node={node} graph={graph} onApply={apply} onClose={vi.fn()} />),
+  );
+  await act(() => button('Import').click());
+  const file = host.querySelector<HTMLInputElement>('input[type=file]')!;
+  const data = JSON.stringify([
+    { domain: ['full:example.test'], ip: ['192.0.2.0/24'], outboundTag: 'direct' },
+  ]);
+  Object.defineProperty(file, 'files', {
+    value: [
+      {
+        name: 'rules.json',
+        size: data.length,
+        arrayBuffer: async () => new TextEncoder().encode(data).buffer,
+      },
+    ],
+  });
+  await act(async () => {
+    file.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(button('Import rules').disabled).toBe(true);
+  const choice = host
+    .querySelector<HTMLOptionElement>('.traffic-rule-import option[value="all"]')!
+    .closest('select')!;
+  await act(() => {
+    choice.value = 'all';
+    choice.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(host.querySelector('.preset-preview')?.textContent).toContain(' AND ');
+  await act(() => button('Import rules').click());
+  await act(() => button('Apply changes').click());
+  const saved = readRuleTable(apply.mock.calls[0][1].settings);
+  expect(saved.rules[0].targetMatch).toBe('all');
+  expect(saved.source?.v2rayNMatch).toBe('all');
+});
 it('offers editable-source or embedded export and fixes Main/Direct/Block compatible mappings', async () => {
   const graph = createRoutingExample();
   graph.mainOutboundId = 'preferred';

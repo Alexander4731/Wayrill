@@ -7,6 +7,7 @@ import {
 } from '../graph/trafficRuleSource';
 import {
   parseTrafficRules,
+  selectV2rayNMatch,
   importTrafficRules,
   trafficImportBase,
   rolesForTrafficImport,
@@ -71,6 +72,7 @@ export default function TrafficRuleImport({
       : undefined) ??
     (fixedOutputs ? '' : newPresetOutput);
   const roles = source ? rolesForTrafficImport(source, refresh ? 'append' : mode) : [];
+  const needsMatch = source?.unversioned === 'combined' && !source.v2rayNMatch;
   const resolved = Object.fromEntries(
     roles.map((r) => {
       const saved = refresh ? table.source?.bindings[r.id] : undefined;
@@ -89,7 +91,7 @@ export default function TrafficRuleImport({
         onDetach={() => onImport(detachTrafficSource(table), null)}
         onLoad={(text, name, location, refresh) => {
           const parsed = parseTrafficRules(text);
-          setSource(parsed);
+          setSource(refresh ? selectV2rayNMatch(parsed, table.source?.v2rayNMatch) : parsed);
           setSourceName(name);
           setLocation(location);
           setRefresh(refresh);
@@ -107,6 +109,23 @@ export default function TrafficRuleImport({
           <h3 ref={reviewTitle} tabIndex={-1}>
             {sourceName} · {source.sourceRules} source rules
           </h3>
+          {source.unversioned === 'combined' && (
+            <label className="editor-field">
+              <span>How should combined domain, IP and process conditions match?</span>
+              <select
+                value={source.v2rayNMatch ?? ''}
+                onChange={(event) =>
+                  setSource(selectV2rayNMatch(source, event.target.value === 'all' ? 'all' : 'any'))
+                }
+              >
+                <option value="" disabled>
+                  Choose the source version
+                </option>
+                <option value="all">v2rayN 8.0.5 and later · require all categories</option>
+                <option value="any">Earlier v2rayN · match any category</option>
+              </select>
+            </label>
+          )}
           {!refresh && (
             <label className="editor-field">
               <span>Import mode</span>
@@ -133,7 +152,7 @@ export default function TrafficRuleImport({
           )}
           <button
             className="primary-button preset-import-button"
-            disabled={Object.values(resolved).includes('')}
+            disabled={Object.values(resolved).includes('') || needsMatch}
             onClick={() => {
               try {
                 const base = trafficImportBase(
@@ -202,22 +221,24 @@ export default function TrafficRuleImport({
               Set graph routing domain strategy to {source.domainStrategy}
             </label>
           )}
-          <div className="preset-preview" aria-label="Imported rule preview">
-            <ol>
-              {source.rules.map((r, i) => (
-                <li key={i}>
-                  <strong>
-                    {r.name}
-                    {r.enabled ? '' : ' (disabled)'}
-                  </strong>
-                  <span>
-                    {source.roles.find((o) => o.id === r.output)?.name} ·{' '}
-                    {ruleConditionSummary({ ...r, id: `preview-${i}` })}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
+          {!needsMatch && (
+            <div className="preset-preview" aria-label="Imported rule preview">
+              <ol>
+                {source.rules.map((r, i) => (
+                  <li key={i}>
+                    <strong>
+                      {r.name}
+                      {r.enabled ? '' : ' (disabled)'}
+                    </strong>
+                    <span>
+                      {source.roles.find((o) => o.id === r.output)?.name} ·{' '}
+                      {ruleConditionSummary({ ...r, id: `preview-${i}` })}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           <p className="field-help">
             Unmatched traffic →{' '}
             {!refresh && mode === 'replace' && source.defaultOutput

@@ -11,6 +11,11 @@ import {
   routingBaseConfig,
 } from '../test/routingScenarios';
 import { compileRuntimeGraph } from './runtime';
+import { createTrafficExample } from './example';
+import { enableDefaults } from './defaults';
+import { makeNode } from './catalog';
+import { readRuleTable, tableSettings, type TableRule } from './rules';
+import { importTrafficRules, parseTrafficRules } from './trafficRuleImport';
 import { parseGraph, serializeGraph } from './model';
 import {
   parseGraph as parseAquiferGraph,
@@ -33,9 +38,157 @@ function ipBytes(ip: string) {
   ).toString('base64');
 }
 
-it('agrees with Xray TestRoute for generated graph paths and imported native predicates', () => {
+function testRoutes(name: string, scenarios: unknown[]) {
   const oracle = process.env.WAYRILL_ROUTING_TEST_EXE;
   if (!oracle) throw new Error('Run npm run test:core to build the routing oracle.');
+  const input = JSON.stringify(scenarios);
+  const file = join(fixtureDir, name + '.json');
+  writeFileSync(file, input);
+  const result = spawnSync(oracle, [], {
+    input,
+    encoding: 'utf8',
+    timeout: 20000,
+    windowsHide: true,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  writeFileSync(file + '.log', `${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as string[][];
+}
+
+it('retries only the unmatched filter and retains its own fallback on DNS failure', () => {
+  const graph = enableDefaults(createTrafficExample());
+  graph.defaults!.settings.routingDomainStrategy = 'IPIfNonMatch';
+  const root = graph.nodes.find((n) => n.id === 'routes')!;
+  const child = makeNode('routing-filter', { x: 0, y: 0 }, 'child');
+  graph.nodes.push(child);
+  const table = readRuleTable(root.data.settings);
+  const row = (id: string, conditions: TableRule['conditions'], output: string): TableRule => ({
+    id,
+    name: id,
+    conditions,
+    output,
+    enabled: true,
+    matchAll: false,
+  });
+  Object.assign(
+    root.data.settings,
+    tableSettings({
+      ...table,
+      rules: [
+        row('ip', { ip: '192.0.2.0/24' }, 'blocked'),
+        row('web', { port: '443' }, 'preferred'),
+      ],
+      defaultOutput: 'direct',
+    }),
+  );
+  Object.assign(
+    child.data.settings,
+    tableSettings({
+      ...table,
+      rules: [
+        row('ip6', { ip: '2001:db8::/32' }, 'direct'),
+        row('known', { domain: 'full:known.test' }, 'blocked'),
+      ],
+      defaultOutput: 'preferred',
+    }),
+  );
+  for (const edge of graph.edges.filter((e) => e.source === root.id))
+    graph.edges.push({ ...edge, source: child.id, id: 'child-' + edge.id });
+  graph.edges.find((e) => e.id === 'routes-vless')!.target = child.id;
+  graph.edges.find((e) => e.id === 'http-data')!.target = child.id;
+  const flow = (TargetDomain: string, TargetPort = 443, InboundTag = 'local-socks') => ({
+    TargetDomain,
+    TargetPort,
+    InboundTag,
+    Network: 'TCP',
+  });
+  const flows = [
+    flow('parent.test', 80),
+    flow('parent.test'),
+    flow('unknown.test', 80),
+    flow('unknown.test'),
+    flow('child.test'),
+    flow('known.test'),
+    flow('child.test', 80, 'local-http'),
+    { ...flow('', 80), TargetIPs: [ipBytes('192.0.2.1')] },
+  ];
+  const answers = {
+    'parent.test': ['192.0.2.1'],
+    'child.test': ['2001:db8::1'],
+    'known.test': ['2001:db8::1'],
+  };
+  const { routing } = compileRuntimeGraph(graph).config;
+  expect(testRoutes('filter-fallbacks', [{ routing, flows, answers }])).toEqual([
+    ['block', 'preferred', 'direct', 'preferred', 'direct', 'block', 'direct', 'block'],
+  ]);
+
+  // The same child can also be the parent's default. Retry the parent first,
+  // then honor an explicit child match before considering the child's IP rules.
+  root.data.settings.defaultOutput = 'preferred';
+  const chained = compileRuntimeGraph(graph).config.routing;
+  expect(
+    testRoutes('chained-defaults', [
+      {
+        routing: chained,
+        answers,
+        flows: ['parent.test', 'known.test', 'child.test', 'unknown.test'].map((name) =>
+          flow(name, 80),
+        ),
+      },
+    ]),
+  ).toEqual([['block', 'block', 'direct', 'preferred']]);
+});
+
+it('routes v2rayN profiles using their own match semantics and final outbound', () => {
+  const graph = enableDefaults(createTrafficExample());
+  const node = graph.nodes.find((n) => n.id === 'routes')!;
+  const table = readRuleTable(node.data.settings);
+  const flow = (TargetDomain: string) => ({
+    TargetDomain,
+    InboundTag: 'local-http',
+    Network: 'TCP',
+    TargetPort: 443,
+  });
+  const flows = ['both.test', 'name.test', 'address.test', 'neither.test'].map(flow);
+  const answers = {
+    'both.test': ['192.0.2.1'],
+    'name.test': ['203.0.113.1'],
+    'address.test': ['192.0.2.1'],
+  };
+  const cases = [0, 1].map((RuleVersion) => {
+    const source = parseTrafficRules(
+      JSON.stringify({
+        RuleVersion,
+        DomainStrategy: 'IPIfNonMatch',
+        FinalOutboundTag: 'block',
+        RuleSet: JSON.stringify([
+          {
+            Domain: ['full:both.test', 'full:name.test'],
+            Ip: ['192.0.2.0/24'],
+            OutboundTag: 'direct',
+          },
+        ]),
+      }),
+    );
+    graph.defaults!.settings.routingDomainStrategy = source.domainStrategy!;
+    const imported = importTrafficRules(
+      table,
+      source,
+      { 'outbound:direct': 'direct', 'outbound:block': 'blocked' },
+      'replace',
+    );
+    Object.assign(node.data.settings, tableSettings(imported));
+    return { routing: compileRuntimeGraph(graph).config.routing, flows, answers };
+  });
+  expect(testRoutes('v2rayn-versions', cases)).toEqual([
+    ['direct', 'direct', 'direct', 'block'],
+    ['direct', 'block', 'block', 'block'],
+  ]);
+});
+
+it('agrees with Xray TestRoute for generated graph paths and imported native predicates', () => {
   const graphs = [false, true].flatMap((native) =>
     routingSeeds.map((seed) => routingScenario(seed, native)),
   );
@@ -81,20 +234,10 @@ it('agrees with Xray TestRoute for generated graph paths and imported native pre
     TargetIPs: [ipBytes(p.ip!)],
     SourceIPs: [ipBytes(p.sourceIP!)],
   }));
-  const input = JSON.stringify(cases.map(({ routing }) => ({ routing, flows })));
-  const file = join(fixtureDir, 'routing-decisions.json');
-  writeFileSync(file, input);
-  const result = spawnSync(oracle, [], {
-    input,
-    encoding: 'utf8',
-    timeout: 20000,
-    windowsHide: true,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  writeFileSync(file + '.log', `${result.stdout ?? ''}\n${result.stderr ?? ''}`);
-  expect(result.error).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
-  const actual = JSON.parse(result.stdout) as string[][];
+  const actual = testRoutes(
+    'routing-decisions',
+    cases.map(({ routing }) => ({ routing, flows })),
+  );
   expect(actual).toHaveLength(cases.length);
   for (const [index, { graph, app }] of cases.entries()) {
     expect(actual[index]).toHaveLength(packets.length);

@@ -533,7 +533,7 @@ export function routingRuleVariants(rule: TableRule): Record<string, unknown>[] 
   return fieldVariants(rule, routingRuleFields(rule));
 }
 
-function fieldVariants(
+export function fieldVariants(
   rule: TableRule,
   fields: Record<string, unknown>,
 ): Record<string, unknown>[] {

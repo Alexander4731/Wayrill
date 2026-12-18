@@ -62,6 +62,54 @@ describe('v2rayN traffic import', () => {
       { domain: ['a.example'], ip: ['192.0.2.1'], port: '443' },
     ]);
   });
+  it('uses the profile version and maps FinalOutboundTag only when replacing the filter', () => {
+    const rows = [
+      {
+        Domain: ['full:example.test'],
+        Ip: ['192.0.2.0/24'],
+        Process: ['app.exe'],
+        Port: '443',
+        OutboundTag: 'direct',
+      },
+    ];
+    const modern = parse({
+      RuleVersion: 1,
+      RuleSet: JSON.stringify(rows),
+      FinalOutboundTag: 'block',
+      DomainStrategy: 'IPIfNonMatch',
+    });
+    const legacy = parse({ ruleVersion: 0, ruleSet: rows, finalOutboundTag: 'block' });
+    const next = importTrafficRules(table, modern, bindings, 'replace');
+    expect(modern.domainStrategy).toBe('IPIfNonMatch');
+    expect(modern.unversioned).toBeUndefined();
+    expect(next.defaultOutput).toBe('block');
+    expect(routingRuleVariants(next.rules[0])).toEqual([
+      {
+        domain: ['full:example.test'],
+        ip: ['192.0.2.0/24'],
+        process: ['app.exe'],
+        port: '443',
+      },
+    ]);
+    expect(
+      routingRuleVariants(importTrafficRules(table, legacy, bindings, 'replace').rules[0]),
+    ).toEqual([
+      { domain: ['full:example.test'], port: '443' },
+      { ip: ['192.0.2.0/24'], port: '443' },
+      { process: ['app.exe'], port: '443' },
+    ]);
+    expect(
+      importTrafficRules(table, modern, { 'outbound:direct': 'direct' }, 'append').defaultOutput,
+    ).toBe('proxy');
+    expect(parse({ RuleVersion: 1, RuleSet: [], FinalOutboundTag: 'block' }).defaultOutput).toBe(
+      'outbound:block',
+    );
+    expect(parse({ RuleVersion: 1, RuleSet: rows, FinalOutboundTag: '' }).defaultOutput).toBe(
+      'outbound:proxy',
+    );
+    expect(() => parse({ RuleSet: '[]' })).toThrow('RuleSet');
+    expect(() => parse({ RuleVersion: 2, RuleSet: rows })).toThrow('RuleVersion');
+  });
   it('does not broaden empty or comment-only legacy destination rules', () => {
     const source = parse([
       { domain: ['# ignored'], port: '443', outboundTag: 'direct' },

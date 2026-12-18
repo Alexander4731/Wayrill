@@ -2,7 +2,7 @@
   "xray": {
     "version": "26.11.9",
     "prerelease": false,
-    "executableSha256": "23787D6BB3D15806A41511A8D37FDA18A416B609601920935093AA0FF19C10AE",
+    "executableSha256": "A1E12789A3697106634E5C31540F048BB0230DC336999BFD6BC52A000C1404BE",
     "license": "MPL-2.0",
     "release": "https://github.com/XTLS/Xray-core/releases/tag/v26.11.9",
     "sourceCommit": "676eaf66f8f05d4d558ee7a74b4736623d3feeb9",
@@ -20,6 +20,8 @@
       "udpSafetyPatchSha256": "8BB06B0C5C3397E3A155FEFB22CA74907F8506031BDA3E40732B5930639143C7",
       "directIPv6RoutePatch": "service/xray-patches/direct-ipv6-route.patch",
       "directIPv6RoutePatchSha256": "74CA9F18BBDFD1BDD5CEFA6D4DE8DE07183BCDDE95B52E058F981FC8474F4E12",
+      "routingFallbackPatch": "service/xray-patches/routing-fallback.patch",
+      "routingFallbackPatchSha256": "C414F2817A930F4A0E14EE1C49B1867347E73442E2BB5F48C628601D33F40D1E",
       "tunUdpRoutesPatch": "service/xray-patches/tun-udp-routes.patch",
       "tunUdpRoutesPatchSha256": "85B6BA7F4D9215E187EB40DA7277E465C0912E25B0AC31E7F6673A8D664505BA",
       "tunTcpLifetimePatch": "service/xray-patches/tun-tcp-lifetime.patch",

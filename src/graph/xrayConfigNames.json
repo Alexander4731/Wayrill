@@ -3,7 +3,7 @@
   "core": {
     "version": "26.11.9",
     "sourceCommit": "676eaf66f8f05d4d558ee7a74b4736623d3feeb9",
-    "executableSha256": "23787D6BB3D15806A41511A8D37FDA18A416B609601920935093AA0FF19C10AE"
+    "executableSha256": "A1E12789A3697106634E5C31540F048BB0230DC336999BFD6BC52A000C1404BE"
   },
   "protocolSchemaSha256": "5fb833259c95549dc7dad1404eff2b9f9c3e109c9a7ef5060321c1e5bf93ee4f",
   "sourceFiles": {
@@ -25,7 +25,7 @@
     "infra/conf/observatory.go": "995d61068bded0d9f3cc1352a5daae2ce85dc5bcef77e0102ae49293416e46e1",
     "infra/conf/policy.go": "15149213dabbe9da4644327db349ae3af1b431604aea564793089c90b8716893",
     "infra/conf/reverse.go": "2a1520c443ce0ccf6cb408e92530867d1ceef8115ad38f6358afeaa60f1b0682",
-    "infra/conf/router.go": "90382327e3c2e6d70768c11f836df12082727a37b84e56966f71798835b031a2",
+    "infra/conf/router.go": "abb2d76c99ccbf94c2c77024ae88e0fad792783da18393cd02097a30f15f69fc",
     "infra/conf/router_strategy.go": "e9354d6a2ad7d7d1d548009c8d50a286fdbdb462fd6979a673897ddcb632decc",
     "infra/conf/shadowsocks.go": "8f14e3b3a925ca0f16d5ed8b83e38be526c30234803bd75ade6806daeab0bad6",
     "infra/conf/socks.go": "487ef1e587b0cfbb2f9cde8ab71f28922acf5bfa95719e5d24b8c5d2be9063a5",
@@ -603,7 +603,8 @@
       "localPort": "*PortList",
       "process": "*StringList",
       "localOS": "*StringList",
-      "webhook": "*WebhookRuleConfig"
+      "webhook": "*WebhookRuleConfig",
+      "wayrillPath": "[]uint32"
     },
     "Realm": {
       "url": "string",
