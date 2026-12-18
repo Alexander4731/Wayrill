@@ -80,17 +80,20 @@ function Read-WayrillResourceChecksum([string]$Text,[string]$Asset) {
     return $Matches.hash
 }
 
-function Save-WayrillInstallerResources($Dependencies,[int]$Mask,[string]$Destination) {
-    $plan=@(Get-WayrillInstallerResourcePlan $Dependencies $Mask)
-    if (-not $plan.Count) { return }
-    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
-    if ((Get-Item -LiteralPath $Destination -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Resource staging directory is a reparse point.' }
-    $releases=@{}
-    foreach ($entry in $plan) {
-        # Resolve once per provider so GeoIP, GeoSite and their checksums belong
-        # to one current release, even if upstream publishes during the download.
-        if (-not $releases.ContainsKey($entry.repository)) { $releases[$entry.repository]=Get-WayrillLatestResourceRelease $entry.repository }
-        $url=$releases[$entry.repository]+'/'+$entry.asset
+# A provider can publish a release before uploading its assets. Only missing
+# files justify looking back. The caller still verifies the selected files.
+function Find-WayrillResourceRelease($Releases,[string[]]$Required) {
+    foreach ($release in $Releases) {
+        if ($release.draft -or $release.prerelease) { continue }
+        if ($release.tag_name -notmatch '\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z') { throw 'Invalid geodata release tag.' }
+        $names=@($release.assets | ForEach-Object { $_.name })
+        if (-not ($Required | Where-Object { $_ -cnotin $names })) { return $release }
+    }
+}
+
+function Save-WayrillResourcePair($Entries,[string]$Release,[string]$Destination) {
+    foreach ($entry in $Entries) {
+        $url=$Release+'/'+$entry.asset
         $target=Join-Path $Destination $entry.path
         $temporary=$target+'.partial'
         $checksum=$target+'.sha256sum.partial'
@@ -107,6 +110,37 @@ function Save-WayrillInstallerResources($Dependencies,[int]$Mask,[string]$Destin
             Move-Item -LiteralPath $temporary -Destination $target -Force
         } finally {
             foreach ($partial in @($temporary,$checksum)) { if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force } }
+        }
+    }
+}
+
+function Save-WayrillInstallerResources($Dependencies,[int]$Mask,[string]$Destination) {
+    $plan=@(Get-WayrillInstallerResourcePlan $Dependencies $Mask)
+    if (-not $plan.Count) { return }
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    if ((Get-Item -LiteralPath $Destination -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Resource staging directory is a reparse point.' }
+    foreach ($group in $plan | Group-Object repository) {
+        $repository=$group.Name
+        $latest=Get-WayrillLatestResourceRelease $repository
+        try {
+            Save-WayrillResourcePair $group.Group $latest $Destination
+        } catch [Net.WebException] {
+            if ($_.Exception.Response.StatusCode -ne [Net.HttpStatusCode]::NotFound) { throw }
+            $_.Exception.Response.Dispose()
+            $api='https://api.github.com/repos/'+([Uri]$repository).AbsolutePath.TrimStart('/')+'/releases?per_page=5'
+            $metadata=Join-Path $Destination 'releases.json.partial'
+            try {
+                Receive-WayrillResourceFile $api $metadata -MaxBytes 2MB
+                $releases=[IO.File]::ReadAllText($metadata) | ConvertFrom-Json
+            } finally {
+                if (Test-Path -LiteralPath $metadata) { Remove-Item -LiteralPath $metadata -Force }
+            }
+            $required=foreach ($entry in $group.Group) { $entry.asset; $entry.asset+'.sha256sum' }
+            $complete=Find-WayrillResourceRelease $releases $required
+            if (-not $complete) { throw ('No complete recent geodata release for '+$repository) }
+            # Recheck both files against the same release, including any staged earlier.
+            Write-Output ('Missing release files. Using '+$repository+' '+$complete.tag_name)
+            Save-WayrillResourcePair $group.Group ($repository+'/releases/download/'+$complete.tag_name) $Destination
         }
     }
 }

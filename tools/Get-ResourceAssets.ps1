@@ -19,10 +19,10 @@ if ($apiToken -and $apiToken -cnotmatch '\A[A-Za-z0-9_.-]+\z') { throw 'Invalid 
 $cache = Join-Path $root '.tools/downloads/resources'
 New-Item -ItemType Directory -Path $cache -Force | Out-Null
 
-# Resolve one release per provider so the DAT pair always comes from the same release.
-foreach ($group in $plan | Group-Object repository) {
-    if ($group.Name -notmatch '^https://github\.com/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)$') { throw 'Invalid resource repository.' }
-    $api = "https://api.github.com/repos/$($Matches[1])/releases/latest"
+function Get-ResourceMetadata([string]$Repository, [switch]$Recent) {
+    if ($Repository -notmatch '^https://github\.com/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)$') { throw 'Invalid resource repository.' }
+    $api = "https://api.github.com/repos/$($Matches[1])/releases"
+    $api += if ($Recent) { '?per_page=5' } else { '/latest' }
     $json = if ($apiToken) {
         # Authenticate only the fixed GitHub API host. Keep the token off the
         # command line and out of asset requests and redirects.
@@ -31,9 +31,18 @@ foreach ($group in $plan | Group-Object repository) {
     } else {
         & $curl @curlOptions --max-time 60 $api
     }
-    if ($LASTEXITCODE) { throw "Could not resolve the latest geodata release for $($group.Name)." }
-    $release = ($json -join "`n") | ConvertFrom-Json
-    if ($release.tag_name -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$') { throw "Invalid geodata release tag for $($group.Name)." }
+    if ($LASTEXITCODE) { throw "Could not resolve geodata releases for $Repository." }
+    ($json -join "`n") | ConvertFrom-Json
+}
+
+# Resolve one release per provider so the DAT pair always comes from the same release.
+foreach ($group in $plan | Group-Object repository) {
+    $release = Find-WayrillResourceRelease (Get-ResourceMetadata $group.Name) $group.Group.asset
+    if (-not $release) {
+        $release = Find-WayrillResourceRelease (Get-ResourceMetadata $group.Name -Recent) $group.Group.asset
+        if (-not $release) { throw "No complete recent geodata release for $($group.Name)." }
+        Write-Warning "Missing release files. Using $($group.Name) $($release.tag_name)."
+    }
 
     $staged = [ordered]@{}
     try {

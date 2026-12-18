@@ -38,13 +38,14 @@ try {
     @'
 $root = Split-Path $PSScriptRoot -Parent
 $url = $args[-1]
-if ($url -eq 'https://api.github.com/repos/fixture/rules/releases/latest') {
+if ($url -in 'https://api.github.com/repos/fixture/rules/releases/latest','https://api.github.com/repos/fixture/rules/releases?per_page=5') {
     if ($env:WAYRILL_GEODATA_API_TOKEN -and
         ('--config' -notin $args -or '--no-location' -notin $args -or
         [string]($input | Select-Object -First 1) -cne 'header = "Authorization: Bearer ghs_fixture_head-er.payload.sign-ature"')) {
         throw 'GitHub API credential was not passed via stdin with redirects disabled.'
     }
-    Get-Content -LiteralPath (Join-Path $root 'latest.json') -Raw
+    $metadata = if ($url.EndsWith('/latest')) { 'latest.json' } else { 'recent.json' }
+    Get-Content -LiteralPath (Join-Path $root $metadata) -Raw
     exit 0
 }
 if ('--config' -in $args) { throw 'Asset request received GitHub API credentials.' }
@@ -61,8 +62,19 @@ exit 0
     & $download
     Assert-InstalledRelease 'release-1'
 
+    $stable = Get-Content (Join-Path $fixture 'latest.json') -Raw | ConvertFrom-Json
     Set-LatestRelease 'release-2'
     $env:WAYRILL_GEODATA_API_TOKEN = 'ghs_fixture_head-er.payload.sign-ature'
+    # Never mix a partial upload with an older release or select a preview.
+    $latest = Get-Content (Join-Path $fixture 'latest.json') -Raw
+    $preview = $latest | ConvertFrom-Json
+    $preview | Add-Member NoteProperty prerelease $true
+    $partial = @{ tag_name = 'release-2'; assets = @($preview.assets[0]) }
+    $partial | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $fixture 'latest.json')
+    @($partial, $preview, $stable) | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $fixture 'recent.json')
+    & $download
+    Assert-InstalledRelease 'release-1'
+    $latest | Set-Content (Join-Path $fixture 'latest.json')
     $corruptAsset = Join-Path $fixture 'release-2/geosite.dat'
     [IO.File]::WriteAllText($corruptAsset, 'releAse-2 geosite.dat')
     $failed = $false
