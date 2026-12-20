@@ -37,6 +37,14 @@ it('keeps comments/literal regexp content in drafts and strips formatting for co
   n.data.settings = { ...n.data.settings, ...tableSettings({ ...t, rules: [rule] }) };
   expect(ruleTableProblems(n.data)).toEqual([]);
 });
+it('strips list delimiters without changing commas within a single domain expression', () => {
+  const entry = 'regexp:^foo,{1,3}bar$';
+  const domain = ' ,,, ' + entry + ',,,\r\n ,,,\r\n # comment,';
+  expect(routingListEntries(domain, 'domain')).toEqual([entry]);
+  expect(normalizeRuleLists({ ...rule, conditions: { domain } }).conditions.domain).toBe(
+    entry + '\n\n # comment,',
+  );
+});
 it('rejects comment-only routing instead of compiling an unconditional rule', () => {
   const n = makeNode('routing-filter', { x: 0, y: 0 }),
     t = readRuleTable(n.data.settings),

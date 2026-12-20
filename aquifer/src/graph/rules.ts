@@ -1,4 +1,10 @@
-export { effectiveRoutingFields, projectNativeRule } from '@wayrill/core/routingFields';
+import { listEntries, routingListEntries } from '@wayrill/core/routingFields';
+export {
+  listEntries,
+  routingListEntries,
+  effectiveRoutingFields,
+  projectNativeRule,
+} from '@wayrill/core/routingFields';
 import { oneOf, stringArray, jsonArray, parseJson } from './xrayJson';
 import { portRangeProblem } from './portRanges';
 import {
@@ -97,26 +103,6 @@ export const routingConditionFields = [
     hint: 'JSON object, e.g. {":method":"GET"}. Requires HTTP sniffing.',
   },
 ];
-export const listEntries = (value: string) =>
-  value
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-/** Comments are whole lines, so regexp anchors and literal # characters stay intact. */
-export function routingListEntries(value: string, key: string) {
-  if (!['domain', 'ip', 'sourceIP', 'localIP'].includes(key)) return listEntries(value);
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith('#'))
-    .map((line) => {
-      const entry = line.replace(/^,+|,+$/g, '').trim();
-      if (key === 'domain' && /^(regexp|keyword)\s*:/.test(entry))
-        return entry.replace(/^(regexp|keyword)\s*:\s*/, '$1:');
-      return entry.replace(/\s+/g, '');
-    })
-    .filter(Boolean);
-}
 export const ruleTableDefinitions: NodeDefinition[] = [
   {
     kind: 'routing-filter',
