@@ -4,7 +4,7 @@
 
 **Visual traffic and DNS routing for Windows, powered by Xray-core.**
 The entire application, apart from Xray-core and third-party dependencies, was
-vibe-coded using **OpenAI Codex GPT-6.1 Sol and GPT-6 Astra**.
+vibe-coded using **OpenAI Codex GPT-6.2 Sol and GPT-6.3 Astra**.
 
 Build a graph that shows how traffic enters your PC, which rules it matches,
 and where it leaves. Keep local destinations on your normal connection, send
