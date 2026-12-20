@@ -1,4 +1,4 @@
-import { isIpLiteral } from './addressValidation';
+import { serverAddress } from './shareLink';
 import { jsonArray, jsonRecord } from './xrayJson';
 
 export function isSip008Server(
@@ -47,14 +47,7 @@ function keyLength(value: string) {
 /** Only pass fields used by Xray. A SIP008 password is literal, never URI-encoded. */
 export function sip008Outbound(server: Record<string, unknown>) {
   const { server_port: rawPort, password, method } = server;
-  const host = typeof server.server === 'string' ? server.server.trim() : '';
-  const address = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (
-    !address ||
-    /[\s/\\?#@[\]]/.test(address) ||
-    ((host !== address || address.includes(':')) && !isIpLiteral(address))
-  )
-    throw new Error('Invalid SIP008 server address.');
+  const address = serverAddress(typeof server.server === 'string' ? server.server.trim() : '');
   const port = typeof rawPort === 'string' && /^\d+$/.test(rawPort) ? Number(rawPort) : rawPort;
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('SIP008 server_port must be an integer from 1 to 65535.');

@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import * as wayrill from './import';
 import * as aquifer from '../../aquifer/src/profiles/import';
@@ -7,17 +8,15 @@ import { makeNode as wayrillNode } from '../graph/catalog';
 import { outboundPreview as wayrillOutbound } from '../graph/outbounds';
 import { makeNode as aquiferNode } from '../../aquifer/src/graph/catalog';
 import { outboundPreview as aquiferOutbound } from '../../aquifer/src/graph/outbounds';
+const wireguardLink = (host: string) =>
+  `wireguard://${encodeURIComponent(fixtureKey)}@${host}:20922?publickey=${encodeURIComponent(fixtureKey)}&address=10.90.0.2&reserved=0,0,0&mtu=1420`;
 const cases = [
   [
     'vmess',
     `vmess://${btoa(JSON.stringify({ v: '2', ps: 'VMess QA', add: '127.0.0.1', port: 20922, id: fixtureId, aid: 0, net: 'ws', path: '/qa', tls: 'tls', sni: 'qa.example.invalid', scy: 'auto' }))}`,
     'vmess-outbound',
   ],
-  [
-    'wireguard',
-    `wireguard://${encodeURIComponent(fixtureKey)}@127.0.0.1:20922?publickey=${encodeURIComponent(fixtureKey)}&address=10.90.0.2&reserved=0,0,0&mtu=1420`,
-    'wireguard-outbound',
-  ],
+  ['wireguard', wireguardLink('127.0.0.1'), 'wireguard-outbound'],
   [
     'masque',
     'masque://qa:fictional-qa-only@qa.example.invalid:20922?sni=qa.example.invalid',
@@ -26,6 +25,40 @@ const cases = [
 ] as const;
 describe('protocol subscription links', () => {
   const { parseEntry, importProfiles } = wayrill;
+  it('uses the same IDNA server in the Stash and Xray for URI and document imports', () => {
+    const host = '例子.测试';
+    const address = 'xn--fsqu00a.xn--0zwm56d';
+    const vmess = JSON.stringify({ add: host, id: fixtureId, port: 443 });
+    const sip008 = { server: host, server_port: 443, method: 'aes-128-gcm', password: 'secret' };
+    for (const raw of [
+      `vless://${fixtureId}@${host}:443?security=tls`,
+      `vmess://${fixtureId}@${encodeURIComponent(host)}:443`,
+      `vmess://${Buffer.from(vmess).toString('base64')}`,
+      `trojan://secret@${host}:443`,
+      JSON.stringify(sip008),
+    ]) {
+      const entry = parseEntry(raw);
+      expect(entry.address, raw).toBe(address);
+      const { kind, settings } = entry.profile!;
+      const node = wayrillNode(kind, { x: 0, y: 0 });
+      Object.assign(node.data.settings, settings);
+      expect(wayrillOutbound(node.data)).toMatchObject({ settings: { address } });
+    }
+    const wireguard = parseEntry(wireguardLink(host));
+    expect(wireguard.address).toBe(address);
+    expect(JSON.parse(String(wireguard.profile?.settings.json))).toMatchObject({
+      settings: { peers: [{ endpoint: address + ':20922' }], address: ['10.90.0.2'] },
+    });
+    for (const bad of [
+      'other%40server.test',
+      'server.test%2Fpath',
+      'server.test%3A80',
+      'bad%252Ename',
+    ]) {
+      const raw = `vless://${fixtureId}@${bad}:443`;
+      expect(parseEntry(raw)).toMatchObject({ raw, profile: null });
+    }
+  });
   it.each([
     [
       'socks',

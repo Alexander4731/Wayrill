@@ -1,6 +1,7 @@
 import { isProtocolOutbound, type ProtocolOutboundKind } from './protocolCatalog';
 import { jsonRecord, recordOrEmpty as record, jsonArray, parseJson } from './xrayJson';
 import { isSettings, settingValue, type SettingValue } from './settings';
+import { parseShareUrl, serverAddress, validateLinkStream } from './shareLink';
 
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const json = (x: unknown) => JSON.stringify(x);
@@ -53,64 +54,22 @@ export interface BasicOutboundProfile {
 }
 
 export function vlessLinkSettings(text: string): Record<string, SettingValue> {
-  let u: URL;
-  try {
-    u = new URL(text);
-  } catch {
-    throw new Error('Malformed VLESS link.');
-  }
-  if (u.protocol !== 'vless:' || u.password || !u.hostname || !u.port)
+  const u = parseShareUrl(text);
+  if (u.protocol !== 'vless:' || !u.username || u.password || !u.hostname || !u.port)
     throw new Error('VLESS needs a user ID, server address and explicit port.');
   const q = u.searchParams;
-  const known = [
-    'encryption',
-    'flow',
-    'security',
-    'type',
-    'sni',
-    'fp',
-    'pbk',
-    'sid',
-    'spx',
-    'pqv',
-    'alpn',
-    'ech',
-    'vcn',
-    'pcs',
-    'fm',
-    'host',
-    'path',
-    'headerType',
-    'mode',
-    'extra',
-    'serviceName',
-    'authority',
-    'allowInsecure',
-    'insecure',
-    'mtu',
-  ];
-  for (const key of q.keys()) {
-    if (!known.includes(key))
-      throw new Error(
-        `Unsupported VLESS parameter: ${key.slice(0, 64)}. Original retained in stash.`,
-      );
-    if (q.getAll(key).length > 1) throw new Error(`Repeated VLESS parameter: ${key.slice(0, 64)}.`);
-  }
-  if (
-    ['allowInsecure', 'insecure'].some((k) => q.has(k) && !['0', 'false', ''].includes(q.get(k)!))
-  )
-    throw new Error(
-      'Insecure TLS cannot be represented by the pinned Xray core. Original retained.',
-    );
-  const network = q.get('type') || 'raw';
+  const type = q.get('type') || 'raw';
+  const network = type === 'tcp' ? 'raw' : type === 'splithttp' ? 'xhttp' : type;
+  const security = q.get('security') || 'none';
+  validateLinkStream(u, network, security);
   const s: Record<string, SettingValue> = {
-    address: new URL(`https://${decodeURIComponent(u.hostname)}`).hostname.replace(/^\[|\]$/g, ''),
+    address: serverAddress(u.hostname),
     port: Number(u.port),
     id: decodeURIComponent(u.username),
     encryption: q.get('encryption') || 'none',
     flow: q.get('flow') || '',
-    network: network === 'tcp' ? 'raw' : network === 'splithttp' ? 'xhttp' : network,
-    security: q.get('security') || 'none',
+    network,
+    security,
   };
   for (const [param, setting] of Object.entries({
     sni: 'serverName',
@@ -141,10 +100,7 @@ export function vlessLinkSettings(text: string): Record<string, SettingValue> {
   if (s.network === 'grpc') {
     if (q.has('serviceName')) s.grpcServiceName = q.get('serviceName')!;
     if (q.has('authority')) s.grpcAuthority = q.get('authority')!;
-    if (q.has('mode')) {
-      if (!['gun', 'multi'].includes(q.get('mode')!)) throw new Error('Unsupported gRPC mode.');
-      s.grpcMultiMode = q.get('mode') === 'multi';
-    }
+    if (q.has('mode')) s.grpcMultiMode = q.get('mode') === 'multi';
   }
   if (s.network === 'kcp') {
     if (q.has('mtu')) s.kcpMtu = Number(q.get('mtu'));
@@ -152,19 +108,6 @@ export function vlessLinkSettings(text: string): Record<string, SettingValue> {
       throw new Error('Legacy mKCP camouflage requires a native FinalMask configuration.');
   }
   if (q.has('fm')) s.finalmask = json(parseJson(q.get('fm')!));
-  // Avoid reporting a link as ready while discarding a meaningful transport option.
-  for (const [param, transports] of Object.entries({
-    extra: ['xhttp'],
-    serviceName: ['grpc'],
-    authority: ['grpc'],
-    mtu: ['kcp'],
-    mode: ['grpc', 'xhttp'],
-    host: ['raw', 'ws', 'httpupgrade', 'xhttp'],
-    path: ['raw', 'ws', 'httpupgrade', 'xhttp'],
-    headerType: ['raw', 'kcp'],
-  }))
-    if (q.get(param) && !transports.includes(String(s.network)))
-      throw new Error(`Parameter ${param} is not mapped for this transport.`);
   return s;
 }
 // Parse portable settings only; each app supplies its own defaults and validation.

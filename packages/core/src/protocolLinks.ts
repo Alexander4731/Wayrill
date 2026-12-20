@@ -1,4 +1,5 @@
 import { jsonRecord, parseXrayJson, jsonText, jsonArray, parseJson } from './xrayJson';
+import { parseShareUrl, serverAddress, validateLinkStream } from './shareLink';
 import { decodeBase64 as decode } from './base64';
 const record = (v: unknown): Record<string, unknown> => (jsonRecord(v) ? v : {});
 const list = (value: string) =>
@@ -9,7 +10,7 @@ const list = (value: string) =>
 export function protocolLink(
   text: string,
   maxConfigBytes: number,
-): { config: Record<string, unknown>; name?: string } {
+): { config: Record<string, unknown>; address: string; name: string } {
   let scheme = text.slice(0, text.indexOf(':')).toLowerCase(),
     source = text;
   // The legacy payload is Base64 JSON. Only a URI authority can contain @.
@@ -81,12 +82,14 @@ export function protocolLink(
         ...(v.alpn ? { alpn: list(jsonText(v.alpn)) } : {}),
         ...(v.fp ? { fingerprint: v.fp } : {}),
       };
+    const address = serverAddress(jsonText(v.add ?? ''));
     return {
       name: jsonText(v.ps ?? ''),
+      address,
       config: {
         protocol: 'vmess',
         settings: {
-          address: jsonText(v.add ?? ''),
+          address,
           port: Number(v.port),
           id: jsonText(v.id ?? ''),
           security: jsonText(v.scy || 'auto'),
@@ -112,64 +115,9 @@ export function protocolLink(
       source = `${scheme}://${authority}${body.slice(main.length)}`;
     }
   }
-  let u: URL;
-  try {
-    u = new URL(source);
-  } catch {
-    throw new Error('Malformed protocol link. Original retained.');
-  }
-  const q = u.searchParams,
-    common = [
-      'type',
-      'security',
-      'sni',
-      'peer',
-      'fp',
-      'alpn',
-      'host',
-      'path',
-      'serviceName',
-      'authority',
-      'mode',
-      'headerType',
-      'seed',
-      'pbk',
-      'sid',
-      'spx',
-      'pqv',
-      'ech',
-      'vcn',
-      'pcs',
-      'fm',
-      'allowInsecure',
-      'insecure',
-      'pinSHA256',
-    ];
-  const allowed =
-    scheme === 'wireguard'
-      ? ['publickey', 'presharedkey', 'reserved', 'address', 'mtu', 'dns', 'keepalive', 'fm']
-      : common.concat(
-          scheme === 'vmess'
-            ? ['encryption', 'extra']
-            : ['hysteria2', 'hy2', 'hysteria'].includes(scheme)
-              ? ['obfs', 'obfs-password', 'mport', 'hop-interval', 'up', 'down']
-              : [],
-        );
-  for (const key of q.keys())
-    if (!allowed.includes(key))
-      throw new Error(`Unmapped ${scheme} parameter ${key}. Original retained.`);
-  for (const key of new Set(q.keys()))
-    if (q.getAll(key).length > 1)
-      throw new Error(`Repeated ${key} parameters are ambiguous. Original retained.`);
-  if (
-    ['allowInsecure', 'insecure'].some((k) => q.has(k) && !['0', 'false', ''].includes(q.get(k)!))
-  )
-    throw new Error('The pinned core removed insecure TLS. Original retained.');
-  if (u.pathname && !['', '/'].includes(u.pathname))
-    throw new Error(
-      'A link URL path is not mapped; use the path query parameter. Original retained.',
-    );
-  const server = u.hostname.replace(/^\[|\]$/g, ''),
+  const u = parseShareUrl(source);
+  const q = u.searchParams;
+  const server = serverAddress(u.hostname),
     port = Number(
       u.port ||
         (['hysteria2', 'hy2', 'trojan', 'https', 'masque'].includes(scheme)
@@ -178,7 +126,7 @@ export function protocolLink(
             ? 80
             : 0),
     );
-  if (!server || !Number.isInteger(port) || port < 1 || port > 65535)
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('A server and valid port are required.');
   let user = decodeURIComponent(u.username),
     password = decodeURIComponent(u.password);
@@ -285,10 +233,9 @@ export function protocolLink(
     throw new Error('Unsupported link security. Original retained.');
   if (scheme === 'vmess' && (network === 'hysteria' || network === 'masque'))
     throw new Error('Unsupported VMess transport. Original retained.');
-  const stream: Record<string, unknown> = {
-    network: network === 'tcp' ? 'raw' : network,
-    security,
-  };
+  const transport = network === 'tcp' ? 'raw' : network;
+  validateLinkStream(u, transport, security);
+  const stream: Record<string, unknown> = { network: transport, security };
   const tls: Record<string, unknown> = {
     ...(q.get('sni') || q.get('peer') ? { serverName: q.get('sni') ?? q.get('peer') } : {}),
     ...(q.get('alpn') ? { alpn: list(q.get('alpn')!) } : {}),
@@ -341,18 +288,6 @@ export function protocolLink(
         ? { header: { type: q.get('headerType') } }
         : {}),
     };
-  if (
-    stream.network === 'raw' &&
-    q.get('headerType') &&
-    !['none', 'http'].includes(q.get('headerType')!)
-  )
-    throw new Error('Unmapped RAW header type. Original retained.');
-  if (
-    stream.network === 'raw' &&
-    q.get('headerType') !== 'http' &&
-    (q.get('host') || q.get('path'))
-  )
-    throw new Error('RAW host/path requires the HTTP header type. Original retained.');
   if (stream.network === 'hysteria')
     stream.hysteriaSettings = {
       version: 2,
@@ -410,36 +345,9 @@ export function protocolLink(
       },
     };
   if (Object.keys(mask).length) stream.finalmask = mask;
-  // Never silently accept a transport parameter on a different transport.
-  for (const [key, networks] of Object.entries({
-    path: ['raw', 'ws', 'httpupgrade', 'xhttp', 'masque'],
-    host: ['raw', 'ws', 'httpupgrade', 'xhttp', 'grpc', 'masque'],
-    serviceName: ['grpc'],
-    authority: ['grpc'],
-    mode: ['grpc', 'xhttp'],
-    headerType: ['raw', 'kcp'],
-    seed: ['kcp'],
-    obfs: ['hysteria'],
-    mport: ['hysteria'],
-    up: ['hysteria'],
-    down: ['hysteria'],
-  }))
-    if (q.get(key) && !networks.includes(String(stream.network)))
-      throw new Error(`${key} is not mapped for this transport. Original retained.`);
-  if (security !== 'reality' && ['pbk', 'sid', 'spx', 'pqv'].some((k) => q.has(k)))
-    throw new Error('REALITY parameters require REALITY security. Original retained.');
-  if (
-    security === 'none' &&
-    ['sni', 'peer', 'fp', 'alpn', 'ech', 'vcn', 'pcs', 'pinSHA256'].some((k) => q.has(k))
-  )
-    throw new Error('TLS parameters require TLS or REALITY security. Original retained.');
-  if (
-    security === 'reality' &&
-    ['peer', 'alpn', 'ech', 'vcn', 'pcs', 'pinSHA256'].some((k) => q.has(k))
-  )
-    throw new Error('These TLS parameters are not mapped to REALITY. Original retained.');
   return {
     name: decodeURIComponent(u.hash.slice(1)),
+    address: server,
     config: {
       protocol: scheme,
       settings,

@@ -9,7 +9,6 @@ import {
   stringRecord,
   jsonArray,
   jsonRecord,
-  jsonText,
   parseJson,
 } from './xrayJson';
 
@@ -193,7 +192,7 @@ export function createSubscriptionImporter<P extends ImportedProfile>({
           const parsed = protocolLink(raw, maxConfigBytes);
           if (parsed.name) result.name = label(parsed.name, result.name);
           result.profile = xrayOutbound(parsed.config);
-          result.address = jsonText(record(parsed.config.settings).address ?? result.address);
+          result.address = parsed.address;
         }
       }
       result.address = String(ownValue(result.profile.settings, 'address') ?? result.address);

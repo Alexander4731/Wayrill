@@ -35,6 +35,28 @@ describe('Subscription import and stash', () => {
     expect(() => vlessLink(link('&fp=chrome&fp=firefox'))).toThrow(/Repeated/);
     expect(() => vlessLink(`vless://${id}@edge.example.net?security=tls`)).toThrow(/explicit port/);
   });
+  it('keeps ambiguous VLESS links unresolved without silently changing the path or security', () => {
+    const base = `vless://${id}@edge.example.net:443`;
+    const key = 'A'.repeat(43);
+    const ambiguous = [
+      '/special?type=ws',
+      '?type=tcp&path=%2Fspecial',
+      '?security=none&sni=cdn.example.net',
+      `?pbk=${key}&sid=ab`,
+      `?security=tls&pbk=${key}`,
+      `?security=reality&pbk=${key}&alpn=h2`,
+    ].map((suffix) => base + suffix);
+    const valid = [
+      base + '/?type=ws&path=%2Fspecial',
+      base + `?security=reality&pbk=${key}&sid=ab`,
+    ];
+    const { entries } = importProfiles([...ambiguous, ...valid].join('\n')).groups[0];
+    expect(entries).toMatchObject([
+      ...ambiguous.map((raw) => ({ raw, profile: null, problem: expect.stringMatching(/.+/) })),
+      { profile: { settings: { network: 'ws', path: '/special' } } },
+      { profile: { settings: { security: 'reality', realityPassword: key, shortId: 'ab' } } },
+    ]);
+  });
   it('imports a mixed Base64URL subscription, deduplicates connections and identifies bad rows', () => {
     const source = [
       link().replace('Friendly%20route', 'Québec🛰'),
