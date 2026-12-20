@@ -764,12 +764,19 @@ fn collect_output(
                 // The OS can close stderr just before signaling the process.
                 // Wait only on the reader thread, never in the lifecycle lock.
                 unsafe { WaitForSingleObject(monitor.child.process.0, 1000) };
+                let exit = monitor.child.exit_code().ok().flatten();
+                let started = output.started.load(Ordering::Acquire);
+                if started && exit != Some(0) {
+                    if let Some(events) = events {
+                        events.runtime_exit.notify_one();
+                    }
+                }
                 trace.finish(
                     monitor.component,
                     output.origin,
                     &monitor.child.job,
-                    monitor.child.exit_code().ok().flatten(),
-                    output.started.load(Ordering::Acquire),
+                    exit,
+                    started,
                     monitor.soft_limit,
                 );
             }

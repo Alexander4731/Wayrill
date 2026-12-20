@@ -137,6 +137,13 @@ counters, an exit code and the beginning and end of a runtime stack trace.
 **Save diagnostics…** excludes these files. Review the relevant report
 before sharing it.
 
+The filename identifies the process that wrote the report. Check `component`
+and `details.pid` to see which process exited. For Xray exit code 74, look
+for `details.tunError`. A failed read on `WAYRILL_PACKET_RX` points to the
+regular TUN adapter and `WAYRILL_ICS_RX` points to the sharing adapter.
+An end-of-file error means the packet channel closed. A nearby adapter
+report may explain why.
+
 Logs rotate, and the installation owner can read the service logs. Protected
 profiles remain restricted. Logs and exported configuration are different:
 a diagnostic export is not a backup of your graph.

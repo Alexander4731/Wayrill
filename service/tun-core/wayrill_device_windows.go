@@ -162,15 +162,19 @@ func (d *packetDevice) Close() error {
 	return errors.Join(d.rx.Close(), d.tx.Close())
 }
 func (d *packetDevice) ReadPacket(b []byte) ([]byte, error) {
+	// The service assigns fixed pipe names. Preserve the underlying error so
+	// the adapter can still distinguish a retiring router from device failure.
 	if _, err := io.ReadFull(d.reader, b[:2]); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s frame header: %w", d.rx.Name(), err)
 	}
 	n := int(binary.BigEndian.Uint16(b))
 	if n < ipv4HeaderSize || n > len(b) {
-		return nil, fmt.Errorf("invalid TUN frame length %d", n)
+		return nil, fmt.Errorf("%s invalid TUN frame length %d", d.rx.Name(), n)
 	}
-	_, err := io.ReadFull(d.reader, b[:n])
-	return b[:n], err
+	if _, err := io.ReadFull(d.reader, b[:n]); err != nil {
+		return nil, fmt.Errorf("%s frame payload: %w", d.rx.Name(), err)
+	}
+	return b[:n], nil
 }
 func (d *packetDevice) WritePacket(header, payload []byte) error {
 	n := len(header) + len(payload)

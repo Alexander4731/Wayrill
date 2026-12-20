@@ -3,8 +3,11 @@ package tun
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
 	"net/netip"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +37,17 @@ func TestPacketDeviceInheritedHandles(t *testing.T) {
 	}
 	if got, err := device.ReadPacket(make([]byte, 64)); err != nil || !bytes.Equal(got, packet) {
 		t.Fatalf("read %q, %v", got, err)
+	}
+	// A router can exit mid-frame. The adapter must continue to hold its
+	// routes on this path even after the diagnostic adds pipe context.
+	if _, err := device.tx.Write([]byte{0, 20, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.tx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := device.ReadPacket(make([]byte, 64)); !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "TEST_PACKET_RX") {
+		t.Fatalf("lost packet pipe or retirement cause: %v", err)
 	}
 }
 

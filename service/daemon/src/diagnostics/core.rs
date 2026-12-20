@@ -34,6 +34,7 @@ const TAIL: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct FatalTrace {
+    tun_error: Option<String>,
     head: String,
     tail: VecDeque<u8>,
     omitted: usize,
@@ -44,6 +45,15 @@ impl FatalTrace {
     /// Only called on Xray stderr, never on stdout or a helper's private reply.
     pub fn consume(&mut self, line: &str) -> bool {
         if self.head.is_empty() {
+            // These are single-line errors, not Go dumps. Keep the original
+            // log entry and avoid absorbing unrelated stderr into the report.
+            if line.starts_with("TUN packet reader failed: ")
+                || line.starts_with("TUN adapter failed: ")
+            {
+                self.tun_error
+                    .get_or_insert_with(|| wayrill_diagnostics::sanitize(line.trim_end()));
+                return false;
+            }
             if !line.starts_with("fatal error: ")
                 && !line.starts_with("panic: ")
                 && !line.starts_with("runtime: VirtualAlloc ")
@@ -93,6 +103,7 @@ impl FatalTrace {
         }
         let details = json!({
             "pid":pid, "exitCode":exit, "started":started, "goMemoryLimitBytes":soft_limit,
+            "tunError":self.tun_error,
             "job":job_memory(job), "system":self.system.take().or_else(system_memory),
             "supervisor":process_counters("supervisor", std::process::id()),
         });
@@ -103,6 +114,22 @@ impl FatalTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_error_survives_log_rotation_without_capturing_neighboring_output() {
+        let mut trace = FatalTrace::default();
+        assert!(!trace.consume("[Info] TUN adapter failed: unrelated"));
+        assert!(!trace.consume("TUN packet reader failed: WAYRILL_ICS_RX frame header: EOF\n"));
+        assert!(!trace.consume("unrelated stderr"));
+        assert_eq!(
+            trace.tun_error.as_deref(),
+            Some("TUN packet reader failed: WAYRILL_ICS_RX frame header: EOF")
+        );
+        assert!(trace.into_text().is_empty());
+        let mut adapter = FatalTrace::default();
+        assert!(!adapter.consume("TUN adapter failed: token=private-value"));
+        assert!(!adapter.tun_error.unwrap().contains("private-value"));
+    }
 
     #[test]
     fn oversized_go_dump_keeps_the_cause_and_final_stack_outside_regular_logs() {

@@ -213,17 +213,16 @@ impl Progress {
         let percent = match (self.operation, stage) {
             (_, Preflight) => 0,
             (_, ProtectApps) => 22,
-            (Stop, RetireTun | RetireSharing) => 10,
-
-            (Stop, SaveCounters) => 50,
-            (Stop, RestoreSettings) => 65,
-            (Stop, StopCore) => 85,
+            (Stop, SaveCounters) => 30,
+            (Stop, RestoreSettings) => 45,
+            (Stop, StopCore) => 65,
+            (Stop, RetireTun | RetireSharing) => 85,
             (_, Validate) => 10,
             (_, Resolve) => 15,
             (_, Checkpoint) => 20,
-            (_, RetireTun | RetireSharing) => 25,
+            (_, SaveCounters | RestoreSettings | StopCore) => 25,
             (_, UpdateRules | RenameAdapters) => 70,
-            (_, SaveCounters | RestoreSettings | StopCore) => 30,
+            (_, RetireTun | RetireSharing) => 30,
             (_, SaveProfile) => 35,
             (_, Prepare) => 40,
             (_, StartCore) => 50,
@@ -344,8 +343,8 @@ mod tests {
         let mut p = Progress::new(Operation::Restart);
         for stage in [
             Stage::Resolve,
-            Stage::RetireTun,
             Stage::StopCore,
+            Stage::RetireTun,
             Stage::Prepare,
             Stage::WaitCore,
         ] {
@@ -367,12 +366,14 @@ mod tests {
         );
     }
     #[test]
-    fn stop_reports_restoration_before_ending_the_core() {
+    fn stop_reports_adapter_retirement_after_ending_the_core() {
         let mut p = Progress::new(Operation::Stop);
         p.advance(Stage::RestoreSettings);
-        assert_eq!(p.percent, Some(65));
+        let restoring = p.percent;
         p.advance(Stage::StopCore);
-        assert_eq!(p.percent, Some(85));
+        let stopping = p.percent;
+        p.advance(Stage::RetireTun);
+        assert!(restoring < stopping && stopping < p.percent);
     }
     #[test]
     fn shutdown_preserves_working_windows_assignments_until_an_explicit_stop() {

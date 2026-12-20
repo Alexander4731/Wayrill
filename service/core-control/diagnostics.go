@@ -164,11 +164,13 @@ func diagnosticRoute(ctx context.Context, request diagnosticRequest) (any, error
 	if c.Script != "" {
 		return nil, errors.New("routing playground does not execute routing scripts")
 	}
-	original := append([]*router.RoutingRule(nil), c.Rule...)
-	c.Rule = nil
+	// Build creates fresh rules for this request. Keep only the original
+	// destinations, so even large GeoSite predicates need no protobuf copies.
+	rules := c.Rule
+	targets := make([]struct{ outbound, balancer, missingProcess string }, len(rules))
+	c.Rule = c.Rule[:0]
 	c.BalancingRule = nil
-	unknownProcess := make(map[int]string)
-	for i, rule := range original {
+	for i, rule := range rules {
 		// A mixed graph can keep native process rules for proxy inputs alongside
 		// capture-mask rules. Irrelevant inputs must not demand an OS identity.
 		if len(rule.InboundTag) != 0 && !slices.Contains(rule.InboundTag, flow.InboundTag) {
@@ -176,24 +178,24 @@ func diagnosticRoute(ctx context.Context, request diagnosticRequest) (any, error
 		}
 		if len(rule.Process) != 0 {
 			if request.Process == nil {
-				unknownProcess[i] = "supply an application identity for this native process rule"
+				targets[i].missingProcess = "supply an application identity for this native process rule"
 			} else if request.Process.matches(rule.Process) {
 				// Process selectors are alternatives: a supplied executable can
 				// satisfy a rule that also lists self/ or xray/.
 			} else if slices.Contains(rule.Process, "self/") || slices.Contains(rule.Process, "xray/") {
-				unknownProcess[i] = "native self/ and xray/ rules require a real process; synthetic evaluation is unavailable"
+				targets[i].missingProcess = "native self/ and xray/ rules require a real process; synthetic evaluation is unavailable"
 			} else {
 				continue
 			}
+			rule.Process = nil
+			if len(rule.LocalOs) == 0 {
+				rule.LocalOs = []string{runtime.GOOS}
+			}
 		}
-		copy := *rule
-		copy.Process = nil
-		if len(rule.Process) != 0 && len(copy.LocalOs) == 0 {
-			copy.LocalOs = []string{runtime.GOOS}
-		}
-		copy.Webhook = nil
-		copy.TargetTag = &router.RoutingRule_Tag{Tag: strconv.Itoa(i)}
-		c.Rule = append(c.Rule, &copy)
+		targets[i].outbound, targets[i].balancer = rule.GetTag(), rule.GetBalancingTag()
+		rule.Webhook = nil
+		rule.TargetTag = &router.RoutingRule_Tag{Tag: strconv.Itoa(i)}
+		c.Rule = append(c.Rule, rule)
 	}
 	resolver := &diagnosticDNS{}
 	for _, raw := range request.ResolvedIPs {
@@ -215,17 +217,18 @@ func diagnosticRoute(ctx context.Context, request diagnosticRequest) (any, error
 	route, err := r.PickRoute(command.AsRoutingContext(flow))
 	if err == nil {
 		index, parseErr := strconv.Atoi(route.GetOutboundTag())
-		if parseErr != nil || index < 0 || index >= len(original) {
+		if parseErr != nil || index < 0 || index >= len(targets) {
 			return nil, errors.New("invalid diagnostic rule identity")
 		}
 		// Let Xray evaluate order and every other predicate first. Missing
 		// process evidence matters only if this rule could decide the route.
-		if message := unknownProcess[index]; message != "" {
+		target := targets[index]
+		if message := target.missingProcess; message != "" {
 			return nil, errors.New(message)
 		}
 		result["ruleIndex"] = index
-		result["outboundTag"] = original[index].GetTag()
-		result["balancerTag"] = original[index].GetBalancingTag()
+		result["outboundTag"] = target.outbound
+		result["balancerTag"] = target.balancer
 	} else if !errors.Is(err, common.ErrNoClue) {
 		return nil, err
 	}

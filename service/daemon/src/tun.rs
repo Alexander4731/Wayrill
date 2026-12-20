@@ -2265,8 +2265,8 @@ impl Manager {
         self.retirement_pending = Some(sharing);
         self.sharing.request_handback(sharing)
     }
-    pub(crate) fn retirement_pending(&self) -> bool {
-        self.retirement_pending.is_some()
+    pub(crate) fn pending_retirement(&self) -> Option<crate::lifecycle::SharingExit> {
+        self.retirement_pending
     }
     pub fn finish_retirement(&mut self) -> Result<()> {
         if let Some(sharing) = self.retirement_pending {

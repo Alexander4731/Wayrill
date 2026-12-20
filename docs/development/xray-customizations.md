@@ -135,6 +135,13 @@ first fragment and the expected offset. If the router goes away, the helper
 holds the interface until the service retires its job. The service monitors
 both jobs and owns restart and native settings recovery.
 
+The service stops the router before retiring its packet adapters. Losing an
+adapter while the router is running still ends the router with exit code 74.
+The crash report records the failed frame read and the fixed pipe label
+(`WAYRILL_PACKET_RX` for host TUN or `WAYRILL_ICS_RX` for ICS TUN).
+The adapter recognizes wrapped pipe closure errors and keeps capture in place
+until the service releases it.
+
 The ICS keeper owns Windows sharing and its adapter job independently of
 the host adapter. On startup and compatible replacement the service duplicates
 only the new ICS adapter's pipe ends into that keeper. The keeper passes them
@@ -502,6 +509,10 @@ client's routing path, and must not be recaptured by an active TUN.
 The builder copies `service/core-control/*.go` into the worker's `main` package.
 These commands are not available in the official upstream executable. The main
 `xray.exe` does not include them.
+
+Routing diagnostics keep the original rule indices and destinations separately
+and retarget only the rules built for that request. This preserves Xray's match
+order without copying protobuf synchronization state or large GeoSite lists.
 
 ## Complete file index
 

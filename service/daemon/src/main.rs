@@ -570,6 +570,18 @@ async fn run_service(
         loop {
             tokio::select! {
                 _ = monitor_stop.changed() => return Ok::<(), ApiError>(()),
+                _ = events.runtime_exit.notified() => {
+                    // Wake protection and recovery without waiting for the next
+                    // traffic sample. A late exit can belong to a retired job.
+                    let k = monitor_kernel.clone();
+                    tokio::task::spawn_blocking(move || -> Result<()> {
+                        let mut k = lock_state(&k)?;
+                        if !STOPPING.load(Ordering::SeqCst) {
+                            activity::with_events(k.events.clone(), || k.check_runtime());
+                        }
+                        Ok(())
+                    }).await.map_err(|_| ApiError::new("SERVICE_FAULT", "Runtime health check failed."))??;
+                }
                 _ = interval.tick() => {
                     let k = monitor_kernel.clone();
                     let request = tokio::task::spawn_blocking(move || -> Result<_> {

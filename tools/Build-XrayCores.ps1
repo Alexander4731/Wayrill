@@ -18,6 +18,8 @@ function Invoke-MaintainedCoreTests([string]$Source, [string[]]$Files, [hashtabl
     }) | Sort-Object -Unique)
     $taskPattern='^('+($taskNames -join '|')+')$'
     Write-Host "Checking $(@($taskNames).Count) maintained Xray regressions in $($taskPackages.Count) packages."
+    & $taskGo vet -mod=readonly @taskPackages
+    if($LASTEXITCODE -ne 0){throw 'Maintained Xray package vetting failed.'}
     # Compile test packages explicitly so build tracing sees them without the
     # test-runner flags used below. Keep binaries outside corresponding source.
     $taskTestOutput=Join-Path $taskCacheRoot 'core-test-binaries'

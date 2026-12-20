@@ -1853,7 +1853,15 @@ impl Kernel {
         }
     }
     fn finish_stopped_routing(&mut self, intent: Result<()>) -> Result<()> {
-        let retirement = self.tun.finish_retirement().and_then(|()| self.stop_core());
+        // An interrupted Stop can still have a live router if recording the
+        // handback failed. Retry that intent through the same ordered shutdown.
+        let retirement = match self.tun.pending_retirement() {
+            Some(sharing @ (SharingExit::Native | SharingExit::Disable)) => self
+                .tun
+                .request_sharing_handback(sharing)
+                .and_then(|()| self.stop_core_with_sharing(sharing)),
+            _ => self.stop_core(),
+        };
         let mut cleanup = Cleanup::default();
         cleanup.record("cancel automatic recovery", intent);
         cleanup.record("retire routing", retirement);
@@ -1895,7 +1903,7 @@ impl Kernel {
         let uplink_error = self.recovery.recheck_uplink(now, || {
             if self.profile_recovery.is_some()
                 || checkpoint.exists()
-                || self.tun.retirement_pending()
+                || self.tun.pending_retirement().is_some()
             {
                 return Ok(());
             }
@@ -2613,8 +2621,7 @@ impl Kernel {
         }
         self.events.routing.stop();
         self.core_state = CoreState::Stopping;
-        // Closing the adapter ends the packet reader in the main router. Take
-        // the last counters while its telemetry listener is still reachable.
+        // Take the last counters while the router is still reachable.
         self.progress(crate::lifecycle::Stage::SaveCounters);
         if let Some(bridge) = &self.statistics_bridge {
             if let Ok(sample) = bridge.read() {
@@ -2625,6 +2632,20 @@ impl Kernel {
                 );
             }
         }
+        self.statistics.stopped();
+        self.statistics_bridge = None;
+        self.control = None;
+        let proxy_result = if intent.restore_settings() {
+            self.progress(crate::lifecycle::Stage::RestoreSettings);
+            self.proxy.restore_all()
+        } else {
+            Ok(())
+        };
+        // The router treats a lost adapter as a fatal packet read. Stop and
+        // wait for it first. Both adapters hold their routes on pipe closure
+        // until retired here or replaced by a warm restart.
+        self.progress(crate::lifecycle::Stage::StopCore);
+        let core_result = self.core.take().map_or(Ok(()), |core| core.stop());
         let tun_result = if !intent.retain_network() {
             if self.tun.status()["sharedPid"].as_u64().is_some() {
                 self.progress(crate::lifecycle::Stage::RetireSharing);
@@ -2639,27 +2660,15 @@ impl Kernel {
         } else {
             Ok(())
         };
-        self.statistics.stopped();
-        self.statistics_bridge = None;
-        self.control = None;
         if !intent.retain_network() {
             self.direct_egress = None;
             self.loopback_policy = None;
         }
-        let proxy_result = if intent.restore_settings() {
-            self.progress(crate::lifecycle::Stage::RestoreSettings);
-            self.proxy.restore_all()
-        } else {
-            Ok(())
-        };
-        self.progress(crate::lifecycle::Stage::StopCore);
-        let core_result = self.core.take().map_or(Ok(()), |core| core.stop());
         if intent.release_fake_dns() {
             self.fake_dns = None;
         }
         let mut cleanup = Cleanup::default();
         cleanup.record("TUN retirement", tun_result);
-
         cleanup.record("core retirement", core_result);
         cleanup.record("Windows settings restoration", proxy_result);
         if intent == Retirement::Rebuild
@@ -2685,7 +2694,16 @@ impl Kernel {
         }
         result
     }
-    /// Health faults share retirement policy. Evaluate one fault per tick so a
+    /// Recheck the current jobs under the kernel lock. Exit notifications
+    /// can be coalesced and are never themselves evidence of a live fault.
+    pub fn check_runtime(&mut self) -> bool {
+        if let Some((fault, error)) = self.runtime_fault() {
+            self.fail_runtime(fault, error);
+            return false;
+        }
+        true
+    }
+    /// Health faults share retirement policy. Evaluate one fault per check so a
     /// consequence of teardown cannot overwrite the cause or its cleanup errors.
     fn runtime_fault(&mut self) -> Option<(Fault, ApiError)> {
         if self.core_state == CoreState::Failed
@@ -2764,9 +2782,7 @@ impl Kernel {
             // Retry on the next monitor tick without blocking service commands on disk I/O.
             return;
         };
-        if let Some((fault, error)) = self.runtime_fault() {
-            self.fail_runtime(fault, error);
-        } else {
+        if self.check_runtime() {
             self.poll_network();
             if self.core_state == CoreState::Running
                 && self.core.is_some()

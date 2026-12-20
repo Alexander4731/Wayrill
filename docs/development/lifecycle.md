@@ -91,6 +91,10 @@ main core retains healthy workers, so those workers continue to be monitored.
 A subsequent fault retires that scope and is appended to the original error.
 Failure retirement emits its terminal failure after cleanup; it does not briefly
 advertise a successful Stop. Unexpected child exit retains the committed Running intent.
+An abnormal router or host TUN worker exit wakes the health monitor. It
+rechecks the current jobs under the lifecycle lock before acting, so a late
+notification from an old generation cannot retire a healthy replacement.
+Periodic health checks remain the fallback and keep their sampling cadence.
 When the router exits while capture remains active, an unresolved TUN peer requires fresh
 native DNS after retiring capture. Only rollback of the previous live runtime
 uses its resolved hosts. Explicit host rules remain part of the applied graph.
@@ -172,6 +176,13 @@ Telemetry persistence/read failure remains independent of routing health.
 Missing sharing hardware remains a recoverable status error; it cannot prevent
 the service from exposing its recovery API. Interrupted Stop persistence retains
 the exact handback intent for retry before native retirement.
+
+After protection and sharing prerequisites succeed, save the final counters
+and restore Windows settings if the operation requires it. Stop the router
+and wait for its exit before retiring either packet adapter. The workers
+hold capture on router disconnect. Closing an adapter first would signal
+an unexpected capture failure to a live router. Warm replacements keep
+the adapters until the new router is ready for handoff.
 
 A confirmed dead ICS keeper cannot acknowledge preparation or Stop. Retirement
 then acquires the existing adapter/mutation locks and reconciles the durable
