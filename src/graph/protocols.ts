@@ -1,4 +1,9 @@
-import { isSettingValue } from '@wayrill/core/settings';
+import { commonKeys as protocolKeys, commonValue } from '@wayrill/core/protocolSettings';
+export {
+  hydrateProtocolCommon,
+  socketProtocolOutbounds,
+  streamProtocolOutbounds,
+} from '@wayrill/core/protocolSettings';
 import { isIpLiteral, parseIpPrefix } from './addressValidation';
 import { applyUdpBufferSettings } from './socketBuffers';
 import {
@@ -27,16 +32,13 @@ import type {
   Diagnostic,
   NodeDefinition,
   NodeKind,
-  ProtocolOutboundKind,
   RuleNodeData,
   SettingDefinition,
-  SettingValue,
 } from './types';
 
 import {
   protocolSpecs as sharedSpecs,
   isProtocolInbound,
-  isProtocolOutbound,
   isProtocolKind,
   type ProtocolSpec as SharedProtocolSpec,
 } from '@wayrill/core/protocolCatalog';
@@ -86,187 +88,10 @@ export function protocolJson(data: RuleNodeData): Record<string, unknown> {
   return value;
 }
 
-const listKeys = ['alpn', 'curvePreferences'];
-const jsonKeys = [
-  'certificates',
-  'echSockopt',
-  'sockoptExtra',
-  'tlsExtra',
-  'realityExtra',
-  'xhttpExtra',
-  'finalmask',
-  'domainsExcluded',
-  'ipsExcluded',
-  'streamSettings',
-];
-function commonValue(key: string, value: SettingValue, s: RuleNodeData['settings']): unknown {
-  if (key === 'tcpFastOpen') return value === 'default' ? undefined : value === 'enabled';
-  if (['hysteriaUp', 'hysteriaDown'].includes(key)) return value ? `${value}mbps` : undefined;
-  if (listKeys.includes(key))
-    return value
-      ? String(value)
-          .split(/[\n,]/)
-          .map((v) => v.trim())
-          .filter(Boolean)
-      : undefined;
-  if (jsonKeys.includes(key)) return value ? parseXrayJson(String(value)) : undefined;
-  if (key === 'happyEyeballsEnabled')
-    return value
-      ? {
-          tryDelayMs: s.happyEyeballsDelay,
-          prioritizeIPv6: s.happyEyeballsIPv6,
-          interleave: s.happyEyeballsInterleave,
-          maxConcurrentTry: s.happyEyeballsMax,
-        }
-      : undefined;
-  if (key.startsWith('happyEyeballs') && !s.happyEyeballsEnabled) return undefined;
-  return value === '' ? undefined : value;
+export function commonKeys(kind: NodeKind) {
+  return protocolKeys(kind, ['udpReceiveBufferKiB', 'udpSendBufferKiB']);
 }
-export const sharedSocketKeys = [
-  'udpReceiveBufferKiB',
-  'udpSendBufferKiB',
-  'sendThrough',
-  'interface',
-  'domainStrategy',
-  'dialerProxy',
-  'tcpFastOpen',
-  'tcpKeepAliveIdle',
-  'tcpKeepAliveInterval',
-  'tcpUserTimeout',
-  'happyEyeballsEnabled',
-  'happyEyeballsDelay',
-  'happyEyeballsIPv6',
-  'happyEyeballsInterleave',
-  'happyEyeballsMax',
-  'targetStrategy',
-  'sockoptExtra',
-];
-export const sharedStreamKeys = [
-  'fingerprint',
-  'alpn',
-  'tlsMinVersion',
-  'tlsMaxVersion',
-  'sessionResumption',
-  'disableSystemRoot',
-  'cipherSuites',
-  'curvePreferences',
-  'certificates',
-  'tlsExtra',
-  'echSockopt',
-  'realityShow',
-  'realityExtra',
-  'userAgent',
-  'muxEnabled',
-  'muxConcurrency',
-  'xudpConcurrency',
-  'xudpProxyUDP443',
-  'wsHeartbeat',
-  'xhttpMode',
-  'grpcIdleTimeout',
-  'grpcHealthTimeout',
-  'grpcPermitWithoutStream',
-  'grpcInitialWindow',
-  'kcpMtu',
-  'kcpTti',
-  'kcpUp',
-  'kcpDown',
-  'kcpCwnd',
-  'kcpWindow',
-  'hysteriaUdpTimeout',
-  'hysteriaUp',
-  'hysteriaDown',
-  'hysteriaHopInterval',
-  'xhttpExtra',
-  'finalmask',
-];
-export const sharedInputKeys = [
-  'sniffing',
-  'sniffHttp',
-  'sniffTls',
-  'sniffQuic',
-  'routeOnly',
-  'metadataOnly',
-  'domainsExcluded',
-  'ipsExcluded',
-  'userLevel',
-  'streamSettings',
-];
-export const streamProtocolOutbounds: ProtocolOutboundKind[] = [
-  'http-outbound',
-  'vmess-outbound',
-  'trojan-outbound',
-  'shadowsocks-outbound',
-  'hysteria-outbound',
-];
-export const socketProtocolOutbounds: ProtocolOutboundKind[] = [
-  ...streamProtocolOutbounds,
-  'masque-outbound',
-  'wireguard-outbound',
-  'dns-outbound',
-];
-export function commonKeys(kind: NodeKind): string[] {
-  if (isProtocolInbound(kind))
-    return sharedInputKeys.filter(
-      (k) =>
-        (!['tun-inbound', 'ics-tun'].includes(kind) || k !== 'streamSettings') &&
-        (k !== 'userLevel' || ['tun-inbound', 'ics-tun', 'tunnel-inbound'].includes(kind)),
-    );
-  if (!isProtocolOutbound(kind)) return [];
-  return [
-    ...(socketProtocolOutbounds.includes(kind) ? sharedSocketKeys : []),
-    ...(streamProtocolOutbounds.includes(kind)
-      ? sharedStreamKeys
-      : kind === 'masque-outbound'
-        ? sharedStreamKeys.filter((k) => !k.startsWith('mux') && !k.startsWith('xudp'))
-        : []),
-    ...([
-      'http-outbound',
-      'vmess-outbound',
-      'trojan-outbound',
-      'shadowsocks-outbound',
-      'dns-outbound',
-    ].includes(kind)
-      ? ['userLevel']
-      : []),
-  ];
-}
-export function hydrateProtocolCommon(
-  raw: Record<string, unknown>,
-  defaults: RuleNodeData['settings'],
-  direction: ProtocolSpec['direction'],
-): RuleNodeData['settings'] {
-  const s = { ...defaults };
-  for (const key of Object.keys(s)) {
-    const path = commonPath(key, raw, direction);
-    if (!path) continue;
-    const value = getPath(raw, path);
-    if (value === undefined) continue;
-    if (key === 'tcpFastOpen' && typeof value === 'boolean')
-      s[key] = value ? 'enabled' : 'disabled';
-    else if (listKeys.includes(key) && jsonArray(value)) s[key] = value.join(', ');
-    else if (jsonKeys.includes(key)) s[key] = JSON.stringify(value);
-    else if (key === 'happyEyeballsEnabled') s[key] = jsonRecord(value);
-    else if (
-      ['hysteriaUp', 'hysteriaDown'].includes(key) &&
-      typeof value === 'string' &&
-      /^\d+mbps$/i.test(value)
-    )
-      s[key] = Number(value.replace(/mbps/i, ''));
-    else if (key === 'hysteriaHopInterval' && typeof value === 'number') s[key] = String(value);
-    else if (key === 'userAgent' && jsonArray(value) && value.every((v) => typeof v === 'string'))
-      s[key] = value[0] ?? '';
-    else if (isSettingValue(value) && typeof value === typeof s[key]) s[key] = value;
-  }
-  const sniff = nativeValue(raw, 'sniffing');
-  if (jsonRecord(sniff) && jsonArray(sniff.destOverride))
-    for (const [key, name] of [
-      ['sniffHttp', 'http'],
-      ['sniffTls', 'tls'],
-      ['sniffQuic', 'quic'],
-    ])
-      if (Object.hasOwn(s, key)) s[key] = sniff.destOverride.includes(name);
-  return s;
-}
+
 export function protocolPreview(data: RuleNodeData): Record<string, unknown> {
   let raw = protocolJson(data);
   const spec = specForKind(data.kind);
@@ -297,7 +122,7 @@ export function protocolPreview(data: RuleNodeData): Record<string, unknown> {
         (jsonRecord(baseline) && !jsonEqual(baseline[key], s[key])),
       reset = data.native?.overrideKeys?.includes(key) && !data.overrides?.includes(key);
     if (baseline && !changed && !reset) continue;
-    let value = commonValue(key, s[key], s);
+    let value = commonValue(key, s, parseXrayJson);
     if (key === 'userAgent' && path.includes('request') && value !== undefined) value = [value];
     // Empty defaults do not erase native values on newly added nodes. Explicit
     // changes/reset do erase them, including false and zero.

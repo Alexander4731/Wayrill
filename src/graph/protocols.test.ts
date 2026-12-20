@@ -6,7 +6,7 @@ import { diagnoseRuntimeGraph } from './diagnostics';
 import { diagnoseGraph, parseGraph, serializeGraph } from './model';
 import { fieldsForStructure, structureProblems } from './protocolFields';
 import { fixtureId, fixtureKey } from './protocolFixtures';
-import { loopbackProblems, protocolConfig } from './protocols';
+import { commonPath, hydrateProtocolCommon, loopbackProblems, protocolConfig } from './protocols';
 import { compileXrayGraph } from './xrayCompiler';
 import { importXrayConfig } from './xrayImport';
 import { importXrayConfig as importAquifer } from '../../aquifer/src/graph/xrayImport';
@@ -25,6 +25,28 @@ const wrap = (outbound: Record<string, unknown>) => ({
   routing: { rules: [] },
 });
 describe('Native protocol configuration', () => {
+  it('only hydrates the protocol fields owned by the editor for that direction', () => {
+    const raw = {
+      streamSettings: { sockopt: { interface: 'Ethernet', tcpFastOpen: true } },
+      sniffing: { destOverride: ['tls'] },
+    };
+    const settings = {
+      constructor: 'kept',
+      interface: '',
+      tcpFastOpen: 'default',
+      sniffTls: false,
+    };
+    expect(commonPath('constructor', raw, 'outbound')).toBeUndefined();
+    expect(hydrateProtocolCommon(raw, settings, 'outbound')).toEqual({
+      ...settings,
+      interface: 'Ethernet',
+      tcpFastOpen: 'enabled',
+    });
+    expect(hydrateProtocolCommon(raw, settings, 'inbound')).toEqual({
+      ...settings,
+      sniffTls: true,
+    });
+  });
   it.each(['vless', 'missing'])(
     'diagnoses nested XHTTP dial-through to %s before activation',
     (target) => {

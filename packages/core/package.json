@@ -34,6 +34,7 @@
     "./nativeFields": "./src/nativeFields.ts",
     "./protocolFields": "./src/protocolFields.ts",
     "./settings": "./src/settings.ts",
+    "./protocolSettings": "./src/protocolSettings.ts",
     "./protocolCatalog": "./src/protocolCatalog.ts",
     "./nativeProperties": "./src/nativeProperties.ts"
   },

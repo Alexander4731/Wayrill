@@ -51,7 +51,7 @@ export function commonPath(
     tcpKeepAliveInterval: 'tcpKeepAliveInterval',
     tcpUserTimeout: 'tcpUserTimeout',
   };
-  if (socket[key]) return ['streamSettings', 'sockopt', socket[key]];
+  if (Object.hasOwn(socket, key)) return ['streamSettings', 'sockopt', socket[key]];
   if (key === 'sendThrough' || key === 'targetStrategy') return [key];
   const mux: Record<string, string> = {
     muxEnabled: 'enabled',
@@ -59,7 +59,8 @@ export function commonPath(
     xudpConcurrency: 'xudpConcurrency',
     xudpProxyUDP443: 'xudpProxyUDP443',
   };
-  if (mux[key] && network !== 'xhttp' && network !== 'splithttp') return ['mux', mux[key]];
+  if (Object.hasOwn(mux, key) && network !== 'xhttp' && network !== 'splithttp')
+    return ['mux', mux[key]];
   const tls: Record<string, string> = {
     fingerprint: 'fingerprint',
     alpn: 'alpn',
@@ -72,7 +73,8 @@ export function commonPath(
     certificates: 'certificates',
     echSockopt: 'echSockopt',
   };
-  if (tls[key] && security === 'tls') return ['streamSettings', 'tlsSettings', tls[key]];
+  if (Object.hasOwn(tls, key) && security === 'tls')
+    return ['streamSettings', 'tlsSettings', tls[key]];
   if (key === 'fingerprint' && security === 'reality')
     return ['streamSettings', 'realitySettings', 'fingerprint'];
   if (key === 'realityShow' && security === 'reality')
@@ -84,7 +86,7 @@ export function commonPath(
     domainsExcluded: 'domainsExcluded',
     ipsExcluded: 'ipsExcluded',
   };
-  if (direction === 'inbound' && sniff[key]) return ['sniffing', sniff[key]];
+  if (direction === 'inbound' && Object.hasOwn(sniff, key)) return ['sniffing', sniff[key]];
   if (direction === 'inbound' && key === 'streamSettings') return ['streamSettings'];
   if (key === 'userLevel') {
     const protocol = String(nativeValue(raw, 'protocol')).toLowerCase();
