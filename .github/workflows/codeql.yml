@@ -102,6 +102,25 @@ jobs:
           -MainOutputDirectory .tools/codeql-build/main
           -TunOutputDirectory .tools/codeql-build/tun
       - name: Analyze
+        id: analyze
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
+      # An upload can be "complete" even when the stored analysis has an error.
+      # Check this upload specifically, without requiring API access on fork PRs.
+      - name: Verify stored analysis
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SARIF_ID: ${{ steps.analyze.outputs.sarif-id }}
+        run: |
+          if (-not $env:SARIF_ID) { throw 'CodeQL did not return an upload ID.' }
+          $path = "repos/$env:GITHUB_REPOSITORY/code-scanning/analyses?sarif_id=$env:SARIF_ID"
+          $analyses = gh api $path | ConvertFrom-Json
+          if ($LASTEXITCODE -or -not $analyses) { throw "No stored analysis for upload $env:SARIF_ID." }
+          foreach ($analysis in $analyses) {
+            if ($analysis.error -or $analysis.rules_count -lt 1) {
+              throw "Invalid analysis $($analysis.id) for $($analysis.category) ($($analysis.rules_count) rules). $($analysis.error)"
+            }
+            Write-Host "$($analysis.category) scanned with $($analysis.rules_count) rules."
+          }
