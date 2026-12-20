@@ -15,7 +15,11 @@ import { serverEntry } from './exports';
 import { copyLayer, withPrivateStashes } from './copy';
 import { openGraphLayer } from './graphLayer';
 import { capturePoolGraph } from './model';
-import { prepareMember, type Member, type Publisher } from './publisher';
+import { prepareDelivery, prepareMember, type Member, type Publisher } from './publisher';
+import { resolvePoolDelivery } from './delivery';
+import { encodePoolDelivery } from './deliveryCompatibility';
+import { linkedStashGroupId } from './layers';
+import { putLayer } from './management';
 
 function fixture() {
   const server = {
@@ -223,25 +227,112 @@ it('creates independent per-user Stashes while preserving optional defaults and 
     },
   ]);
   bobStash.data.stash = serializeStash(changed);
+  expect(JSON.stringify(prepareDelivery(copied.pool, copied.member).graphs)).not.toContain(
+    'original-account',
+  );
   const bobDelivery = prepareMember(copied.pool, copied.member);
   expect(bobDelivery.stash).toContain('bob-account');
   expect(
     parseGraph(bobDelivery.graph).nodes.find((node) => node.id === direct.id)!.data.settings.id,
   ).toBe('bob-account');
   expect(prepareMember(pool, alice).stash).not.toContain('bob-account');
+  const removed = putLayer(copied.pool, bobStash.id, {
+    name: bobStash.name,
+    kind: 'stash',
+    stash: serializeStash({ ...changed, groups: [] }),
+  });
+  expect(() => prepareDelivery(removed, copied.member)).toThrow(/Restore/);
   expect(copyLayer(pool, 'shared', 'Another').pool.layers).toHaveLength(3);
-  const linked = withPrivateStashes(
+});
+
+it('publishes only the private credentials in every graph, including saved defaults and nested profiles', () => {
+  const { source, server } = fixture();
+  const editor = openGraphLayer();
+  const direct = editor.graph.nodes.find((node) => node.data.kind === 'direct-outbound')!;
+  const node = stashEditorNode(server, editor.graph, direct.id);
+  node.data.poolOutbound = true;
+  editor.graph.nodes = editor.graph.nodes.map((item) => (item === direct ? node : item));
+  node.data.stashLink = { groupId: 'servers', entryId: server.id };
+  const embedded = capturePoolGraph('Saved', editor.graph, source, ['prepared']);
+  const groupId = linkedStashGroupId('shared', 'servers');
+  node.data.stashLink = { groupId, entryId: server.id };
+  // A saved snapshot of a linked group must not reappear if the entire group
+  // is deleted from the recipient's copy.
+  const linked = {
+    ...capturePoolGraph(
+      'Linked',
+      editor.graph,
+      { ...source, groups: [{ ...source.groups[0], id: groupId }] },
+      [],
+    ),
+    linkedLayers: [{ id: 'shared' }],
+  };
+  const pool: Publisher = {
+    id: 'pool',
+    name: 'Pool',
+    folder: 'C:/Pool',
+    members: [],
+    configurations: [
+      { id: 'base', bundle: linked },
+      { id: 'other', bundle: embedded },
+    ],
+    layers: [
+      { id: 'shared', name: 'Shared', data: { kind: 'stash', stash: serializeStash(source) } },
+    ],
+  };
+  const member = {
+    id: 'bob',
+    name: 'Bob',
+    invite: '',
+    configurationId: 'base',
+    graphIds: ['other'],
+  };
+  const copied = withPrivateStashes(pool, member);
+  const id = copied.member.assignments![0].id;
+  const edited = applyStashCredentials(source, [
     {
-      ...pool,
-      configurations: [
-        { id: 'base', bundle: { ...bundle, version: 3, linkedLayers: [{ id: 'shared' }] } },
-      ],
+      entry: server,
+      link: { groupId: 'servers', entryId: server.id },
+      fields: entryCredentials(server).fields.map((field) => ({ ...field, value: 'bob-account' })),
     },
-    { ...bob, layerIds: [], assignments: [] },
+  ]);
+  const update = (stash: Stash) =>
+    putLayer(copied.pool, id, { kind: 'stash', name: 'Renamed', stash: serializeStash(stash) });
+  const saved = update(edited);
+  const legacy = {
+    ...saved,
+    layers: saved.layers?.map(({ id, name, data }) => ({ id, name, data })),
+  };
+  expect(() => prepareDelivery(legacy, copied.member)).toThrow(/Recreate the private copy/);
+  const delivery = encodePoolDelivery(prepareDelivery(saved, copied.member));
+  expect(JSON.stringify(delivery)).not.toContain('original-account');
+  for (const graph of ['base', 'other']) {
+    for (const stashes of [undefined, []]) {
+      const { bundle } = resolvePoolDelivery(delivery, { graph, stashes });
+      expect(
+        parseGraph(bundle.graph).nodes.find((item) => item.id === direct.id)?.data.settings.id,
+      ).toBe('bob-account');
+      const entries = parseStash(bundle.stash).groups.flatMap((group) => group.entries);
+      expect(entries.filter((entry) => entry.id === 'server')).toHaveLength(1);
+      expect(JSON.stringify(entries.find((entry) => entry.id === 'chain'))).toContain(
+        'bob-account',
+      );
+    }
+  }
+  const choice = { groupId, entryId: server.id };
+  expect(
+    resolvePoolDelivery(delivery, { graph: 'base', outbounds: { [node.id]: choice } }).selection
+      ?.outbounds?.[node.id],
+  ).toEqual(choice);
+  const next = withPrivateStashes(saved, { ...copied.member, id: 'carol', name: 'Carol' });
+  expect(next.member.layerIds).toHaveLength(1);
+  expect(JSON.stringify(prepareDelivery(next.pool, next.member))).not.toContain('original-account');
+  expect(prepareMember(saved, member).graph).toContain('original-account');
+  const removed = update({ ...edited, groups: [] });
+  expect(() => prepareDelivery(removed, { ...copied.member, graphIds: [] })).toThrow(/Restore/);
+  expect(() => prepareDelivery(removed, { ...copied.member, configurationId: 'other' })).toThrow(
+    /Restore/,
   );
-  expect(linked.member.assignments).toHaveLength(1);
-  expect(linked.member.assignments![0].id).not.toBe('shared');
-  expect(prepareMember(linked.pool, linked.member).stash).toContain('original-account');
 });
 
 it('imports only selected cached Aquifer accounts and omits previously imported accounts', () => {

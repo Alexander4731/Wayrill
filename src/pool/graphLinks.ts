@@ -1,10 +1,12 @@
 import { remapPreparedSubscriptions } from '../graph/composites';
 import { dnsFilterSettings, readDnsFilter } from '../graph/dns';
 import { parseGraph, toDocument } from '../graph/model';
-import { refreshPolicyGraph } from '../graph/policySources';
+import { refreshPolicyGraph, refreshStashComposites } from '../graph/policySources';
 import { readRuleTable, tableSettings } from '../graph/rules';
 import type { GraphState, PoolGraphLink } from '../graph/types';
-import { parseStash, serializeStash, type Stash } from '../profiles/import';
+import { parseStash, serializeStash, type Stash, type StashEntry } from '../profiles/import';
+import { stashLinkKey } from '../profiles/subscriptionReferences';
+import { findStashEntry } from '../profiles/stashModel';
 import { graphDependencies } from '../profiles/workspaceDependencies';
 import { syncStashEdits } from '../profiles/workspace';
 import { composePoolLayers, linkedStashGroupId, type PoolLayer } from './layers';
@@ -144,9 +146,15 @@ export function addLinkedFilterPorts(
   };
 }
 
-export function resolveGraphLinks(bundle: PoolBundle, layers: readonly PoolLayer[]): PoolBundle {
-  if (bundle.version === 1 || !bundle.linkedLayers) return bundle;
-  const { linkedLayers: links, ...base } = bundle;
+export function resolveGraphLinks(
+  bundle: PoolBundle,
+  layers: readonly PoolLayer[],
+  replacements?: ReadonlyMap<string, StashEntry | undefined>,
+): PoolBundle {
+  const links = graphLinks(bundle);
+  if (!links.length && !replacements?.size) return bundle;
+  const base = { ...bundle };
+  if (base.version !== 1) delete base.linkedLayers;
   const selected = selectedLayers(layers, links);
   const byId = new Map(selected.map((layer) => [layer.id, layer]));
   for (const link of links) {
@@ -160,17 +168,34 @@ export function resolveGraphLinks(bundle: PoolBundle, layers: readonly PoolLayer
     layer.data.kind === 'stash' ? linkedStash(layer).groups : [],
   );
   const localStash = parseStash(resolved.stash);
-  const sharedIds = new Set(shared.map(({ id }) => id));
-  const stash = {
-    ...localStash,
-    groups: [...localStash.groups.filter(({ id }) => !sharedIds.has(id)), ...shared],
-  };
+  const changed = new Set(shared.map(({ id }) => id));
+  const local = localStash.groups
+    .filter(({ id }) => !changed.has(id))
+    .map((group) => {
+      if (!replacements?.size) return group;
+      const entries = group.entries.map((entry) => {
+        const key = stashLinkKey({ groupId: group.id, entryId: entry.id });
+        if (!replacements.has(key)) return entry;
+        const replacement = replacements.get(key);
+        if (!replacement?.profile)
+          throw new Error(
+            `Restore “${entry.name}” in the user's Stash or update the graph before publishing.`,
+          );
+        changed.add(group.id);
+        return replacement;
+      });
+      return { ...group, entries };
+    });
+  if (!links.length && !changed.size) return bundle;
+  const stash = refreshStashComposites({ ...localStash, groups: [...local, ...shared] }, changed);
   const graph = parseGraph(resolved.graph);
-  const groupsById = new Map(stash.groups.map((group) => [group.id, group]));
+  const groupIds = new Set(stash.groups.map((group) => group.id));
   function checkReference(groupId: string, entryId?: string) {
     if (!groupId.startsWith('pool-layer-')) return;
-    const group = groupsById.get(groupId);
-    if (!group || (entryId !== undefined && !group.entries.some(({ id }) => id === entryId)))
+    if (
+      !groupIds.has(groupId) ||
+      (entryId !== undefined && !findStashEntry(stash, { groupId, entryId })?.profile)
+    )
       throw new Error(
         'This graph uses an unavailable linked Stash group or entry. Update its outbound, chain or policy group first.',
       );
@@ -178,9 +203,9 @@ export function resolveGraphLinks(bundle: PoolBundle, layers: readonly PoolLayer
   for (const { data } of graph.nodes) {
     if (data.stashLink) checkReference(data.stashLink.groupId, data.stashLink.entryId);
   }
-  const next = syncStashEdits(graph, undefined, stash, sharedIds);
+  const next = syncStashEdits(graph, undefined, stash, changed);
   const refreshed = refreshPolicyGraph(next, stash);
-  graphDependencies(refreshed, stash, new Set(), [], checkReference);
+  graphDependencies(refreshed, stash, groupIds, [], checkReference);
   return {
     ...resolved,
     graph: JSON.stringify(toDocument(refreshed)),

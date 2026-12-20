@@ -123,7 +123,12 @@ export function setLayerUsers(
   };
 }
 
-export function putLayer(pool: Publisher, id: string, layer: PoolTransfer): Publisher {
+export function putLayer(
+  pool: Publisher,
+  id: string,
+  layer: PoolTransfer,
+  privateSource = pool.layers?.find((item) => item.id === id)?.privateSource,
+): Publisher {
   const { name, ...data } = layer;
   const dependentGraphs = new Set(graphsUsingLayer(pool, id).map((graph) => graph.id));
   const next: Publisher =
@@ -134,7 +139,12 @@ export function putLayer(pool: Publisher, id: string, layer: PoolTransfer): Publ
         }
       : {
           ...pool,
-          layers: upsert(pool.layers ?? [], { id, name, data }),
+          layers: upsert(pool.layers ?? [], {
+            id,
+            name,
+            data,
+            ...(data.kind === 'stash' && privateSource ? { privateSource } : {}),
+          }),
         };
   return {
     ...next,

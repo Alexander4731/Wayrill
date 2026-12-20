@@ -4,6 +4,7 @@ import {
   composePoolLayers,
   isBundle,
   isLayer,
+  linkedStashGroupId,
   type LayerAssignment,
   type PoolLayer,
 } from './layers';
@@ -13,10 +14,11 @@ import { parsePoolBundle, type PoolBundle } from './model';
 import { resolvePoolDelivery, type PoolDelivery } from './delivery';
 import { encodePoolDelivery } from './deliveryCompatibility';
 import { validatePublishedGraph } from './validation';
-import { resolveGraphLinks } from './graphLinks';
+import { graphLinks, resolveGraphLinks } from './graphLinks';
 import { formatPoolInvitation, invitePattern, type PoolSource } from './invitation';
 import { parseGraph, toDocument } from '../graph/model';
-import { parseStash } from '../profiles/import';
+import { parseStash, type StashEntry } from '../profiles/import';
+import { stashLinkKey } from '../profiles/subscriptionReferences';
 import { withPoolUser, type PoolUser } from './exports';
 import {
   isAccountRef,
@@ -57,7 +59,9 @@ export type Publisher = {
   folder: string;
   url?: string;
   subscriberFolder?: string;
-  layers?: PoolLayer[];
+  // Private copies occupy the original layer's slot in this recipient's graphs.
+  // Only the publisher needs to remember the relationship.
+  layers?: (PoolLayer & { privateSource?: string })[];
   configurations: Configuration[];
   members: Member[];
 };
@@ -93,7 +97,16 @@ function isPublisher(value: unknown): value is Publisher {
     (value.layers === undefined ||
       (jsonArray(value.layers) &&
         value.layers.every(
-          (layer) => jsonRecord(layer) && text(layer.id) && text(layer.name) && isLayer(layer.data),
+          (layer) =>
+            jsonRecord(layer) &&
+            text(layer.id) &&
+            text(layer.name) &&
+            isLayer(layer.data) &&
+            (layer.privateSource === undefined ||
+              (layer.data.kind === 'stash' &&
+                text(layer.privateSource) &&
+                !!layer.privateSource &&
+                layer.privateSource !== layer.id)),
         ))) &&
     jsonArray(value.configurations) &&
     value.configurations.every(
@@ -183,13 +196,74 @@ export function prepareMember(
   return resolvePoolDelivery(prepareDelivery(pool, member, servers)).bundle;
 }
 
+function* stashEntries(text: string, source?: string) {
+  for (const group of parseStash(text).groups) {
+    const ids = source ? [group.id, linkedStashGroupId(source, group.id)] : [group.id];
+    for (const groupId of ids)
+      for (const entry of group.entries)
+        yield { key: stashLinkKey({ groupId, entryId: entry.id }), entry };
+  }
+}
+
+// Resolve private copies before materializing any graph. Graph links and saved
+// subscriber choices use the source layer ID, even when the editor has a copy.
+function recipientLayers(pool: Publisher, member: Member, graphs: readonly PoolBundle[]) {
+  const byId = new Map(pool.layers?.map((layer) => [layer.id, layer]));
+  const linked = new Set(graphs.flatMap((graph) => graphLinks(graph).map(({ id }) => id)));
+  const defaults = new Set(member.assignments?.map(({ id }) => id));
+  const slots = new Map<string, PoolLayer>();
+  const graphLayers = new Map<string, PoolLayer>();
+  const entries = new Map<string, StashEntry | undefined>();
+  const optional = new Map<string, StashEntry | undefined>();
+  const unmarked = new Set<string>();
+  for (const id of memberLayers(member)) {
+    const layer = byId.get(id);
+    if (!layer) throw new Error('An assigned layer was removed.');
+    const { privateSource, name, data } = layer;
+    const slot = privateSource && linked.has(privateSource) ? privateSource : id;
+    if (graphLayers.has(slot))
+      throw new Error('Choose only one copy of each graph-linked Stash for this user.');
+    const published = { id: slot, name, data };
+    slots.set(id, published);
+    graphLayers.set(slot, published);
+    if (data.kind !== 'stash') continue;
+    // Invalidate both raw and linked snapshots, including groups removed from
+    // the copy. Live graph links will supply their own remapped credentials.
+    const target = defaults.has(id) ? entries : optional;
+    const original = privateSource && byId.get(privateSource)?.data;
+    if (original && original.kind === 'stash') {
+      for (const { key } of stashEntries(original.stash, privateSource)) target.set(key, undefined);
+    }
+    for (const { key, entry } of stashEntries(data.stash)) {
+      if (!privateSource && !linked.has(id)) unmarked.add(key);
+      if (privateSource || defaults.has(id)) target.set(key, entry);
+    }
+  }
+  // A subscriber choice must never undo a deletion in a default private copy.
+  for (const [key, entry] of optional) if (!entries.has(key)) entries.set(key, entry);
+  for (const id of linked) {
+    if (graphLayers.has(id)) continue;
+    const layer = byId.get(id);
+    if (!layer) throw new Error('A linked layer is unavailable. Review the graph’s linked layers.');
+    // Older publishers did not record the source of a private copy. Never guess
+    // from its display name, or silently publish both versions of the same entry.
+    if (unmarked.size && layer.data.kind === 'stash')
+      for (const { key } of stashEntries(layer.data.stash))
+        if (unmarked.has(key))
+          throw new Error(
+            `A selected Stash shares entries with “${layer.name}”. Recreate the private copy, or explicitly assign both Stashes to share both versions.`,
+          );
+    graphLayers.set(id, layer);
+  }
+  return { slots, graphLayers: [...graphLayers.values()], entries };
+}
+
 export function prepareDelivery(
   pool: Publisher,
   member: Member,
   servers: readonly ObservedServer[] = [],
 ): PoolDelivery {
   const chosenGraphs = memberGraphs(member);
-  const chosenLayers = memberLayers(member);
   if (!member.configurationId) throw new Error('Choose a default graph for this user.');
   const settings = parsePoolSettings(member.settings);
   const accounts = new Set(member.accounts?.map(accountKey));
@@ -222,10 +296,18 @@ export function prepareDelivery(
     if (main) main.data.poolOutbound = true;
     return { ...result, graph: JSON.stringify(toDocument(graph)) };
   };
-  const graphs = chosenGraphs.map((id) => {
+  const configurations = chosenGraphs.map((id) => {
     const graph = pool.configurations.find((item) => item.id === id);
     if (!graph) throw new Error('An assigned graph was removed.');
-    const base = resolveGraphLinks(parsePoolBundle(graph.bundle), pool.layers ?? []);
+    return graph;
+  });
+  const { slots, graphLayers, entries } = recipientLayers(
+    pool,
+    member,
+    configurations.map(({ bundle }) => bundle),
+  );
+  const graphs = configurations.map(({ id, bundle }) => {
+    const base = resolveGraphLinks(parsePoolBundle(bundle), graphLayers, entries);
     return {
       id,
       bundle: personalize(
@@ -234,15 +316,10 @@ export function prepareDelivery(
       ),
     };
   });
-  const layers = chosenLayers.map((id) => {
-    const layer = pool.layers?.find((item) => item.id === id);
-    if (!layer) throw new Error('An assigned layer was removed.');
-    return layer;
-  });
+  const layers = [...slots.values()];
   const defaultLayers = (member.assignments ?? []).flatMap<LayerAssignment>(({ id, target }) => {
-    const layer = layers.find((item) => item.id === id);
-    if (!layer) throw new Error('An assigned layer was removed.');
-    if (layer.data.kind === 'stash') return [{ id }];
+    const layer = slots.get(id)!;
+    if (layer.data.kind === 'stash') return [{ id: layer.id }];
     if (layer.data.kind !== 'traffic' && layer.data.kind !== 'dns') return [];
     return target ? [{ id, target }] : [];
   });
