@@ -13,9 +13,10 @@ export const DEFAULT_METRICS_TAG = 'metrics';
 function nativeTagRoot(data: RuleNodeData) {
   try {
     const root = parseXrayJson(String(data.settings.json));
-    if (jsonRecord(root)) return root;
+    return jsonRecord(root) ? root : undefined;
   } catch {
-    /* The native editor reports invalid JSON. */
+    // The native editor reports invalid JSON.
+    return undefined;
   }
 }
 
@@ -120,5 +121,5 @@ export function tagOverrideProblem(
   if (/\p{Cc}/u.test(value) || value.includes('>>>'))
     return 'Tags cannot contain control characters or >>>.';
   if (value !== automatic && isGeneratedTag(value)) return 'This tag prefix is reserved.';
-  if (used.has(value)) return 'This tag is already used.';
+  return used.has(value) ? 'This tag is already used.' : undefined;
 }

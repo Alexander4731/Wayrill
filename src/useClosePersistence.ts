@@ -105,11 +105,9 @@ export default function useClosePersistence(
         void saveAndClose(payload);
       })
       .then((unsubscribe) => {
-        if (active) {
-          remove = unsubscribe;
-          return invoke('desktop_ready');
-        }
-        unsubscribe();
+        if (!active) return unsubscribe();
+        remove = unsubscribe;
+        return invoke('desktop_ready');
       })
       .catch((e) => {
         if (active)

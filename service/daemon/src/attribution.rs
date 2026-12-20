@@ -99,18 +99,22 @@ impl Instance {
     }
 
     pub(crate) fn retire(&self) {
-        if let Some(worker) = self.routing.lock().unwrap().take() {
+        // Publish retirement before waiting for the child to exit. A busy
+        // command lock otherwise makes running() report a live worker.
+        let worker = self.routing.lock().unwrap().take();
+        if let Some(worker) = worker {
             worker.abort();
         }
     }
 
     pub(crate) fn stop_observer(&self) {
         let mut slot = self.routing.lock().unwrap();
-        if let Some(worker) = slot.as_mut() {
-            if let Err(error) = worker.stop_attribution() {
-                crate::diagnostics::log("attribution", "warning", &error.message);
-                slot.take().unwrap().abort();
-            }
+        let Some(worker) = slot.as_mut() else { return };
+        if let Err(error) = worker.stop_attribution() {
+            let retired = slot.take().unwrap();
+            drop(slot);
+            crate::diagnostics::log("attribution", "warning", &error.message);
+            retired.abort();
         }
     }
 

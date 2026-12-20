@@ -2,7 +2,7 @@ import { makeNode, getDefinition, validateSettings } from './catalog';
 import { generatedTag } from './tags';
 import { copyOutboundBundle, attachChainUnderlay } from '@wayrill/core/outboundReferences';
 import { resolveNodeData, bindingsFor } from './defaults';
-import { allOutboundNodes } from './nativePool';
+import { allOutboundNodes, outboundNodeIndex } from './nativePool';
 import { isOutboundKind, outboundPreview } from './outbounds';
 import { runtimeOutboundBundle, xrayOutboundConfig } from './xrayCompiler';
 import { xrayOutbound, type Profile, type StashEntry } from '../profiles/import';
@@ -159,7 +159,7 @@ export function copyOutboundReference(
   }
   if (seen.has(reference.nodeId) || seen.size >= 16)
     throw new Error('Outbound definitions contain a cycle or exceed 16 nested levels.');
-  const node = allOutboundNodes(graph).find((n) => n.id === reference.nodeId);
+  const node = outboundNodeIndex(graph).get(reference.nodeId);
   if (!node || !isOutboundKind(node.data.kind))
     throw new Error('A referenced outbound no longer exists.');
   const next = new Set(seen);

@@ -72,7 +72,7 @@ export function streamRelays(config: NginxDirective[]) {
           if (competing && !(entry.tls || preRead)) return;
           if (competing && !names.some((name) => name.toLowerCase() === host.toLowerCase())) return;
           if (!map) return upstream(context, target);
-          switch (by) {
+          switch (map.args[0]) {
             case '$ssl_preread_server_name':
               return !entry.tls && preRead
                 ? upstream(context, mapValue(map, host) ?? '')
@@ -89,6 +89,8 @@ export function streamRelays(config: NginxDirective[]) {
                 ? upstream(context, mapValue(map, negotiated ?? '') ?? '')
                 : undefined;
             }
+            default:
+              return undefined;
           }
         };
         relays.push({

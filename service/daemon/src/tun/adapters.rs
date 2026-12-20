@@ -608,16 +608,11 @@ unsafe extern "system" fn created(
     context: *const c_void,
     id: *const u16,
 ) {
-    let completion = Arc::from_raw(context.cast::<Completion>());
-    let id = if id.is_null() {
-        String::new()
-    } else {
-        let mut n = 0;
-        while n < 200 && *id.add(n) != 0 {
-            n += 1;
-        }
-        String::from_utf16_lossy(std::slice::from_raw_parts(id, n))
-    };
+    // SAFETY: Successful submission transfers one Arc reference to this
+    // one-shot callback. A failed submission reclaims it at the call site.
+    let completion = unsafe { Arc::from_raw(context.cast::<Completion>()) };
+    // SAFETY: Windows lends the nullable device instance ID for this callback.
+    let id = unsafe { native::read_wide(id, 200) };
     if let Ok(mut value) = completion.value.lock() {
         *value = Some((result, id));
         completion.ready.notify_one();

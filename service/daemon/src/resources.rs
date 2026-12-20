@@ -907,11 +907,13 @@ impl Manager {
         // The only live journal while busy belongs to the worker publishing its batch.
         // Keep the guard through admission so a failed worker cannot leave a
         // pending rollback between this check and the next writer taking over.
-        if !state.busy {
-            if let Some(previous) = recover(&self.assets, &self.data)? {
-                state.stored = previous;
-                state.file_rows = None;
-            }
+        if state.busy {
+            return Ok(state);
+        }
+        let recovered = recover(&self.assets, &self.data)?;
+        if let Some(previous) = recovered {
+            state.stored = previous;
+            state.file_rows = None;
         }
         Ok(state)
     }

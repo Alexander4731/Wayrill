@@ -216,7 +216,7 @@ export default function ConfigurationStash({
     const progress = batchRef.current;
     setNotice(
       progress
-        ? `Refresh cancelled: ${progress.updated.length} updated · ${progress.failed.length} failed · ${progress.total - progress.completed} not completed.`
+        ? `Refresh cancelled: ${progress.updatedCount} updated · ${progress.failedCount} failed · ${progress.total - progress.completed} not completed.`
         : 'Operation cancelled. Committed changes were kept.',
     );
   }

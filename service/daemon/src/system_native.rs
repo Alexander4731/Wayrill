@@ -1,5 +1,5 @@
 //! Fixed Windows proxy backends. No caller-supplied executable, registry key or value name.
-use crate::native::{os_error, spawn_owned, wide};
+use crate::native::{os_error, spawn_owned, take_global_string, wide};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -13,7 +13,7 @@ use std::{
 };
 use wayrill_protocol::{ApiError, Result};
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     Networking::WinHttp::*,
     System::Registry::*,
 };
@@ -289,18 +289,6 @@ fn env_write(machine: bool, values: &BTreeMap<String, Option<RegValue>>) -> Resu
     }
     Ok(())
 }
-unsafe fn take_string(value: *mut u16) -> String {
-    if value.is_null() {
-        return String::new();
-    }
-    let mut length = 0;
-    while *value.add(length) != 0 && length < 32768 {
-        length += 1;
-    }
-    let text = String::from_utf16_lossy(std::slice::from_raw_parts(value, length));
-    GlobalFree(value.cast());
-    text
-}
 fn classic_query() -> Result<NativeValue> {
     unsafe {
         let mut info: WINHTTP_PROXY_INFO = std::mem::zeroed();
@@ -309,8 +297,8 @@ fn classic_query() -> Result<NativeValue> {
         }
         Ok(NativeValue::Winhttp {
             access: info.dwAccessType,
-            proxy: take_string(info.lpszProxy),
-            bypass: take_string(info.lpszProxyBypass),
+            proxy: take_global_string(info.lpszProxy, 32768),
+            bypass: take_global_string(info.lpszProxyBypass, 32768),
         })
     }
 }

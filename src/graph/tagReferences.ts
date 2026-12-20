@@ -78,7 +78,7 @@ export function nodeReferenceDetail(node: RuleNode, graph: GraphState): string {
 export function tagReferenceKind(key: string): TagReferenceKind | undefined {
   if (key === 'inboundTag') return 'inbound';
   if (key === 'dialerProxy') return 'dialer';
-  if (key === 'selectorPrefixes') return 'outbound';
+  return key === 'selectorPrefixes' ? 'outbound' : undefined;
 }
 
 export function tagReferenceLabel(key: string, fallback: string): string {

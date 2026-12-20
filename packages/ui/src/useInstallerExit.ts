@@ -29,9 +29,7 @@ export function useInstallerExit(canClose: () => boolean) {
     });
     void subscription
       .then(() => (active ? invoke<boolean>('installer_exit_pending') : false))
-      .then((pending) => {
-        if (active && pending) return reply();
-      })
+      .then((pending) => (active && pending ? reply() : undefined))
       .catch(() => {});
     return () => {
       active = false;

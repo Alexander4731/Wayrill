@@ -72,6 +72,7 @@ export default defineConfig(
     settings: { react: { version: 'detect' } },
     rules: {
       ...reactCorrectness,
+      '@typescript-eslint/switch-exhaustiveness-check': 'error',
       'react-hooks/rules-of-hooks': 'error',
       'react-hooks/exhaustive-deps': 'error',
       'react-hooks/set-state-in-render': 'error',

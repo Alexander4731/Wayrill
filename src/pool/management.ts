@@ -71,7 +71,7 @@ export function getLayer(pool: Publisher, id: string): PoolTransfer | undefined 
   const graph = pool.configurations.find((item) => item.id === id);
   if (graph) return { kind: 'graph', name: graph.bundle.name, bundle: graph.bundle };
   const layer = pool.layers?.find((item) => item.id === id);
-  if (layer) return { ...layer.data, name: layer.name };
+  return layer ? { ...layer.data, name: layer.name } : undefined;
 }
 
 function upsert<T extends { id: string }>(items: T[], item: T) {

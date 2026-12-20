@@ -190,5 +190,5 @@ export function resolveGraphLinks(bundle: PoolBundle, layers: readonly PoolLayer
 
 export function linkedFilterKind(kind: string) {
   if (kind === 'routing-filter') return 'traffic';
-  if (kind === 'dns-routing-filter') return 'dns';
+  return kind === 'dns-routing-filter' ? 'dns' : undefined;
 }

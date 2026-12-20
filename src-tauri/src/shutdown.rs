@@ -110,7 +110,8 @@ impl Shutdown {
 
     pub fn stop(&self) {
         self.exit().phase = Phase::Closed;
-        if let Some(task) = self.events.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let task = self.events.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(task) = task {
             task.abort();
         }
     }

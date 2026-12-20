@@ -2,7 +2,7 @@ import { copyRoutingTrace } from './routingTrace';
 import { makeNode, uniqueInboundTag, uniqueOutboundTag } from './catalog';
 import { resolveNodeData } from './defaults';
 import { protocolConfig, protocolJson } from './protocols';
-import { tunCaptureScope } from './tun';
+import { tunCaptureScope } from '@wayrill/core/tun';
 import { clearNodePosition } from './placement';
 import { isDisabledInbound, isGraphInbound } from './inboundState';
 import { captureRuleVariants, readRuleTable, tableSettings, type TableRule } from './rules';

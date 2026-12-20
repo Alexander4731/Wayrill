@@ -22,6 +22,39 @@ use windows_sys::Win32::{
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
+
+/// # Safety
+/// A non-null pointer must remain readable through the first NUL or
+/// `limit` UTF-16 units, whichever comes first.
+pub(crate) unsafe fn read_wide(pointer: *const u16, limit: usize) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    // SAFETY: Check the bound before every read. Only the scanned prefix
+    // belongs to the slice, even when the allocation is shorter than limit.
+    unsafe {
+        while len < limit && *pointer.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(pointer, len))
+    }
+}
+
+/// # Safety
+/// As for `read_wide`. The caller transfers ownership of a nullable
+/// GlobalFree allocation returned by WinINet or WinHTTP.
+pub(crate) unsafe fn take_global_string(pointer: *mut u16, limit: usize) -> String {
+    // SAFETY: The string is copied before releasing the allocation exactly once.
+    unsafe {
+        let text = read_wide(pointer, limit);
+        if !pointer.is_null() {
+            GlobalFree(pointer.cast());
+        }
+        text
+    }
+}
+
 pub fn os_error(context: &str) -> ApiError {
     ApiError::io(context, std::io::Error::last_os_error())
 }
@@ -152,11 +185,7 @@ pub fn token_sid(token: HANDLE) -> Result<String> {
         if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
             return Err(os_error("Format identity"));
         }
-        let mut n = 0;
-        while *text.add(n) != 0 {
-            n += 1;
-        }
-        let result = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        let result = read_wide(text, usize::MAX);
         LocalFree(text.cast());
         Ok(result)
     }

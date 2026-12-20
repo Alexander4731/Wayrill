@@ -48,6 +48,12 @@ it('refreshes sequentially, continues after failure, includes manually refreshed
     failed: [{ id: 'b', name: 'Changed B', message: 'Provider unavailable' }],
   });
   expect(progress.mock.calls.at(-1)?.[0].active).toBe('');
+  expect(progress.mock.calls[0][0]).toMatchObject({
+    active: 'a',
+    completed: 0,
+    updatedCount: 0,
+    failedCount: 0,
+  });
 });
 it('stops a cancelled queue and counts a native refresh that was already committed', async () => {
   const groups = [group('a'), group('b'), group('c')];
@@ -74,7 +80,7 @@ it('stops a cancelled queue and counts a native refresh that was already committ
   expect(refresh).toHaveBeenCalledTimes(2);
   expect(progress.mock.calls.at(-1)?.[0]).toMatchObject({
     completed: 2,
-    updated: ['a', 'b'],
+    updatedCount: 2,
     active: '',
   });
 });

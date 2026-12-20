@@ -48,9 +48,9 @@ try {
     } finally { Pop-Location }
     & $taskVitest run --config vitest.core.config.ts
     if ($LASTEXITCODE) { throw 'Graph/core integration tests failed.' }
-    & cargo clippy --manifest-path service/Cargo.toml --locked -p wayrill-service --features core-integration --all-targets -- -D warnings
-    if ($LASTEXITCODE) { throw 'Service/core integration lint failed.' }
-    $taskCoreArgs = @('--manifest-path', 'service/Cargo.toml', '--locked', '-p', 'wayrill-service', '--features', 'core-integration', 'core_integration_')
+    $taskCoreArgs = @('--manifest-path', 'service/Cargo.toml', '--locked', '-p', 'wayrill-service', '--features', 'core-integration')
+    & (Join-Path $PSScriptRoot 'Check-Clippy.ps1') @taskCoreArgs
+    $taskCoreArgs += 'core_integration_'
     $taskTests = @(& cargo test @taskCoreArgs -- --list)
     if ($LASTEXITCODE) { throw 'Service/core test discovery failed.' }
     if (-not @($taskTests | Where-Object { $_ -match ': test$' }).Count) { throw 'No service/core integration tests were discovered.' }

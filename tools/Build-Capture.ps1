@@ -33,7 +33,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $taskCapture $taskName) -Destination $taskSource -Recurse -Force
  }
  New-Item -ItemType Directory -Path (Join-Path $taskSource 'build')|Out-Null
- Copy-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'Check-Native.ps1'),(Join-Path $PSScriptRoot 'Enter-BuildEnvironment.ps1') -Destination (Join-Path $taskSource 'build')
+ Copy-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'Check-Native.ps1'),(Join-Path $PSScriptRoot 'Check-Clippy.ps1'),(Join-Path $PSScriptRoot 'Enter-BuildEnvironment.ps1') -Destination (Join-Path $taskSource 'build')
  Copy-Item -LiteralPath (Join-Path $taskProject 'rust-toolchain.toml') -Destination $taskSource
  $taskVendor=Join-Path $taskSource 'vendor'
  $null=& cargo vendor --manifest-path $taskManifest --locked $taskVendor

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import react from '@eslint-react/eslint-plugin';
 import { defineConfig, type OxlintConfig } from 'oxlint';
+import shared from './oxlint.shared.ts';
 
 type RuleSet = NonNullable<OxlintConfig['rules']>;
 
@@ -125,8 +126,8 @@ const baseRules: RuleSet = {
   'eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrors: 'none' }],
 };
 
-// Type-aware checks and React lifecycle rules apply to production source.
-// Test fixtures intentionally describe invalid external shapes and mock promises.
+// Test fixtures intentionally describe invalid external shapes. Only the
+// shared promise and test-runner checks need type information in tests.
 const productionRules: RuleSet = {
   ...reactCorrectness,
   ...errors([
@@ -152,6 +153,7 @@ const productionRules: RuleSet = {
     'typescript/require-await',
     'typescript/restrict-plus-operands',
     'typescript/restrict-template-expressions',
+    'typescript/switch-exhaustiveness-check',
     'typescript/unbound-method',
     'react/rules-of-hooks',
     'react/exhaustive-deps',
@@ -160,11 +162,9 @@ const productionRules: RuleSet = {
 };
 
 export default defineConfig({
-  plugins: ['typescript', 'react'],
+  ...shared,
+  plugins: [...shared.plugins, 'react'],
   jsPlugins: [{ name: '@eslint-react', specifier: '@eslint-react/eslint-plugin' }],
-  // Keep the explicit project rules authoritative instead of adding unrelated defaults.
-  categories: { correctness: 'off' },
-  options: { typeAware: true, maxWarnings: 0, reportUnusedDisableDirectives: 'warn' },
   ignorePatterns: [
     '.tools/**',
     'node_modules/**',
@@ -177,8 +177,14 @@ export default defineConfig({
     react: { version: reactVersion },
     'react-x': { version: reactVersion },
   },
-  rules: baseRules,
+  rules: { ...shared.rules, ...baseRules },
   overrides: [
+    ...shared.overrides,
+    {
+      files: ['extensions/companion/*.js'],
+      excludeFiles: ['extensions/companion/*.test.js'],
+      rules: { 'typescript/no-floating-promises': 'error' },
+    },
     { files: ['src/**/*.{ts,tsx}', 'packages/*/src/**/*.{ts,tsx}'], env: { browser: true } },
     {
       files: ['src/**/*.{ts,tsx}', 'packages/*/src/**/*.{ts,tsx}'],
@@ -190,6 +196,6 @@ export default defineConfig({
       rules: productionRules,
     },
     { files: ['src/**/*.test.{ts,tsx}'], rules: { 'typescript/no-explicit-any': 'off' } },
-    { files: ['vite.config.ts', 'vitest*.config.ts', 'oxlint.config.ts'], env: { node: true } },
+    { files: ['vite.config.ts', 'vitest*.config.ts', 'oxlint.*.ts'], env: { node: true } },
   ],
 });

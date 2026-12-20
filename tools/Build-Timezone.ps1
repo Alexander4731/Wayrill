@@ -77,8 +77,7 @@ try {
         }
         $taskArgs = @('--manifest-path', 'service/Cargo.toml', '--locked', '-p', 'wayrill-timezone', '--target', $taskTarget)
         if ($CheckX86 -and $taskArch -eq 'X86') {
-            & cargo clippy @taskArgs --all-targets -- -D warnings
-            if ($LASTEXITCODE) { throw 'Native timezone x86 lint failed.' }
+            & (Join-Path $PSScriptRoot 'Check-Clippy.ps1') @taskArgs
             if (-not $SkipTests) {
                 & cargo test @taskArgs
                 if ($LASTEXITCODE) { throw 'Native timezone x86 tests failed.' }

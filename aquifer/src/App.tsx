@@ -320,6 +320,7 @@ export default function App({
     } finally {
       if (request === inventoryRequests.sequence) setInventoryLoading(false);
     }
+    return undefined;
   }, [client, acceptInventory, inventoryRequests]);
   useEffect(() => {
     if (desktopAvailable || client !== nativeClient) void loadSessions();

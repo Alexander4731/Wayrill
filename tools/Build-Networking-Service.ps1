@@ -49,7 +49,7 @@ function Remove-PackageStage([string]$Path) {
 $OutputDirectory=$taskStage
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 try {
-$taskCaptureInputs = @('tools/Build-Capture.ps1','tools/Check-Native.ps1','service/capture')
+$taskCaptureInputs = @('tools/Build-Capture.ps1','tools/Check-Native.ps1','tools/Check-Clippy.ps1','service/capture')
 $taskCaptureKey = Get-NativeBuildKey $taskCaptureInputs
 $taskCaptureFiles = @((Join-Path $taskFinalOutput 'attribution'), (Join-Path $taskFinalOutput 'attribution-source.zip'))
 $taskCaptureOutputs = $taskCaptureFiles + (Join-Path $taskService 'daemon/src/attribution-manifest.json')

@@ -14,6 +14,7 @@ export function tunAdapterNameProblem(name: unknown): string | undefined {
     })
   )
     return 'Enter a valid adapter name (up to 100 characters).';
+  return undefined;
 }
 export const tunCaptureSettings = (ipv6: boolean) => ({
   name: DEFAULT_TUN_ADAPTER_NAME,

@@ -16,6 +16,7 @@ export function applyStashedProfile(
   position: { x: number; y: number },
   replaceId?: string,
   link?: StashLink,
+  selection: 'select' | 'preserve' = 'select',
 ): GraphState {
   if (!entry.profile)
     throw new Error(entry.problem || 'This configuration has no executable node yet.');
@@ -30,7 +31,7 @@ export function applyStashedProfile(
   const node = makeNode(entry.profile.kind, previous?.position ?? position, previous?.id);
   if (previous?.data.poolOutbound) node.data.poolOutbound = true;
   if (!previous) node.position = clearNodePosition(graph.nodes, position);
-  node.selected = true;
+  node.selected = selection === 'select' ? true : previous?.selected;
   node.data.label = entry.name;
   const note = previous?.data.description ?? '';
   node.data.description =
@@ -52,16 +53,15 @@ export function applyStashedProfile(
         .filter((b) => Object.hasOwn(entry.profile!.settings, b.nodeKey))
         .map((b) => b.nodeKey);
 
-  let nodes = previous
-    ? graph.nodes.map((n) => (n.id === previous.id ? node : { ...n, selected: false }))
-    : [...graph.nodes.map((n) => ({ ...n, selected: false })), node];
+  const deselect = <T extends { selected?: boolean }>(item: T) =>
+    selection === 'select' && item.selected ? { ...item, selected: false } : item;
+  const nodes = graph.nodes.map((n) => (n === previous ? node : deselect(n)));
+  if (!previous) nodes.push(node);
   const needsObservation = outboundNeedsObservation({ ...graph, nodes }, node);
   const previousObservation =
     previous &&
     graph.edges.find((e) => e.source === previous.id && e.sourceHandle === 'observation');
-  const edges = graph.edges
-    .filter((e) => !previous || e.source !== previous.id)
-    .map((e) => ({ ...e, selected: false }));
+  const edges = graph.edges.filter((e) => !previous || e.source !== previous.id).map(deselect);
   if (needsObservation || (previousObservation && node.data.kind !== 'block-outbound')) {
     let observer =
       graph.nodes.find(
@@ -74,7 +74,7 @@ export function applyStashedProfile(
       );
       const settings = observationSnapshot(node.data);
       if (settings) observer.data.settings = settings;
-      nodes = [...nodes, observer];
+      nodes.push(observer);
     }
     edges.push({
       id: previousObservation?.id ?? crypto.randomUUID(),
@@ -82,7 +82,7 @@ export function applyStashedProfile(
       sourceHandle: 'observation',
       target: observer.id,
       targetHandle: 'in',
-      selected: false,
+      selected: selection === 'select' ? false : previousObservation?.selected,
     });
   }
   if (nodes.length > 500)
@@ -125,20 +125,8 @@ export function applyStashedEntry(
   node: RuleNode,
   link: StashLink,
 ): GraphState {
-  if (entry.profile) {
-    const next = applyStashedProfile(graph, entry, node.position, node.id, link);
-    return {
-      ...next,
-      nodes: next.nodes.map((n) => ({
-        ...n,
-        selected: graph.nodes.find((old) => old.id === n.id)?.selected,
-      })),
-      edges: next.edges.map((e) => ({
-        ...e,
-        selected: graph.edges.find((old) => old.id === e.id)?.selected,
-      })),
-    };
-  }
+  if (entry.profile)
+    return applyStashedProfile(graph, entry, node.position, node.id, link, 'preserve');
   if (!entry.draft || entry.draft.kind !== node.data.kind) return graph;
   const data = {
     ...node.data,

@@ -235,6 +235,7 @@ export async function uploadSubscriptionDocument(
     return sourceGraphToken;
   }
   await waitSubscriptionJob(job);
+  return undefined;
 }
 export function readServiceStash() {
   return enqueue(async () => {

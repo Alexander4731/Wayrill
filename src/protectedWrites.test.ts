@@ -114,6 +114,7 @@ it('resumes the same Stash commit after an interruption before the draft is save
     }
     if (args.key === 'workspace' && failWorkspace) throw new Error('disk busy');
     files.set(args.key, args.text);
+    return undefined;
   });
   let receipt: string | undefined;
   let committed = 0;

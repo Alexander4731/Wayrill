@@ -6,7 +6,8 @@ subscriptions, VM addresses or private files.
 
 | What you changed | Command | Requirements |
 | --- | --- | --- |
-| Editor, graph compiler or shared TypeScript | `npm run check`, `npm test`, `npm run build` | Node.js 26 LTS and `npm ci` |
+| Main editor and graph compiler | `npm run check`, `npm test`, `npm run build` | Node.js 26 LTS and `npm ci` |
+| Both editors or shared frontend code | `npm run check:all`, `npm run test:all`, `npm run build:all` | Same Node dependencies |
 | Browser Companion | `npm run check:companion`, `npm run test:companion` (also included above) | Same Node dependencies; synthetic browser/native API peers |
 | Windows service, desktop shell or capture | `pwsh -NoProfile -File tools/Check-Native.ps1` | Pinned Rust, MSVC/SDK; Node dependencies for service/desktop |
 | Xray configuration compatibility or service transformations | `npm run test:core` | Public core/service package built from this checkout |
@@ -18,11 +19,13 @@ subscriptions, VM addresses or private files.
 discover the executable-backed integration files. `npm run check` also checks
 their types and style, so separating execution does not hide broken source.
 
-Type checking runs the native TypeScript 7 compiler through `npm run typecheck`.
-Oxlint handles syntax and type-aware lint rules, retaining the React JavaScript
-plugins for lifecycle and resource-cleanup checks. Production-only rules remain
-separate from test fixtures and build configuration. The TypeScript 6 API is a
-plugin compatibility dependency, not the compiler used by the check/build scripts.
+Both frontends load [the shared Oxlint checks](../../oxlint.shared.ts) for
+common errors, JSX accessibility and Vitest. The main editor uses TypeScript 7
+and Oxlint. Aquifer also runs ESLint with TypeScript 6 for React and typed
+production checks. Both reject implicit returns and unhandled union cases.
+The Companion uses Node's test runner and gets its own production promise checks.
+Stylelint reads the shared CSS definitions so a misspelled theme variable fails
+the same way in either editor.
 
 The React correctness subset follows the installed plugin's recommended rules,
 with explicit exclusions for compiler-adoption and naming/API migrations. Keep
@@ -31,8 +34,9 @@ type-aware rules in the native `typescript/*` backend: the
 does not provide a TypeScript program to plugins.
 
 `tools/Check-Native.ps1` runs formatting, strict all-target Clippy and locked tests.
-Use `-Component service`, `desktop` or `capture` to select a workspace. Capture
-always covers default and attribution-only features. Service checks also run the
+Use `-Component` with `service`, `desktop`, `capture`, `aquifer` or `pool` to select
+a workspace. [The Clippy policy](../../tools/Check-Clippy.ps1) applies to all
+five, the x86 timezone checks and the core integration build. Service checks also run the
 self-contained installer PowerShell contracts with temporary files and mocked
 system calls. No service installation, routing activation or elevation is needed.
 
@@ -97,8 +101,9 @@ pwsh -NoProfile -File tools/Build-XrayCores.ps1 -BuildOnly `
     -TunOutputDirectory .tools/core-check/tun
 ```
 
-This builds and tests the pinned cores without packaging an installer or updating
-worker manifests. Main and TUN sources remain in separate generated trees under
+This runs `go vet` and the maintained regressions on each variant's assembled
+packages, then verifies both executable hashes. It leaves worker manifests
+unchanged. Main and TUN sources remain in separate generated trees under
 `.tools/main-source/` and `.tools/tun-source/`, so analysis sees each variant in
 its real package context. Go analysis uses manual build tracing, including test
 code; raw extension files are not standalone Go packages. Source, patch, SDK and

@@ -84,22 +84,60 @@ export function putStashEntry(
   destination?: StashLink | string,
   expected?: StashEntry,
 ): Stash {
-  const link = typeof destination === 'string' ? undefined : destination;
-  const groupId =
-    typeof destination === 'string' ? destination : (link?.groupId ?? DEFAULT_GROUP_ID);
-  const group = stash.groups.find((g) => g.id === groupId);
-  if (!link && isPoolStashGroup(groupId))
-    throw new Error('Choose a local Stash group for the new outbound.');
-  if (!link && !group && groupId !== DEFAULT_GROUP_ID)
-    throw new Error('This Stash group no longer exists. Choose another group.');
-  if (link && (!group || !group.entries.some((e) => e.id === link.entryId)))
-    throw new Error('This Stash entry no longer exists. Reopen it before saving.');
-  const previous = link ? findStashEntry(stash, link) : undefined;
-  if (
-    expected &&
-    (!previous || definitionKeys.some((key) => !jsonEqual(previous[key], expected[key])))
-  )
-    throw new Error('This Stash entry changed while editing. Reopen it before saving.');
+  return putStashEntries(stash, [{ entry, destination, expected }]);
+}
+
+/** Validate against one snapshot and copy each edited group just once. */
+export function putStashEntries(
+  stash: Stash,
+  writes: readonly { entry: StashEntry; destination?: StashLink | string; expected?: StashEntry }[],
+): Stash {
+  if (!writes.length) return stash;
+  const groups = new Map(stash.groups.map((group) => [group.id, group]));
+  const changes = new Map<
+    string,
+    { replacements: Map<string, StashEntry>; additions: StashEntry[] }
+  >();
+  for (const { entry, destination, expected } of writes) {
+    const link = typeof destination === 'string' ? undefined : destination;
+    const groupId =
+      typeof destination === 'string' ? destination : (link?.groupId ?? DEFAULT_GROUP_ID);
+    const previous = link && findStashEntry(stash, link);
+    if (link && !previous)
+      throw new Error('This Stash entry no longer exists. Reopen it before saving.');
+    if (
+      expected &&
+      (!previous || definitionKeys.some((key) => !jsonEqual(previous[key], expected[key])))
+    )
+      throw new Error('This Stash entry changed while editing. Reopen it before saving.');
+    let change = changes.get(groupId);
+    if (!change) {
+      change = { replacements: new Map(), additions: [] };
+      changes.set(groupId, change);
+    }
+    if (previous) {
+      change.replacements.set(previous.id, savedEntry(entry, previous));
+    } else {
+      if (isPoolStashGroup(groupId))
+        throw new Error('Choose a local Stash group for the new outbound.');
+      if (!groups.has(groupId)) {
+        if (groupId !== DEFAULT_GROUP_ID)
+          throw new Error('This Stash group no longer exists. Choose another group.');
+        groups.set(groupId, defaultGroup());
+      }
+      change.additions.push(savedEntry(entry));
+    }
+  }
+  for (const [id, { replacements, additions }] of changes) {
+    const group = groups.get(id)!;
+    const entries = group.entries.map((entry) => replacements.get(entry.id) ?? entry);
+    for (const entry of additions) entries.push(entry);
+    groups.set(id, { ...group, entries });
+  }
+  return { ...stash, groups: [...groups.values()] };
+}
+
+function savedEntry(entry: StashEntry, previous?: StashEntry): StashEntry {
   const next = {
     ...entry,
     ...(previous
@@ -117,19 +155,7 @@ export function putStashEntry(
   };
   if (next.health && (!next.profile || policyProfileId(next.profile) !== next.health.profileId))
     delete next.health;
-  const target = group ?? defaultGroup();
-  const updated = {
-    ...target,
-    entries: previous
-      ? target.entries.map((e) => (e.id === link!.entryId ? next : e))
-      : [...target.entries, next],
-  };
-  return {
-    ...stash,
-    groups: group
-      ? stash.groups.map((g) => (g === group ? updated : g))
-      : [...stash.groups, updated],
-  };
+  return next;
 }
 export function removeStashEntries(stash: Stash, links: StashLink[]): Stash {
   const byGroup = new Map<string, Set<string>>();

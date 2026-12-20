@@ -42,8 +42,7 @@ try {
             if ($LASTEXITCODE) { throw "$taskComponent formatting failed." }
             $taskCheckArgs = @('--manifest-path', $taskManifest, '--locked')
             if ($taskComponent -eq 'service') { $taskCheckArgs += '--workspace' }
-            & cargo clippy @taskCheckArgs --all-targets -- -D warnings
-            if ($LASTEXITCODE) { throw "$taskComponent lint failed." }
+            & (Join-Path $PSScriptRoot 'Check-Clippy.ps1') @taskCheckArgs
             if (-not $SkipTests) {
                 & cargo test @taskCheckArgs
                 if ($LASTEXITCODE) { throw "$taskComponent tests failed." }

@@ -154,6 +154,7 @@ function translation(edge: EdgeGeometry, old: EdgeGeometry): Point | undefined {
     edge.targetPosition === old.targetPosition
   )
     return { x, y };
+  return undefined;
 }
 
 const inputKey = (edge: EdgeGeometry) => JSON.stringify([edge.target, edge.targetHandle ?? '']);

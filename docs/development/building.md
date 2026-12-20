@@ -31,8 +31,8 @@ require Node.js.
 backend. The `typescript` 6.x library and ESLint peer dependency remain for the
 React JavaScript plugins that check component lifecycles and resource cleanup;
 the main app's checks do not invoke the TypeScript 6 compiler or the ESLint CLI.
-Aquifer currently uses TypeScript 6 and ESLint. Use the npm scripts so compiler
-selection is explicit for each workspace.
+Aquifer runs the shared Oxlint checks alongside TypeScript 6 and ESLint.
+Use the npm scripts so compiler selection is explicit for each workspace.
 
 ## Windows desktop and native components
 

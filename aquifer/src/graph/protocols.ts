@@ -1,5 +1,9 @@
 import { isIpLiteral } from './addressValidation';
-import { tunCaptureSettings, DEFAULT_ICS_ADAPTER_NAME, tunAdapterNameProblem } from './tun';
+import {
+  tunCaptureSettings,
+  DEFAULT_ICS_ADAPTER_NAME,
+  tunAdapterNameProblem,
+} from '@wayrill/core/tun';
 import { omitCoreDefaults } from './coreDefaults';
 import { protocolSource } from './protocolSource';
 import {

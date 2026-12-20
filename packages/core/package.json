@@ -10,6 +10,7 @@
     "./xrayConfigNames": "./src/xrayConfigNames.ts",
     "./omitCoreDefaults": "./src/omitCoreDefaults.ts",
     "./proxyInbound": "./src/proxyInbound.ts",
+    "./tun": "./src/tun.ts",
     "./outboundDependencies": "./src/outboundDependencies.ts",
     "./outboundReferences": "./src/outboundReferences.ts",
     "./trafficTuning": "./src/trafficTuning.ts",

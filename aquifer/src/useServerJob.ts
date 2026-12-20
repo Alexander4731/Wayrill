@@ -276,10 +276,10 @@ export function useServerJob(
         expected.phase === 'completed'
       )
         return submit({ ...action, id: crypto.randomUUID().replaceAll('-', '') }, expected);
+      return undefined;
     },
-    retryRequest: () => {
-      if (state.phase === 'rejected' && state.retry) return submit(state.attempt.request, state);
-    },
+    retryRequest: () =>
+      state.phase === 'rejected' && state.retry ? submit(state.attempt.request, state) : undefined,
     checkProgress: () => {
       if (state.phase === 'paused') transition(state, { ...state.resume, error: undefined });
     },

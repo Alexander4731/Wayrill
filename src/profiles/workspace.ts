@@ -2,7 +2,7 @@ import { isOutboundKind } from '../graph/outbounds';
 import { preparedEntry, profileNode, samePreparedDefinition } from '../graph/composites';
 import { jsonEqual } from '../graph/xrayJson';
 import { applyStashedEntry } from './graph';
-import { DEFAULT_GROUP_ID, findStashEntry, putStashEntry } from './stashModel';
+import { DEFAULT_GROUP_ID, findStashEntry, putStashEntries } from './stashModel';
 import type { Stash, StashEntry, ProfileKind } from './import';
 import type { GraphState, RuleNode, RuleNodeData, StashLink } from '../graph/types';
 
@@ -75,42 +75,37 @@ export function syncGraphEdits(
   library: Stash,
   adopt = false,
 ) {
-  let graph = after,
-    stash = library;
   const oldNodes = new Map(before.nodes.map((n) => [n.id, n]));
-  const edits = new Map<string, { entry: StashEntry; link: StashLink; editedId: string }>();
-  for (const node of after.nodes) {
-    if (!isOutboundKind(node.data.kind)) continue;
+  const edits = new Map<string, { node: RuleNode; link: StashLink; previous?: StashEntry }>();
+  // Assign links before snapshotting so a chain can refer to a later node.
+  const nodes = after.nodes.map((node) => {
+    if (!isOutboundKind(node.data.kind)) return node;
     const old = oldNodes.get(node.id);
     const changed = !old || !jsonEqual(content(old.data), content(node.data));
     const link = node.data.stashLink;
-    const previous = link && findStashEntry(stash, link);
+    const previous = link && findStashEntry(library, link);
     if (previous && (!old?.data.stashLink || linkKey(old.data.stashLink) !== linkKey(link)))
-      continue;
-    if (previous && !changed) continue;
-    if (!previous && !changed && !adopt) continue;
-    const entry = snapshotGraphEntry(graph, node, previous?.id, previous);
-    const nextLink = previous ? link : { groupId: DEFAULT_GROUP_ID, entryId: entry.id };
-    stash = putStashEntry(stash, entry, previous ? nextLink : undefined);
-    const saved = findStashEntry(stash, nextLink)!;
-    graph = {
-      ...graph,
-      nodes: graph.nodes.map((n) =>
-        n.id === node.id ? { ...n, data: { ...n.data, stashLink: nextLink } } : n,
-      ),
-    };
-    edits.set(linkKey(nextLink), { entry: saved, link: nextLink, editedId: node.id });
-  }
-  for (const { entry, link, editedId } of edits.values()) {
-    for (const node of graph.nodes) {
-      if (
-        node.id === editedId ||
-        !node.data.stashLink ||
-        linkKey(node.data.stashLink) !== linkKey(link)
-      )
-        continue;
-      graph = applyStashedEntry(graph, entry, node, link);
-    }
+      return node;
+    if (!changed && (previous || !adopt)) return node;
+    const nextLink = previous ? link : { groupId: DEFAULT_GROUP_ID, entryId: crypto.randomUUID() };
+    edits.set(linkKey(nextLink), { node, link: nextLink, previous });
+    return previous ? node : { ...node, data: { ...node.data, stashLink: nextLink } };
+  });
+  if (!edits.size) return { graph: after, stash: library };
+  let graph = { ...after, nodes };
+  const stash = putStashEntries(
+    library,
+    [...edits.values()].map(({ node, link, previous }) => ({
+      entry: snapshotGraphEntry(graph, node, link.entryId, previous),
+      destination: previous ? link : undefined,
+    })),
+  );
+  for (const node of nodes) {
+    const link = node.data.stashLink;
+    if (!link) continue;
+    const edit = edits.get(linkKey(link));
+    if (edit && node.id !== edit.node.id)
+      graph = applyStashedEntry(graph, findStashEntry(stash, link)!, node, link);
   }
   return { graph, stash };
 }
@@ -140,14 +135,13 @@ export function syncStashEdits(
   scope?: ReadonlySet<string>,
 ): GraphState {
   let next = graph;
+  const detached = new Set<string>();
   for (const node of graph.nodes) {
     const link = node.data.stashLink;
     if (!link || !isOutboundKind(node.data.kind) || (scope && !scope.has(link.groupId))) continue;
     const entry = findStashEntry(after, link);
     if (!entry) {
-      const data = { ...node.data };
-      delete data.stashLink;
-      next = { ...next, nodes: next.nodes.map((n) => (n.id === node.id ? { ...n, data } : n)) };
+      detached.add(node.id);
       continue;
     }
     const previous = before && findStashEntry(before, link);
@@ -163,7 +157,14 @@ export function syncStashEdits(
       continue;
     next = applyStashedEntry(next, entry, node, link);
   }
-  return next;
+  if (!detached.size) return next;
+  const nodes = next.nodes.map((node) => {
+    if (!detached.has(node.id)) return node;
+    const data = { ...node.data };
+    delete data.stashLink;
+    return { ...node, data };
+  });
+  return { ...next, nodes };
 }
 
 function mergeEditedFields<T extends object>(before: T, draft: T, latest: T): T {

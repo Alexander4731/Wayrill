@@ -1,7 +1,10 @@
 mod scope;
 
 use crate::{
-    native::{os_error, restrict_token, spawn_owned, spawn_with_token, token_sid, wide, Handle},
+    native::{
+        os_error, restrict_token, spawn_owned, spawn_with_token, take_global_string, token_sid,
+        wide, Handle,
+    },
     storage,
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,7 @@ use std::{
 };
 use wayrill_protocol::{ApiError, Result};
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
     Networking::WinInet::*,
     Security::{
         TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
@@ -165,18 +168,6 @@ pub fn helper() -> Result<Value> {
         "INVALID_PARAMS",
         "Unknown settings helper operation.",
     ))
-}
-unsafe fn string(pointer: *mut u16) -> String {
-    if pointer.is_null() {
-        return String::new();
-    }
-    let mut n = 0;
-    while *pointer.add(n) != 0 {
-        n += 1;
-    }
-    let value = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, n));
-    GlobalFree(pointer.cast());
-    value
 }
 // The active policy selects the store, but every snapshot and lease pins that
 // scope. A policy change must never redirect recovery into a different store.
@@ -331,9 +322,9 @@ fn query(scope: Scope) -> Result<ProxySettings> {
         let settings = ProxySettings {
             scope,
             flags: options[0].Value.dwValue,
-            server: string(options[1].Value.pszValue),
-            bypass: string(options[2].Value.pszValue),
-            auto_config_url: string(options[3].Value.pszValue),
+            server: take_global_string(options[1].Value.pszValue, usize::MAX),
+            bypass: take_global_string(options[2].Value.pszValue, usize::MAX),
+            auto_config_url: take_global_string(options[3].Value.pszValue, usize::MAX),
         };
         ensure_scope(scope)?;
         Ok(settings)

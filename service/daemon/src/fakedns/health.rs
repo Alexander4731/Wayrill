@@ -150,7 +150,8 @@ impl Monitor {
     }
 
     pub(super) fn check(&self) -> Result<()> {
-        if let Some(error) = self.error.lock().unwrap().clone() {
+        let error = self.error.lock().unwrap().clone();
+        if let Some(error) = error {
             return Err(error);
         }
         if self

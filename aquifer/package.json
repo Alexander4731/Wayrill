@@ -9,7 +9,7 @@
     "test": "vitest run",
     "check": "npm run lint && tsc -b && npm run format:check",
     "lint": "npm run lint:ts && npm run lint:css",
-    "lint:ts": "eslint src vite.config.ts vitest.config.ts vitest.core.config.ts eslint.config.js --max-warnings 0",
+    "lint:ts": "oxlint --config ../oxlint.shared.ts src --max-warnings 0 && eslint src vite.config.ts vitest.config.ts vitest.core.config.ts eslint.config.js --max-warnings 0",
     "lint:css": "stylelint \"src/**/*.css\" --config ../stylelint.config.js --max-warnings 0",
     "format": "prettier --write src vite.config.ts package.json vitest.config.ts vitest.core.config.ts eslint.config.js",
     "format:check": "prettier --check src vite.config.ts package.json vitest.config.ts vitest.core.config.ts eslint.config.js",

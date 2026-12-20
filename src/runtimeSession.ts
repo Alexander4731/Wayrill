@@ -259,6 +259,7 @@ export class RuntimeSession {
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
       }
     }
+    return undefined;
   }
 
   refresh = (): Promise<void> => {
@@ -374,6 +375,9 @@ export class RuntimeSession {
           throw error;
       }
       switch (receipt?.state) {
+        case 'pending':
+          await waitForTestJob(250, signal);
+          break;
         case 'succeeded':
           return;
         case 'failed':
@@ -388,8 +392,10 @@ export class RuntimeSession {
             'COMMAND_OUTCOME_UNAVAILABLE',
             'The command outcome is unavailable. Review the current routing state.',
           );
+        case undefined:
         default:
-          await waitForTestJob(receipt ? 250 : 1000, signal);
+          // A missing reply or an unfamiliar service state must not spin.
+          await waitForTestJob(1000, signal);
       }
     }
   }

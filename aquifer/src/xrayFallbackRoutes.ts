@@ -61,6 +61,7 @@ function fallback(inbound: BoundInbound, hostname: string, alpn: string, path: s
       return;
     }
   }
+  return undefined;
 }
 
 /**

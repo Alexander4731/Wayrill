@@ -80,13 +80,22 @@ describe('Shared outbound definitions', () => {
         { id: 'two', outbound: { type: 'node', nodeId: 'test-group' } },
       ],
     });
-    graph.nodes.push(chain);
+    // Canvas order can put a chain ahead of every member it refers to.
+    graph.nodes.unshift(chain);
     const saved = syncGraphEdits({ ...graph, nodes: [] }, graph, empty());
     for (const kind of ['policy-group', 'proxy-chain'] as const) {
       const entry = stashRows(saved.stash, kind)[0].entry;
       expect(entry.manual).toBe(true);
       expect(entry.profile?.kind).toBe(kind);
     }
+    const steps = stashRows(saved.stash, 'proxy-chain')[0].entry.profile!.settings.steps;
+    const links = new Map(saved.graph.nodes.map((node) => [node.id, node.data.stashLink]));
+    expect(JSON.parse(String(steps))).toMatchObject({
+      steps: [
+        { outbound: { source: links.get('test-first') } },
+        { outbound: { source: links.get('test-group') } },
+      ],
+    });
     expect(parseStash(serializeStash(saved.stash))).toEqual(saved.stash);
   });
   it('rejects stale library editor saves and does not mutate the prior snapshot', () => {
