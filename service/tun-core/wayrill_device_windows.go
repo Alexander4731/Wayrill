@@ -42,25 +42,33 @@ func wayrillOwnsDialer(tag string) bool {
 }
 
 func openPacketDevice(name, prefix string) (*packetDevice, error) {
-	open := func(key string) (*os.File, error) {
-		n, err := strconv.ParseUint(os.Getenv(key), 10, 64)
+	pipe := func(key string) (windows.Handle, error) {
+		// Windows uses 32-bit handle values even in a 64-bit process.
+		// Reject excess bits before passing the handle to the kernel.
+		n, err := strconv.ParseUint(os.Getenv(key), 10, 32)
 		if err != nil || n == 0 {
-			return nil, fmt.Errorf("missing %s", key)
+			return 0, fmt.Errorf("invalid %s", key)
 		}
-		if t, err := windows.GetFileType(windows.Handle(n)); err != nil || t != windows.FILE_TYPE_PIPE {
-			return nil, fmt.Errorf("invalid %s", key)
+		h := windows.Handle(n)
+		if t, err := windows.GetFileType(h); err != nil || t != windows.FILE_TYPE_PIPE {
+			return 0, fmt.Errorf("invalid %s", key)
 		}
-		return os.NewFile(uintptr(n), key), nil
+		return h, nil
 	}
-	rx, err := open(prefix + "_RX")
+	r, err := pipe(prefix + "_RX")
 	if err != nil {
 		return nil, err
 	}
-	tx, err := open(prefix + "_TX")
+	w, err := pipe(prefix + "_TX")
+	if err == nil && r == w {
+		err = fmt.Errorf("%s requires distinct packet pipes", prefix)
+	}
 	if err != nil {
-		rx.Close()
+		windows.CloseHandle(r)
 		return nil, err
 	}
+	rx := os.NewFile(uintptr(r), prefix+"_RX")
+	tx := os.NewFile(uintptr(w), prefix+"_TX")
 	return &packetDevice{name: name, rx: rx, tx: tx, reader: bufio.NewReaderSize(rx, 65536)}, nil
 }
 

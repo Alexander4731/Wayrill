@@ -1,11 +1,41 @@
 package tun
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestPacketDeviceInheritedHandles(t *testing.T) {
+	// Loop the two ends of an anonymous pipe back through the packet framer.
+	var rx, tx windows.Handle
+	if err := windows.CreatePipe(&rx, &tx, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_PACKET_TX", strconv.FormatUint(uint64(tx), 10))
+	t.Setenv("TEST_PACKET_RX", strconv.FormatUint(uint64(rx)+(1<<32), 10))
+	if _, err := openPacketDevice("test", "TEST_PACKET"); err == nil {
+		t.Fatal("oversized handle was accepted as an inherited pipe")
+	}
+	t.Setenv("TEST_PACKET_RX", strconv.FormatUint(uint64(rx), 10))
+	device, err := openPacketDevice("test", "TEST_PACKET")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Close()
+	packet := []byte("packet pipe round trip")
+	if err := device.WritePacket(packet, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := device.ReadPacket(make([]byte, 64)); err != nil || !bytes.Equal(got, packet) {
+		t.Fatalf("read %q, %v", got, err)
+	}
+}
 
 func TestAdapterReplyScope(t *testing.T) {
 	for _, pair := range [][2]string{{"10.90.0.1", "198.51.100.7"}, {"fd90::2", "2001:db8::1"}} {

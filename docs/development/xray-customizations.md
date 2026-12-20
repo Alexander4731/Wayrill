@@ -107,7 +107,9 @@ reset.
 ### X20 — TUN and the adapter boundary
 
 Each enabled adapter gets a separate pair of one-way anonymous pipes for
-length-prefixed IP packets. The restricted router runs one TUN stack per
+length-prefixed IP packets. The worker checks that the inherited handle
+numbers fit the 32-bit Windows handle range and refer to distinct pipe
+handles before taking ownership. The restricted router runs one TUN stack per
 inbound. Both use the graph's DNS, policy groups and outbounds. Xray matches
 each inbound's own tag against the routing rules, including after live Apply.
 Host packets require local attribution. The ICS adapter identifies shared
@@ -563,7 +565,7 @@ Broad upstream test audits remain separate from the contributor build gate.
 | `service/core-control/adapter_windows.go` | `main/wayrill_control_adapter_windows.go` | X20 adapter command |
 | `service/tun-core/wayrill_device_windows.go` | `proxy/tun/wayrill_device_windows.go` | X20 packet transport and Wintun pumps |
 | `service/tun-core/wayrill_replies_windows.go` | `proxy/tun/wayrill_replies_windows.go` | X20 return packet validation |
-| `service/tun-core/wayrill_device_windows_test.go` | `proxy/tun/wayrill_device_windows_test.go` | X20 reply and fragment tests |
+| `service/tun-core/wayrill_device_windows_test.go` | `proxy/tun/wayrill_device_windows_test.go` | X20 inherited pipe, reply and fragment tests |
 | `service/tun-core/wayrill_tcp_windows_test.go` | `proxy/tun/wayrill_tcp_windows_test.go` | X21 FIN and reset regression |
 | `service/core-control/diagnostics.go` | `main/wayrill_control_diagnostics.go` | X12 isolated routing/DNS diagnostics |
 | `service/core-control/diagnostics_test.go` | `main/wayrill_control_diagnostics_test.go` | X12 matcher, DNS policy/fallback and cancellation tests |
