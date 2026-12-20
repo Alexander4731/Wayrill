@@ -549,31 +549,51 @@ impl Counts {
 }
 
 #[derive(Default)]
+enum CounterState {
+    #[default]
+    Measuring,
+    Gap,
+    AwaitingBaseline,
+}
+
+#[derive(Default)]
 struct Counter {
     previous: u64,
     total: u128,
-    complete: bool,
+    state: CounterState,
     rate: Option<f64>,
 }
 impl Counter {
-    fn observe(&mut self, reading: Option<u64>, seconds: Option<f64>, rebaseline: bool) -> u128 {
-        // A missing never-active counter means idle. A missing active counter
-        // invalidates this direction until two adjacent readings are available.
-        let complete = reading.is_some() || self.previous == 0;
-        let current = reading.unwrap_or(self.previous);
+    fn reset(&mut self) {
+        // Xray keeps counting. Only a reading of this direction can establish
+        // its new baseline, even if other counters have already resumed.
+        self.state = CounterState::AwaitingBaseline;
+        self.total = 0;
+        self.rate = None;
+    }
+
+    fn observe(&mut self, reading: Option<u64>, seconds: Option<f64>) -> u128 {
+        self.rate = None;
+        let Some(current) = reading else {
+            if self.previous == 0 {
+                // Xray can omit idle counters.
+                self.rate = seconds.map(|_| 0.0);
+            } else if matches!(self.state, CounterState::Measuring) {
+                self.state = CounterState::Gap;
+            }
+            return 0;
+        };
         let delta = current.checked_sub(self.previous);
-        self.rate = if complete && self.complete {
-            seconds.zip(delta).map(|(s, bytes)| bytes as f64 / s)
-        } else {
-            None
-        };
         self.previous = current;
-        self.complete = complete;
-        let added = if rebaseline {
-            0
-        } else {
-            u128::from(delta.unwrap_or(current))
-        };
+        match std::mem::replace(&mut self.state, CounterState::Measuring) {
+            CounterState::AwaitingBaseline => return 0,
+            // A gap preserves the byte delta, but it spans multiple intervals.
+            CounterState::Gap => {}
+            CounterState::Measuring => {
+                self.rate = seconds.zip(delta).map(|(s, bytes)| bytes as f64 / s);
+            }
+        }
+        let added = u128::from(delta.unwrap_or(current));
         self.total = self.total.saturating_add(added);
         added
     }
@@ -758,7 +778,7 @@ pub struct Traffic {
     generation: u64,
     revision: u64,
     counter_epoch: u64,
-    rebaseline: bool,
+    skip_next_point: bool,
     state: &'static str,
     error: Option<&'static str>,
     last_persist: Instant,
@@ -787,7 +807,7 @@ impl Traffic {
             generation: 0,
             revision: 0,
             counter_epoch: 0,
-            rebaseline: false,
+            skip_next_point: false,
             state: "stopped",
             error: None,
             last_persist: now,
@@ -809,7 +829,7 @@ impl Traffic {
         }
         self.generation = generation;
         self.resolver_activity = ResolverActivity::default();
-        self.rebaseline = false;
+        self.skip_next_point = false;
         self.revision = revision;
         self.session = Counts::default();
         for endpoints in &mut self.counters {
@@ -901,16 +921,17 @@ impl Traffic {
             read(EndpointScope::Inbound)?,
             read(EndpointScope::Outbound)?,
         ];
-        let interval = self.last.map(|last| now.duration_since(last)).filter(|d| {
-            *d >= MIN_RATE_INTERVAL && *d < Duration::from_secs(30) && !self.rebaseline
-        });
+        let interval = self
+            .last
+            .map(|last| now.duration_since(last))
+            .filter(|d| *d >= MIN_RATE_INTERVAL && *d < Duration::from_secs(30));
         let seconds = interval.map(|duration| duration.as_secs_f64());
         let mut delta = Counts::default();
         let (mut upload_valid, mut download_valid) = (seconds.is_some(), seconds.is_some());
         for (scope, readings) in EndpointScope::ALL.into_iter().zip(readings) {
             for (endpoint, (up, down)) in self.counters[scope as usize].values_mut().zip(readings) {
-                let up = endpoint.upload.observe(up, seconds, self.rebaseline);
-                let down = endpoint.download.observe(down, seconds, self.rebaseline);
+                let up = endpoint.upload.observe(up, seconds);
+                let down = endpoint.download.observe(down, seconds);
                 if scope == EndpointScope::Inbound {
                     delta = delta.add(Counts { up, down });
                     upload_valid &= endpoint.upload.rate.is_some();
@@ -921,13 +942,13 @@ impl Traffic {
         self.last = Some(now);
         self.state = "collecting";
         self.error = None;
-        if self.rebaseline {
-            self.rebaseline = false;
-            return Ok(());
-        }
         self.session = self.session.add(delta);
         self.accumulated = self.accumulated.add(delta);
         self.dirty |= delta.up > 0 || delta.down > 0;
+        // The first sample after a reset has no chart interval.
+        if std::mem::take(&mut self.skip_next_point) {
+            return Ok(());
+        }
         self.sample_id += 1;
         self.history.push_back(Point {
             sample_id: self.sample_id,
@@ -977,16 +998,14 @@ impl Traffic {
         self.accumulated_since_ms = since_ms;
         self.session = Counts::default();
         for endpoint in self.counters.iter_mut().flat_map(BTreeMap::values_mut) {
-            for counter in [&mut endpoint.upload, &mut endpoint.download] {
-                counter.total = 0;
-                counter.rate = None;
-            }
+            endpoint.upload.reset();
+            endpoint.download.reset();
         }
         self.counter_epoch += 1;
         self.sample_id += 1;
         self.history.clear();
         self.last = None;
-        self.rebaseline = true;
+        self.skip_next_point = true;
         self.dirty = false;
         self.last_persist = Instant::now();
         self.persistence_error = None;
@@ -1568,6 +1587,50 @@ mod tests {
             restored.snapshot()["accumulatedSinceMs"],
             snap["accumulatedSinceMs"]
         );
+        let _ = std::fs::remove_file(&t.path);
+    }
+    #[test]
+    fn reset_waits_for_each_direction_without_stalling_other_counters() {
+        fn direct(snapshot: &Value) -> &Value {
+            snapshot["endpoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["tag"] == "direct")
+                .unwrap()
+        }
+        let mut t = tracker();
+        let now = Instant::now();
+        t.record(&counters(100, 200), now, 1000).unwrap();
+        t.reset().unwrap();
+
+        let mut partial = counters(200, 300);
+        partial["inbound"]["client"]["uplink"] = Value::Null;
+        partial["outbound"]["direct"] = json!({"uplink":200});
+        t.record(&partial, now + Duration::from_secs(2), 3000)
+            .unwrap();
+        t.record(&counters(240, 360), now + Duration::from_secs(4), 5000)
+            .unwrap();
+        let snap = t.snapshot();
+        assert_eq!(snap["uploadBytes"], "0");
+        assert!(snap["uploadPerSecond"].is_null());
+        assert_eq!(snap["downloadBytes"], "60");
+        assert_eq!(snap["downloadPerSecond"], 30.0);
+        let outbound = direct(&snap);
+        assert_eq!(outbound["uploadBytes"], "40");
+        assert_eq!(outbound["uploadPerSecond"], 20.0);
+        assert_eq!(outbound["downloadBytes"], "0");
+        assert!(outbound["downloadPerSecond"].is_null());
+
+        t.record(&counters(250, 400), now + Duration::from_secs(6), 7000)
+            .unwrap();
+        let snap = t.snapshot();
+        assert_eq!(snap["uploadPerSecond"], 5.0);
+        assert_eq!(direct(&snap)["downloadBytes"], "40");
+        t.stopped();
+        let restored = Traffic::new("test", t.path.clone()).unwrap().snapshot();
+        assert_eq!(restored["accumulatedUploadBytes"], "10");
+        assert_eq!(restored["accumulatedDownloadBytes"], "100");
         let _ = std::fs::remove_file(&t.path);
     }
     #[test]
