@@ -31,7 +31,7 @@ import {
 import { exportFile } from '../exportFile';
 import PreparedOutboundLibrary from './PreparedOutboundLibrary';
 import { EditorTabs, EditorTabPanels, useEditorTabs } from './EditorTabs';
-import ResultPager from './ResultPager';
+import ResultPager, { usePagedResults } from './ResultPager';
 import { libraryRows, libraryTerm, searchLibrary } from '../profiles/library';
 import { refreshStashComposites, readPolicySources } from '../graph/policySources';
 import type { GraphState, NodeKind, StashLink } from '../graph/types';
@@ -101,7 +101,6 @@ export default function ConfigurationStash({
   const [groupId, setGroupId] = useState('all'),
     [query, setQuery] = useState(''),
     [preparedQuery, setPreparedQuery] = useState(''),
-    [page, setPage] = useState(0),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(''),
     [error, setError] = useState('');
@@ -199,9 +198,7 @@ export default function ConfigurationStash({
             .map((row) => row.entry),
     [tab, filtered, policies, chains, preparedTerm],
   );
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE)),
-    currentPage = Math.min(page, pages - 1),
-    rows = filtered.slice(currentPage * PAGE, (currentPage + 1) * PAGE);
+  const { items: rows, listRef, setPage, pager } = usePagedResults(filtered, PAGE);
   const selectedGroup = groups.find((g) => g.id === groupId),
     total = indexed.length;
   const removingGroup = groups.find((group) => group.id === removeId);
@@ -823,6 +820,7 @@ export default function ConfigurationStash({
                   </p>
                 )}
                 <div
+                  ref={listRef}
                   className="stash-table"
                   role="table"
                   aria-label="Stashed configurations"
@@ -1137,16 +1135,7 @@ export default function ConfigurationStash({
         />
       )}
 
-      {tab === 'outbounds' && (
-        <ResultPager
-          label="Stash"
-          count={filtered.length}
-          size={PAGE}
-          page={currentPage}
-          disabled={busy || pending}
-          onPage={setPage}
-        />
-      )}
+      {tab === 'outbounds' && <ResultPager {...pager} label="Stash" disabled={busy || pending} />}
       {replaceLabel && (
         <div className="stash-replacement-summary">
           <strong>

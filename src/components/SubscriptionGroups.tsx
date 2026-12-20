@@ -5,7 +5,7 @@ import { DEFAULT_GROUP_ID } from '../profiles/stashModel';
 import { maintenanceDefaults } from '../profiles/subscriptionState';
 import type { MaintenanceStatus } from '../profiles/useSubscriptionMaintenance';
 import type { RefreshProgress } from '../profiles/subscriptionManagement';
-import ResultPager from './ResultPager';
+import ResultPager, { usePagedResults } from './ResultPager';
 import ActionMenu from './ActionMenu';
 
 export default function SubscriptionGroups({
@@ -53,8 +53,7 @@ export default function SubscriptionGroups({
       : minutes % 60 === 0
         ? `${minutes / 60} h`
         : `${minutes} min`;
-  const [query, setQuery] = useState(''),
-    [page, setPage] = useState(0);
+  const [query, setQuery] = useState('');
   const term = useDeferredValue(query.trim().toLocaleLowerCase());
   const filtered = useMemo(
     () =>
@@ -76,7 +75,7 @@ export default function SubscriptionGroups({
       ),
     [groups],
   );
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / 30) - 1));
+  const { items, listRef, setPage, pager } = usePagedResults(filtered, 30);
   const time = (value: number | null) =>
     value ? new Date(value).toLocaleString() : 'Never refreshed';
   return (
@@ -109,8 +108,8 @@ export default function SubscriptionGroups({
           {progress.completed}/{progress.total} groups · {progress.active || 'Finishing…'}
         </p>
       )}
-      <div className="subscription-group-list" role="list">
-        {filtered.slice(currentPage * 30, (currentPage + 1) * 30).map((group) => {
+      <div ref={listRef} className="subscription-group-list" role="list">
+        {items.map((group) => {
           const summary = summaries.get(group.id)!;
           const settings = group.maintenance ?? maintenanceDefaults;
           const status = statuses[group.id];
@@ -201,12 +200,9 @@ export default function SubscriptionGroups({
         </p>
       )}
       <ResultPager
+        {...pager}
         label="Subscription groups"
-        count={filtered.length}
-        size={30}
-        page={currentPage}
         disabled={busy || term !== query.trim().toLocaleLowerCase()}
-        onPage={setPage}
       />
     </section>
   );

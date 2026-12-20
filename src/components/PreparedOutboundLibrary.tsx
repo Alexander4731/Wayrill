@@ -13,7 +13,7 @@ import type { GraphState, RuleNode, StashLink } from '../graph/types';
 import type { Stash, StashEntry } from '../profiles/import';
 import PolicyEditor from './PolicyEditor';
 import ProxyChainEditor from './ProxyChainEditor';
-import ResultPager from './ResultPager';
+import ResultPager, { usePagedResults } from './ResultPager';
 import { factoryDefaults } from '../graph/defaults';
 
 export default function PreparedOutboundLibrary({
@@ -48,8 +48,7 @@ export default function PreparedOutboundLibrary({
   onStar: (entry: StashEntry) => void;
 }) {
   const entries = useMemo(() => stashRows(stash, kind).map((row) => row.entry), [stash, kind]);
-  const [page, setPage] = useState(0),
-    [error, setError] = useState('');
+  const [error, setError] = useState('');
   const [editing, setEditing] = useState<{
     node: RuleNode;
     graph: GraphState;
@@ -60,7 +59,7 @@ export default function PreparedOutboundLibrary({
     () => entries.filter((e) => !term || libraryTerm(e.name).includes(term)),
     [entries, term],
   );
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 60) - 1));
+  const { items, listRef, setPage, pager } = usePagedResults(matches, 60);
   const begin = (entry?: StashEntry) => {
     const context = graph ?? {
       name: 'Prepared outbounds',
@@ -135,8 +134,8 @@ export default function PreparedOutboundLibrary({
           {error}
         </div>
       )}
-      <div className="item-list stash-entries">
-        {matches.slice(currentPage * 60, (currentPage + 1) * 60).map((entry) => (
+      <div ref={listRef} className="item-list stash-entries">
+        {items.map((entry) => (
           <div className="item-row stash-entry" key={JSON.stringify(entryLink(stash, entry))}>
             <div className="item-content stash-entry-main">
               <strong dir="auto" title={entry.name}>
@@ -248,11 +247,9 @@ export default function PreparedOutboundLibrary({
         </p>
       )}
       <ResultPager
+        {...pager}
         label={kind === 'policy-group' ? 'Policy groups' : 'Proxy chains'}
-        count={matches.length}
-        size={60}
-        page={currentPage}
-        onPage={setPage}
+        disabled={term !== libraryTerm(query)}
       />
       {editing &&
         (kind === 'policy-group' ? (

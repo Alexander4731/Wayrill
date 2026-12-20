@@ -155,6 +155,12 @@ it('replaces an invalid named policy draft when complete policy JSON is edited',
     '60',
   );
   expect(save().disabled).toBe(false);
+  // Moving to a preference page must not leave Close as the only way out.
+  const updates = [...host.querySelectorAll<HTMLButtonElement>('nav button')].find(
+    (button) => button.textContent === 'Updates',
+  )!;
+  await act(() => updates.click());
+  expect(save()?.disabled).toBe(false);
   await act(() => save().click());
   expect(JSON.parse(apply.mock.calls[0][0].settings.policy)).toEqual(JSON.parse(replacement));
 });

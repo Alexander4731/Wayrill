@@ -1507,6 +1507,17 @@ it('preserves a saved server when its WinSCP profile changes and uses only an ex
     '.server-catalog-dialog button[type="submit"]',
   )!;
   expect(submit.textContent).toBe('Relink profile');
+  // A refresh can remove the proposed link while the editor is still open.
+  vi.mocked(client.sessions).mockResolvedValue({
+    ...inventory,
+    sessions: [{ ...otherProfile, id: 'different-profile' }, savedServer.link],
+  });
+  await act(async () => button('Refresh profiles').click());
+  expect(select.value).not.toBe('different-profile');
+  expect(submit.disabled).toBe(true);
+  vi.mocked(client.sessions).mockResolvedValue({ ...inventory, sessions: [replacement] });
+  await act(async () => button('Refresh profiles').click());
+  expect(select.value).toBe(replacement.id);
   await act(async () => submit.click());
   expect(loadServers()).toEqual([{ ...savedServer, link: replacement }]);
   vi.mocked(client.serverStatus).mockResolvedValue({ ...serverStatus, hostname: 'other-linux' });

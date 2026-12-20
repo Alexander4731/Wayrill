@@ -97,15 +97,16 @@ export default function GeneralSettings({
   );
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
-  const visible = useMemo(
-    () =>
-      globalFields.filter((f) =>
-        query
-          ? (f.label + ' ' + f.scope + ' ' + f.help + ' ' + f.key).toLowerCase().includes(query)
-          : f.section === section,
-      ),
-    [query, section],
-  );
+  const visible = useMemo(() => {
+    if (!query) return globalFields.filter((f) => f.section === section);
+    const matches = globalFields.filter((f) =>
+      [f.label, f.scope, f.help, f.key].join(' ').toLowerCase().includes(query),
+    );
+    // The tag field is available only when metrics are enabled.
+    if (matches.some((f) => f.key === 'metricsTag'))
+      return globalFields.filter((f) => f.key === 'metricsEnabled' || matches.includes(f));
+    return matches;
+  }, [query, section]);
   const showResources = query
     ? 'resource files sources geoip geosite auto-update'.includes(query)
     : section === 'resources';
@@ -158,6 +159,7 @@ export default function GeneralSettings({
     !jsonEqual(draft.settings, saved.settings) ||
     !jsonEqual(draft.localPoolSettings ?? [], saved.localPoolSettings ?? []) ||
     !jsonEqual(draft.resources ?? defaultResources, saved.resources ?? defaultResources);
+  const showDefaultsActions = showGraphControls || changed || numericIssues.length > 0;
   const large = showGraphControls && largeGraph(graph);
   const previewGraph = useMemo(() => {
     if (!showGraphControls || errors.length) return graph;
@@ -235,10 +237,11 @@ export default function GeneralSettings({
       </label>
     );
   }
+  const fieldAvailable = (key: string) => key !== 'metricsTag' || metrics.metricsEnabled;
   const renderFields = (fields: typeof globalFields) => (
     <div className="field-grid defaults-field-grid">
       {fields
-        .filter((f) => f.key !== 'metricsTag' || metrics.metricsEnabled)
+        .filter((f) => fieldAvailable(f.key))
         .map((f) => (
           <div
             className={
@@ -350,7 +353,10 @@ export default function GeneralSettings({
             aria-label="Search general settings"
             placeholder="Search settings, transport or scope…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              if (content.current) content.current.scrollTop = 0;
+            }}
           />
         </label>
       </div>
@@ -439,18 +445,20 @@ export default function GeneralSettings({
               );
             if (!retained.length) return null;
             const active = retained.some((f) => visibleKeys.includes(f.key));
+            const advancedMatches = advanced.filter(
+              (f) => visibleKeys.includes(f.key) && fieldAvailable(f.key),
+            );
             return (
               <section key={category.id} hidden={!active} className="defaults-settings-group">
                 {!!query && <h3>{category.title}</h3>}
                 {!!basic.length && renderFields(basic)}
                 {!!advanced.length && (
                   <AdvancedSettings
-                    configured={advanced
-                      .filter(
-                        (f) => visibleKeys.includes(f.key) && Object.hasOwn(draft.settings, f.key),
-                      )
+                    configured={advancedMatches
+                      .filter((f) => Object.hasOwn(draft.settings, f.key))
                       .map((f) => f.label)}
-                    reveal={!!query && advanced.some((f) => visibleKeys.includes(f.key))}
+                    hidden={!advancedMatches.length}
+                    reveal={!!query && advancedMatches.length > 0}
                   >
                     {renderFields(advanced)}
                   </AdvancedSettings>
@@ -481,17 +489,17 @@ export default function GeneralSettings({
           )}
         </div>
       </div>
-      {showGraphControls && !!errors.length && (
+      {showDefaultsActions && !!errors.length && (
         <div className="rule-editor-diagnostics" role="alert">
           <DiagnosticList issues={errors} onIssue={reviewLocal} local />
         </div>
       )}
-      {showGraphControls && saveError && (
+      {showDefaultsActions && saveError && (
         <p className="notice notice--error" role="alert">
           {saveError}
         </p>
       )}
-      {showGraphControls ? (
+      {showDefaultsActions ? (
         <div className="rule-editor-footer">
           <button className="secondary-button" onClick={onClose}>
             Cancel

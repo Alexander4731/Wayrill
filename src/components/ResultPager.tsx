@@ -1,5 +1,28 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ArrowRight } from 'lucide-react';
+
+/** Only explicit page navigation should move the view. Filtering must leave the search field in place. */
+export function usePagedResults<T>(results: readonly T[], size: number) {
+  const [requested, setPage] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const navigate = useRef(false);
+  const count = results.length;
+  const page = Math.min(requested, Math.max(0, Math.ceil(count / size) - 1));
+  const onPage = (next: number) => {
+    navigate.current = next !== page;
+    setPage(next);
+  };
+  useLayoutEffect(() => {
+    if (navigate.current) listRef.current?.scrollIntoView({ block: 'start', inline: 'nearest' });
+    navigate.current = false;
+  }, [requested]);
+  return {
+    items: results.slice(page * size, (page + 1) * size),
+    listRef,
+    setPage,
+    pager: { count, size, page, onPage },
+  };
+}
 
 export default function ResultPager({
   count,

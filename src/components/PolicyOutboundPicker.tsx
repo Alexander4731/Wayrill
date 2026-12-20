@@ -209,7 +209,7 @@ export default function PolicyOutboundPicker({
             disabled={pending}
             onPage={setPage}
           />
-          <div className="item-list policy-picker-list">
+          <div className="item-list policy-picker-list" key={poolPage}>
             {poolMatches.slice(poolPage * 30, (poolPage + 1) * 30).map((node) => (
               <div className="item-row policy-picker-row" key={node.id}>
                 <span className="item-content">
@@ -289,7 +289,7 @@ export default function PolicyOutboundPicker({
             disabled={pending}
             onPage={setPage}
           />
-          <div className="item-list policy-picker-list">
+          <div className="item-list policy-picker-list" key={currentPage}>
             {matches.slice(currentPage * 30, (currentPage + 1) * 30).map(({ group, entry }) => (
               <div className="item-row policy-picker-row" key={`${group.id}/${entry.id}`}>
                 <span className="item-content">

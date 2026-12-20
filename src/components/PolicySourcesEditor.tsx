@@ -348,7 +348,7 @@ export default function PolicySourcesEditor({
               page={manualCurrent}
               onPage={setManualPage}
             />
-            <div className="item-list policy-manual-list">
+            <div className="item-list policy-manual-list" key={manualCurrent}>
               {manualMatches
                 .slice(manualCurrent * 30, (manualCurrent + 1) * 30)
                 .map(({ reference, index: i, summary }) => {
@@ -493,14 +493,8 @@ export default function PolicySourcesEditor({
         {!pending && !preview.total && !preview.problem && (
           <p className="empty-state empty-state--inline">
             {pristineEmpty
-              ? 'Choose an outbound from Stash or a subscription group'
-              : 'No matching outbound. Adjust the sources or filters'}
-            {!pristineEmpty && node.data.settings.fallbackEnabled
-              ? '; choose or review the fallback below'
-              : pristineEmpty
-                ? ''
-                : '; enable a fallback below to handle an empty set'}
-            .
+              ? 'Choose an outbound from Stash or a subscription group.'
+              : 'No matching outbound. Check the sources, filters and fallback selection.'}
           </p>
         )}
 
@@ -510,7 +504,7 @@ export default function PolicySourcesEditor({
             narrow this set before running.
           </p>
         )}
-        <div className="policy-candidate-table">
+        <div className="policy-candidate-table" key={currentPage}>
           <table className="data-table data-table--compact data-table--sticky">
             <thead>
               <tr>

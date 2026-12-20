@@ -132,14 +132,16 @@ export default function PoolAccountPicker({
   const server = servers.find((item) => item.id === serverId);
   const existing = new Set(assigned.map(accountKey));
   const term = query.trim().toLowerCase();
-  const matches =
+  const available =
     server?.accounts.filter(
-      (item) =>
-        !existing.has(accountKey({ server: server.id, account: item.id })) &&
-        `${item.name} ${item.inbound}`.toLowerCase().includes(term),
+      (item) => !existing.has(accountKey({ server: server.id, account: item.id })),
     ) ?? [];
+  const selected = available.find((item) => item.id === account);
+  const matches = term
+    ? available.filter((item) => `${item.name} ${item.inbound}`.toLowerCase().includes(term))
+    : available;
   const shown = matches.slice(0, 100);
-  const selected = shown.find((item) => item.id === account);
+  if (selected && !shown.includes(selected)) shown.unshift(selected);
 
   if (!servers.length)
     return (
@@ -183,9 +185,12 @@ export default function PoolAccountPicker({
             <span>Account and inbound</span>
             <select
               value={selected?.id ?? ''}
+              disabled={!shown.length}
               onChange={(event) => choose(event.currentTarget.value)}
             >
-              <option value="">Choose an account</option>
+              <option value="">
+                {available.length ? 'Choose an account' : 'No unassigned accounts'}
+              </option>
               {shown.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name} · {item.inbound}
@@ -193,6 +198,11 @@ export default function PoolAccountPicker({
               ))}
             </select>
           </label>
+          {!!available.length && !matches.length && (
+            <p className="field-help" role="status">
+              No accounts match your search.
+            </p>
+          )}
           {matches.length > 100 && <p className="field-help">Search to narrow the account list.</p>}
           {!!server.skipped.length && (
             <p className="field-help">

@@ -1,6 +1,6 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import Dialog from '../components/Dialog';
-import ResultPager from '../components/ResultPager';
+import ResultPager, { usePagedResults } from '../components/ResultPager';
 import { stashRows } from '../profiles/stashModel';
 import {
   entryCredentials,
@@ -20,7 +20,6 @@ export default function PoolStashCredentials({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState(0);
   const [show, setShow] = useState(false);
   const [edits, setEdits] = useState(new Map<string, CredentialField[]>());
   const [error, setError] = useState('');
@@ -48,7 +47,7 @@ export default function PoolStashCredentials({
       ),
     [rows, term],
   );
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 40) - 1));
+  const { items, listRef, setPage, pager } = usePagedResults(matches, 40);
   return (
     <Dialog
       title="Edit server credentials"
@@ -106,8 +105,8 @@ export default function PoolStashCredentials({
           Show credentials
         </label>
       </div>
-      <div className="item-list">
-        {matches.slice(currentPage * 40, (currentPage + 1) * 40).map((row) => (
+      <div ref={listRef} className="item-list">
+        {items.map((row) => (
           <div className="pool-credential-row" key={row.key}>
             <div className="item-content">
               <strong>{row.entry.name}</strong>
@@ -160,11 +159,9 @@ export default function PoolStashCredentials({
         {!!rows.length && !matches.length && <p className="empty-state">No matching servers.</p>}
       </div>
       <ResultPager
-        count={matches.length}
-        size={40}
-        page={currentPage}
+        {...pager}
         label="Server credentials"
-        onPage={setPage}
+        disabled={term !== query.trim().toLowerCase()}
       />
       {error && (
         <p className="notice notice--error" role="alert">

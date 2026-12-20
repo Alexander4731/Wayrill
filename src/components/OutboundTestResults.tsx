@@ -1,15 +1,14 @@
 import { useMemo, useRef, useState } from 'react';
 import { Gauge, Timer, X } from 'lucide-react';
 import useModalDialog from './useModalDialog';
-import ResultPager from './ResultPager';
+import ResultPager, { usePagedResults } from './ResultPager';
 import { summarizeTest, type OutboundTests } from '../useOutboundTests';
 import UdpTestBadge from './UdpTestBadge';
 import { mergeTestPlans, type TestRow, type TestSelection } from '../outboundTestPlan';
 export default function OutboundTestResults({ tests }: { tests: OutboundTests }) {
   const ref = useRef<HTMLDialogElement>(null);
   useModalDialog(ref);
-  const [page, setPage] = useState(0),
-    [view, setView] = useState<'items' | 'unique'>('items');
+  const [view, setView] = useState<'items' | 'unique'>('items');
   const { latency, speed } = tests.records;
   const plan = useMemo(
     () => ({
@@ -41,7 +40,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
     () => new Map(plan.targets.map((target) => [target.id, target])),
     [plan.targets],
   );
-  const current = Math.min(page, Math.max(0, Math.ceil(rows.length / 50) - 1));
+  const { items, listRef, setPage, pager } = usePagedResults(rows, 50);
   return (
     <dialog
       ref={ref}
@@ -82,7 +81,12 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
             {tests.error}
           </p>
         )}
-        <div className="outbound-test-table" role="table" aria-label="Outbound test results">
+        <div
+          ref={listRef}
+          className="outbound-test-table"
+          role="table"
+          aria-label="Outbound test results"
+        >
           <div role="row" className="outbound-test-row">
             <strong role="columnheader">Outbound</strong>
             <strong role="columnheader">Delay / UDP</strong>
@@ -90,7 +94,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
             <strong role="columnheader">Exit IP / details</strong>
             <span role="columnheader" aria-label="Test actions" />
           </div>
-          {rows.slice(current * 50, (current + 1) * 50).map((row) => {
+          {items.map((row) => {
             const emptyGroup = row.kind === 'policy-group' ? { ...row, targets: [] } : row;
             const delay = summarizeTest(latencyRows.get(row.key) ?? emptyGroup, latency.results);
             // Latency expands a policy into its candidates; a speed test measures
@@ -144,13 +148,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
             );
           })}
         </div>
-        <ResultPager
-          count={rows.length}
-          size={50}
-          page={current}
-          label="Outbound tests"
-          onPage={setPage}
-        />
+        <ResultPager {...pager} label="Outbound tests" />
       </div>
       <div className="dialog-footer">
         {tests.busy && (

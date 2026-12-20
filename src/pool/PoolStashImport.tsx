@@ -1,6 +1,6 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import Dialog from '../components/Dialog';
-import ResultPager from '../components/ResultPager';
+import ResultPager, { usePagedResults } from '../components/ResultPager';
 import type { Stash } from '../profiles/import';
 import type { StashLink } from '../graph/types';
 import { entryIsPrepared } from '../profiles/stashModel';
@@ -24,7 +24,6 @@ export default function PoolStashImport({
   const [sourceId, setSourceId] = useState(sources[0]?.id ?? '');
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
-  const [page, setPage] = useState(0);
   const [chosen, setChosen] = useState(new Set<string>());
   const [move, setMove] = useState(false);
   const [error, setError] = useState('');
@@ -66,7 +65,7 @@ export default function PoolStashImport({
   const links = rows
     .filter(({ key }) => chosen.has(key))
     .map(({ group, entry }) => ({ groupId: group.id, entryId: entry.id }));
-  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / 60) - 1));
+  const { items, listRef, setPage, pager } = usePagedResults(matches, 60);
   return (
     <Dialog
       title={
@@ -183,41 +182,37 @@ export default function PoolStashImport({
               Select all matching entries
             </label>
           )}
-          <div className="item-list pool-stash-choices">
-            {matches
-              .slice(currentPage * 60, (currentPage + 1) * 60)
-              .map(({ group, entry, key }) => (
-                <label className="item-row check-control" key={key}>
-                  <input
-                    type={replacement ? 'radio' : 'checkbox'}
-                    name={replacement ? 'replacement-account' : undefined}
-                    checked={chosen.has(key)}
-                    onChange={(event) => {
-                      const checked = event.currentTarget.checked;
-                      setChosen((current) => {
-                        const next = replacement ? new Set<string>() : new Set(current);
-                        if (checked) next.add(key);
-                        else next.delete(key);
-                        return next;
-                      });
-                    }}
-                  />
-                  <span className="item-content">
-                    <strong>{entry.name}</strong>
-                    <small>
-                      {group.name} · {entry.protocol} {entry.address}
-                    </small>
-                  </span>
-                </label>
-              ))}
+          <div ref={listRef} className="item-list pool-stash-choices">
+            {items.map(({ group, entry, key }) => (
+              <label className="item-row check-control" key={key}>
+                <input
+                  type={replacement ? 'radio' : 'checkbox'}
+                  name={replacement ? 'replacement-account' : undefined}
+                  checked={chosen.has(key)}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked;
+                    setChosen((current) => {
+                      const next = replacement ? new Set<string>() : new Set(current);
+                      if (checked) next.add(key);
+                      else next.delete(key);
+                      return next;
+                    });
+                  }}
+                />
+                <span className="item-content">
+                  <strong>{entry.name}</strong>
+                  <small>
+                    {group.name} · {entry.protocol} {entry.address}
+                  </small>
+                </span>
+              </label>
+            ))}
             {!matches.length && <p className="empty-state">No matching entries.</p>}
           </div>
           <ResultPager
-            count={matches.length}
-            size={60}
-            page={currentPage}
+            {...pager}
             label="Stash entries"
-            onPage={setPage}
+            disabled={term !== query.trim().toLowerCase()}
           />
           {source.movable && (
             <label className="check-control">

@@ -135,7 +135,10 @@ export default function ServerCatalogDialog({
                 <select
                   className="text-control"
                   value={source}
-                  onChange={(event) => setChosenSource(event.target.value as ProfileSource)}
+                  onChange={(event) => {
+                    setChosenSource(event.target.value as ProfileSource);
+                    setQuery('');
+                  }}
                 >
                   {sources.map((type) => (
                     <option key={type} value={type}>
@@ -221,6 +224,11 @@ export default function ServerCatalogDialog({
                   disabled={loading}
                   onChange={(event) => setLinkId(event.target.value)}
                 >
+                  {!selected && linkId !== server.link.id && (
+                    <option value={linkId} disabled>
+                      Selected profile unavailable
+                    </option>
+                  )}
                   {!available.some(({ id }) => id === server.link.id) && (
                     <option value={server.link.id}>{server.link.name} · unavailable</option>
                   )}

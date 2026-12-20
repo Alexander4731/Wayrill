@@ -191,7 +191,12 @@ export default function TagReferencePicker({
               )}
             </div>
           )}
-          <div className="tag-reference-list" role="group" aria-label={`${label} choices`}>
+          <div
+            className="tag-reference-list"
+            key={currentPage}
+            role="group"
+            aria-label={`${label} choices`}
+          >
             {matches.slice(currentPage * 30, (currentPage + 1) * 30).map((choice) => {
               const explicit = selected.includes(choice.tag);
               const inherited =
@@ -241,6 +246,7 @@ export default function TagReferencePicker({
             count={matches.length}
             size={30}
             page={currentPage}
+            disabled={pending}
             onPage={setPage}
           />
           <details className="settings-section">
