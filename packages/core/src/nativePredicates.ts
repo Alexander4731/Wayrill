@@ -1,3 +1,31 @@
+import { RE2JS } from 're2js';
+
+// Xray treats a bare "regexp:" as a literal account. Only a nonempty
+// expression after the prefix switches its UserMatcher to Go regexp syntax.
+const userPattern = (user: string) => user.startsWith('regexp:') && user.length > 7;
+
+export function intersectUsers(a: string[], b: string[], maxTerms: number): string[] | null {
+  // (C or A) and (C or B) = C or (A and B). Common patterns can pass
+  // through verbatim. Of the remaining terms one side must be finite.
+  const left = new Set(a.filter(Boolean));
+  const right = new Set(b.filter(Boolean));
+  const result = new Set<string>();
+  for (const user of left) if (right.has(user)) result.add(user);
+  const leftOnly = [...left].filter((user) => !right.has(user));
+  const rightOnly = [...right].filter((user) => !left.has(user));
+  const [terms, users] = leftOnly.some(userPattern) ? [leftOnly, rightOnly] : [rightOnly, leftOnly];
+  if (users.some(userPattern))
+    throw new Error('Different user regular expressions require literal emails in one filter');
+  for (const term of terms) {
+    if (!users.length || !userPattern(term)) continue;
+    // Use unanchored RE2 matching like Xray, including for imported rules.
+    const pattern = RE2JS.compile(term.slice(7));
+    for (const user of users) if (pattern.test(user)) result.add(user);
+  }
+  if (result.size > maxTerms) throw new Error('User predicate term budget exceeded');
+  return result.size ? [...result] : null;
+}
+
 // Match the pinned Xray ProcessNameMatcher on Windows. These are OR lists;
 // their conjunction must never become a broader union.
 function process(value: string) {

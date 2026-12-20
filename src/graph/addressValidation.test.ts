@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { makeNode } from './catalog';
-import { dnsAddressProblem } from './addressValidation';
+import { dnsAddressProblem, ipProblem, parseIpPrefix } from './addressValidation';
 import { fakeDnsPools } from './fakeDns';
 
 it('keeps resource matchers out of DNS server addresses and FakeDNS pool CIDRs', () => {
@@ -16,7 +16,10 @@ it('keeps resource matchers out of DNS server addresses and FakeDNS pool CIDRs',
 });
 
 it('detects loopback even when a FakeDNS pool uses dotted IPv4 inside IPv6', () => {
+  const range = '::ffff:127.0.0.0/104';
+  expect(ipProblem(range)).toBe(true);
+  expect(parseIpPrefix(range)).toMatchObject({ bits: 128, prefix: 104 });
   const node = makeNode('fakedns', { x: 0, y: 0 });
-  node.data.settings.pools = JSON.stringify({ ipPool: '::ffff:127.0.0.0/104', poolSize: 16 });
+  node.data.settings.pools = JSON.stringify({ ipPool: range, poolSize: 16 });
   expect(() => fakeDnsPools(node.data)).toThrow(/loopback/);
 });

@@ -36,5 +36,8 @@
     "./settings": "./src/settings.ts",
     "./protocolCatalog": "./src/protocolCatalog.ts",
     "./nativeProperties": "./src/nativeProperties.ts"
+  },
+  "dependencies": {
+    "re2js": "2.11.0"
   }
 }

@@ -29,5 +29,5 @@ foreach($file in $pins.files){
     Copy-Item -LiteralPath $cached -Destination (Join-Path $OutputDirectory $file.name)
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third-party-sources.json') -Destination (Join-Path $OutputDirectory 'SHA256.json')
-Copy-Item -LiteralPath (Join-Path $root 'public\licenses\libavoid-LGPL-2.1.txt'),(Join-Path $root 'public\licenses\libavoid-NOTICE.txt'),(Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
+Copy-Item -LiteralPath (Join-Path $root 'public\licenses\libavoid-LGPL-2.1.txt'),(Join-Path $root 'public\licenses\libavoid-NOTICE.txt'),(Join-Path $root 'public\licenses\re2js-MIT.txt'),(Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $OutputDirectory
 Write-Host "Verified supplemental source assets: $OutputDirectory"

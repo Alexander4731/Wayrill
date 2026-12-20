@@ -12,6 +12,7 @@ included code/data is covered by the root MIT license.
 | Wintun | License/notices supplied with the pinned Xray vendor archive |
 | libavoid-js/libavoid | [LGPL-2.1-or-later](public/licenses/libavoid-LGPL-2.1.txt); [notice and source](public/licenses/libavoid-NOTICE.txt) |
 | node-semver | [ISC](public/licenses/node-semver-ISC.txt) |
+| RE2JS, used to match user accounts in chained routing filters | [MIT](public/licenses/re2js-MIT.txt) |
 | NSIS template from Tauri | [Original MIT notice](docs/licenses/tauri-installer.md); [template provenance](src-tauri/installer/README.md) |
 | gRPC/protobuf dependencies | [Notices/full licenses](docs/licenses/grpc.md) and language lockfiles |
 | GeoSite/GeoIP resources | Retained GPL notices in `service/routing-assets`; exact upstream releases, hashes and sources in `service/dependencies.json` |

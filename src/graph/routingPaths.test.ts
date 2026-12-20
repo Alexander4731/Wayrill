@@ -219,6 +219,27 @@ describe('Representable predicate intersections', () => {
       vlessRoute: '10',
     });
   });
+  it('intersects mixed IPv6 literals and CIDRs using the address family Xray matches', () => {
+    for (const key of ['ip', 'sourceIP', 'localIP']) {
+      const outer = { [key]: ['64:ff9b::/96'] };
+      const inner = { [key]: ['64:ff9b::192.0.2.0/120'] };
+      const hosts = { [key]: ['64:ff9b::c000:2ff', '64:ff9b::192.0.3.0'] };
+      expect(intersectPredicates(outer, inner)).toEqual(inner);
+      expect(intersectPredicates(hosts, inner)).toEqual({ [key]: ['64:ff9b::c000:2ff'] });
+      const mapped = { [key]: ['::ffff:192.0.2.1'] };
+      expect(intersectPredicates({ [key]: ['192.0.2.0/24'] }, mapped)).toEqual(mapped);
+      expect(intersectPredicates({ [key]: ['::/0'] }, mapped)).toBeNull();
+    }
+  });
+  it('compares HTTP names case-insensitively without folding their expressions', () => {
+    const parent = { attrs: { 'User-Agent': '^Alpha' } };
+    const child = { attrs: { 'user-agent': '^Alpha', ':method': 'GET' } };
+    expect(intersectPredicates(parent, child)).toEqual(child);
+    expect(() => intersectPredicates(parent, { attrs: { 'user-agent': '^alpha' } })).toThrow(
+      /user-agent/,
+    );
+    expect(() => intersectPredicates({}, { attrs: { Host: 'a', host: 'b' } })).toThrow(/host/);
+  });
   it('preserves identical opaque predicates and rejects unrepresentable conjunctions', () => {
     expect(
       intersectPredicates(

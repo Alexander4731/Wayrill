@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { jsonArray, jsonRecord, jsonText } from './graph/xrayJson';
-import { ipProblem } from './graph/addressValidation';
+import { parseIpPrefix } from './graph/addressValidation';
 import { get, objectAt, propertyKey, setProperty } from './nativeProperties';
 import type { InboundIssue, ServerObject } from './inboundFields';
 import ServerFields from './ServerFields';
@@ -803,7 +803,7 @@ export function coreIssues(value: ServerObject): InboundIssue[] {
     const path = 'fakedns' + (jsonArray(fake) ? `.${index}` : '');
     issues.push(...fieldsIssues(pool, settingsStructures.FakeDNSPool, 'Resources', path + '.'));
     const range = jsonText(get(pool, 'ipPool'));
-    if (!range.includes('/') || /^(?:!|geoip:|ext:)/i.test(range) || ipProblem(range))
+    if (!parseIpPrefix(range))
       issues.push({
         path: path + '.ipPool',
         message: 'Enter an IPv4 or IPv6 network in CIDR notation.',

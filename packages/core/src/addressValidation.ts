@@ -11,7 +11,7 @@ export function parseListenEndpoint(value: string) {
 // Leaf validators shared by node schemas, protocol forms and graph compilers.
 export function canonicalIp(address: string): string | undefined {
   if (address.includes(':')) {
-    if (/[\s[\]%]/.test(address)) return;
+    if (/[^0-9a-f:.]/i.test(address)) return;
     try {
       return new URL(`http://[${address}]/`).hostname.slice(1, -1);
     } catch {
@@ -26,23 +26,39 @@ export function canonicalIp(address: string): string | undefined {
 }
 export const isIpLiteral = (address: string): boolean => canonicalIp(address) !== undefined;
 
-/** An interface or address pool requires a literal address and an explicit prefix. */
-export function parseIpPrefix(value: unknown) {
-  if (typeof value !== 'string') return;
+// Xray's net.IPAddress converts IPv4-mapped addresses before interpreting the
+// prefix length. Interface and FakeDNS ranges retain all 128 bits.
+export function xrayIp(value: string) {
+  const ip = canonicalIp(value);
+  if (!ip) return;
+  const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(ip);
+  if (!mapped) return ip;
+  const high = Number.parseInt(mapped[1], 16);
+  const low = Number.parseInt(mapped[2], 16);
+  return [high >>> 8, high & 255, low >>> 8, low & 255].join('.');
+}
+
+export function parseIpNetwork(value: string, context: 'routing' | 'interface') {
   const parts = value.split('/');
-  if (parts.length !== 2 || !/^\d+$/.test(parts[1])) return;
-  const address = canonicalIp(parts[0]);
+  if (parts.length > 2 || (parts.length === 2 && !/^\d+$/.test(parts[1]))) return;
+  const address = context === 'routing' ? xrayIp(parts[0]) : canonicalIp(parts[0]);
   if (!address) return;
   const bits = address.includes(':') ? 128 : 32;
-  const prefix = Number(parts[1]);
+  const prefix = parts.length === 2 ? Number(parts[1]) : bits;
   if (prefix > bits) return;
   return { address, bits, prefix };
+}
+
+/** An interface or address pool requires a literal address and an explicit prefix. */
+export function parseIpPrefix(value: unknown) {
+  if (typeof value === 'string' && value.includes('/')) return parseIpNetwork(value, 'interface');
+  return undefined;
 }
 
 export function ipProblem(value: string): boolean {
   const item = value.replace(/^!+/, '');
   if (/^(geoip:|ext:|ext-ip:)[^\s]+$/.test(item)) return false;
-  return item.includes('/') ? !parseIpPrefix(item) : !isIpLiteral(item);
+  return !parseIpNetwork(item, 'routing');
 }
 export function domainProblem(value: string): string | null {
   if (/^regexp:/.test(value)) {

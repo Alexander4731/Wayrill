@@ -3,7 +3,7 @@ import Dialog from './Dialog';
 import { getDefinition } from '../graph/catalog';
 import { DEFAULT_ICS_ADAPTER_NAME, DEFAULT_ICS_GATEWAY, tunAdapterNameProblem } from '../graph/tun';
 import { automaticFakeDns } from '../graph/fakeDns';
-import { ipProblem } from '../graph/addressValidation';
+import { parseIpPrefix } from '../graph/addressValidation';
 import { jsonRecord, parseJsonObject } from '../graph/xrayJson';
 import { captureNodeName, nativeValue, setNative } from '../graph/protocols';
 import {
@@ -147,7 +147,7 @@ export default function IcsEditor({
         gatewayText
           .trim()
           .split(/\s+/)
-          .some((value) => !value.includes('/') || ipProblem(value))
+          .some((value) => !parseIpPrefix(value))
       )
         throw new Error('Enter valid adapter addresses in IP/prefix form.');
       let next = {

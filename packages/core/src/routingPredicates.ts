@@ -1,4 +1,8 @@
-import { intersectNativeProcesses, intersectProtocolPrefixes } from './nativePredicates';
+import {
+  intersectNativeProcesses,
+  intersectProtocolPrefixes,
+  intersectUsers,
+} from './nativePredicates';
 import { effectiveRoutingFields } from './routingFields';
 import { jsonRecord, jsonEqual, jsonArray, xrayStringList } from './xrayJson';
 import { subnet } from './ipNetwork';
@@ -62,6 +66,28 @@ function domain(text: string): { kind: 'full' | 'domain'; value: string } | unde
 function suffix(name: string, parent: string) {
   return name === parent || name.endsWith(`.${parent}`);
 }
+
+// Xray folds header names into a single map before matching. Emitting two
+// spellings with different patterns would let Go's map order choose the rule.
+function mergeAttributes(parent: unknown, child: unknown) {
+  const attributes = new Map<string, string>();
+  for (const fields of [parent, child]) {
+    if (fields == null) continue;
+    if (!jsonRecord(fields)) throw new Error('Expected HTTP attribute objects.');
+    for (const [name, pattern] of Object.entries(fields)) {
+      const key = name.toLowerCase();
+      if (typeof pattern !== 'string') throw new Error('Expected an HTTP attribute expression.');
+      if (attributes.has(key) && attributes.get(key) !== pattern)
+        throw new Error(`Different expressions for HTTP attribute ${key}`);
+      attributes.set(key, pattern);
+    }
+  }
+  // Preserve an untouched native rule's spelling.
+  return parent == null && jsonRecord(child) && Object.keys(child).length === attributes.size
+    ? child
+    : Object.fromEntries(attributes);
+}
+
 // Each list is OR; a path is AND. Never turn (A OR B) AND (C OR D) into a union.
 function intersectLists(
   a: string[],
@@ -70,13 +96,18 @@ function intersectLists(
   maxTerms: number,
 ): string[] | null {
   if (sameSet(a, b)) return a;
+  // Parsing an IPv6 literal requires URL normalization. Do it once per term,
+  // outside the pairwise intersection.
+  const rangesByIp = ips.has(field)
+    ? new Map([...a, ...b].map((ip) => [ip, subnet(ip, 'routing')]))
+    : undefined;
   const result = new Set<string>();
   for (const x of a)
     for (const y of b) {
       if (x === y) result.add(x);
-      else if (ips.has(field)) {
-        const sx = subnet(x),
-          sy = subnet(y);
+      else if (rangesByIp) {
+        const sx = rangesByIp.get(x),
+          sy = rangesByIp.get(y);
         if (!sx || !sy) throw new Error('Opaque GeoIP or negated IP predicates');
         if (sx.family === sy.family && sx.low <= sy.high && sy.low <= sx.high)
           result.add(sx.low >= sy.low && sx.high <= sy.high ? x : y);
@@ -120,6 +151,10 @@ export function intersectPredicates(a: Fields, b: Fields, maxTerms: number): Fie
   const empty = (v: unknown) => v === null || (jsonArray(v) && !v.length);
   for (const [key, value] of Object.entries(b)) {
     if (value === undefined) continue;
+    if (key === 'attrs' && value !== null) {
+      result.set(key, mergeAttributes(result.get(key), value));
+      continue;
+    }
     if (!result.has(key)) {
       result.set(key, value);
       continue;
@@ -137,6 +172,7 @@ export function intersectPredicates(a: Fields, b: Fields, maxTerms: number): Fie
     if (key === '_wayrillApplications')
       intersection = [...new Set([...array(old), ...array(value)])];
     else if (ports.has(key)) intersection = intersectRanges(old, value);
+    else if (key === 'user') intersection = intersectUsers(array(old), array(value), maxTerms);
     else if (key === 'process')
       intersection = intersectNativeProcesses(array(old), array(value), maxTerms);
     else if (key === 'protocol')
@@ -150,17 +186,7 @@ export function intersectPredicates(a: Fields, b: Fields, maxTerms: number): Fie
       intersection = overlap.length ? (key === 'network' ? overlap.join(',') : overlap) : null;
     } else if (ips.has(key) || key === 'domain')
       intersection = intersectLists(array(old), array(value), key, maxTerms);
-    else if (key === 'attrs') {
-      if (!jsonRecord(old) || !jsonRecord(value))
-        throw new Error('Expected HTTP attribute objects.');
-      const attributes = new Map(Object.entries(old));
-      for (const [name, pattern] of Object.entries(value)) {
-        if (attributes.has(name) && !jsonEqual(attributes.get(name), pattern))
-          throw new Error(`Different expressions for HTTP attribute ${name}`);
-        attributes.set(name, pattern);
-      }
-      intersection = Object.fromEntries(attributes);
-    } else throw new Error(`Different native ${key} values`);
+    else throw new Error(`Different native ${key} values`);
     if (intersection === null) return null;
     result.set(key, intersection);
   }

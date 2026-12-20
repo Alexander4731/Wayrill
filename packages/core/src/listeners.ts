@@ -1,5 +1,5 @@
 import { jsonText, jsonArray, jsonRecord } from './xrayJson';
-import { isIpLiteral } from './addressValidation';
+import { isIpLiteral, xrayIp } from './addressValidation';
 import { nativeValue } from './nativeProperties';
 
 export function listenerProblem(input: Record<string, unknown>): string | null {
@@ -16,18 +16,7 @@ export function listenerProblem(input: Record<string, unknown>): string | null {
 function canonicalAddress(address: string): string {
   if (address === 'localhost') return '127.0.0.1';
   if (!address.includes(':')) return address;
-  try {
-    const ip = new URL(`http://[${address.replace(/^\[|\]$/g, '')}]/`).hostname.slice(1, -1);
-    const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(ip);
-    if (mapped) {
-      const high = parseInt(mapped[1], 16),
-        low = parseInt(mapped[2], 16);
-      return [high >>> 8, high & 255, low >>> 8, low & 255].join('.');
-    }
-    return ip;
-  } catch {
-    return address;
-  }
+  return xrayIp(address.replace(/^\[|\]$/g, '')) ?? address;
 }
 
 export function listenerEndpointsConflict(first: string, second: string): boolean {

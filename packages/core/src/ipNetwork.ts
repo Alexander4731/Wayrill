@@ -1,58 +1,46 @@
-import { canonicalIp, parseIpPrefix } from './addressValidation';
+import { parseIpNetwork } from './addressValidation';
+
+// Input is canonical, so each IPv6 component is a hex word and any
+// embedded dotted IPv4 suffix has already become two words.
+function addressNumber(address: string): bigint {
+  if (!address.includes(':'))
+    return address.split('.').reduce((n, octet) => (n << 8n) | BigInt(octet), 0n);
+  const [left, right = ''] = address.split('::').map(
+    (part) =>
+      part &&
+      part
+        .split(':')
+        .map((word) => word.padStart(4, '0'))
+        .join(''),
+  );
+  return BigInt(`0x${left.padEnd(32 - right.length, '0')}${right}`);
+}
 
 /** Numeric CIDR bounds shared by routing intersections and network diagnostics. */
-export function subnet(text: string): { family: number; low: bigint; high: bigint } | undefined {
-  const [address, ...suffix] = text.split('/');
-  if (suffix.length > 1 || (suffix.length && !/^\d+$/.test(suffix[0]))) return;
-  const family = address.includes(':') ? 128 : 32;
-  const mask = suffix.length ? Number(suffix[0]) : family;
-  if (!Number.isInteger(mask) || mask < 0 || mask > family || text.startsWith('!')) return;
-  let number: bigint;
-  if (family === 32) {
-    const parts = address.split('.');
-    if (parts.length !== 4 || parts.some((v) => !/^\d+$/.test(v) || Number(v) > 255)) return;
-    number = parts.reduce((a, v) => (a << 8n) | BigInt(v), 0n);
-  } else {
-    if (address.includes('.') || address.split('::').length > 2) return;
-    const halves = address.split('::'),
-      left = halves[0] ? halves[0].split(':') : [],
-      right = halves[1] ? halves[1].split(':') : [];
-    const words =
-      halves.length === 1
-        ? left
-        : [
-            ...left,
-            ...Array.from({ length: Math.max(0, 8 - left.length - right.length) }, () => '0'),
-            ...right,
-          ];
-    if (words.length !== 8 || words.some((v) => !/^[a-fA-F0-9]{1,4}$/.test(v))) return;
-    number = words.reduce((a, v) => (a << 16n) | BigInt(`0x${v}`), 0n);
-  }
-  const size = 1n << BigInt(family - mask),
-    low = (number / size) * size;
-  return { family, low, high: low + size - 1n };
+export function subnet(text: string, context: 'routing' | 'interface' = 'interface') {
+  const network = parseIpNetwork(text, context);
+  if (!network) return;
+  const { address, bits, prefix } = network;
+  const size = 1n << BigInt(bits - prefix);
+  const low = (addressNumber(address) / size) * size;
+  return { family: bits, low, high: low + size - 1n };
 }
 
 export function addressInPrefix(address: string, prefix: string): boolean {
-  const canonical = canonicalIp(address);
-  if (!canonical) return false;
-  const ip = subnet(canonical),
-    range = interfaceRange(prefix);
+  if (address.includes('/')) return false;
+  const ip = subnet(address),
+    range = subnet(prefix);
   return (
     !!ip && !!range && ip.family === range.family && ip.low >= range.low && ip.high <= range.high
   );
 }
-// Normalize mixed IPv6 notation before checking TUN and FakeDNS ranges.
-function interfaceRange(text: string) {
-  if (!text.includes(':') || !text.includes('.')) return subnet(text);
-  const network = parseIpPrefix(text);
-  return network && subnet(`${network.address}/${network.prefix}`);
-}
+
 export function prefixesOverlap(first: string, second: string): boolean {
-  const a = interfaceRange(first),
-    b = interfaceRange(second);
+  const a = subnet(first),
+    b = subnet(second);
   return !!a && !!b && a.family === b.family && a.low <= b.high && b.low <= a.high;
 }
+
 export function isLoopbackAddress(address: string): boolean {
   return (
     address.toLowerCase() === 'localhost' ||
