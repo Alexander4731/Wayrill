@@ -11,6 +11,7 @@ struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
         // Owned, non-predefined registry handle.
+        // SAFETY: This wrapper owns one opened registry key, released only by its destructor.
         unsafe {
             RegCloseKey(self.0);
         }
@@ -29,8 +30,9 @@ fn checked(code: u32, context: &str) -> Result<()> {
 fn open(parent: HKEY, name: &str, options: u32) -> Result<Key> {
     let name = wide(name);
     let mut key = ptr::null_mut();
-    // Fixed path, live UTF-16 buffer, non-inherited handle; parent remains live.
     checked(
+        // SAFETY: The terminated subkey name and its parent stay live and key is a writable output
+        // slot.
         unsafe {
             RegCreateKeyExW(
                 parent,
@@ -64,7 +66,7 @@ impl Session {
         let mut kind = 0;
         let mut size = 4u32;
         let name = wide("Observed");
-        // The output buffer is aligned and exactly one DWORD; Windows bounds it.
+        // SAFETY: The name is terminated and the output capacity is exactly one DWORD.
         let code = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -98,8 +100,9 @@ impl Session {
     fn write(&self, observed: bool) -> Result<()> {
         let value = u32::from(observed);
         let name = wide("Observed");
-        // Fixed DWORD value with a live four-byte input buffer and owned key.
         checked(
+            // SAFETY: The owned key and terminated name outlive this synchronous write of a
+            // four-byte DWORD.
             unsafe {
                 RegSetValueExW(
                     self.key.0,

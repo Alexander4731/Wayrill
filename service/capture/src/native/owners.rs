@@ -157,7 +157,7 @@ pub fn read(protocol: u8, six: bool, services: Option<&ServiceSnapshot>) -> Resu
 fn read_table(
     mut query: impl FnMut(*mut c_void, &mut u32) -> u32,
 ) -> Result<(NativeBuffer, usize)> {
-    const MAX: usize = 32 * 1024 * 1024;
+    const MAX: u32 = 32 * 1024 * 1024;
     let mut required = 0;
     let error = query(std::ptr::null_mut(), &mut required);
     if error != 0 && error != ERROR_INSUFFICIENT_BUFFER {
@@ -165,16 +165,15 @@ fn read_table(
     }
     let mut previous = 0;
     for _ in 0..4 {
-        let needed = required as usize;
-        if !(4..=MAX).contains(&needed) || previous == MAX {
+        if !(4..=MAX).contains(&required) || previous == MAX {
             return Err(Error::invalid("IP owner table exceeds its capacity."));
         }
-        let capacity = (needed + needed / 2)
+        let capacity = (required + required / 2)
             .max(64 * 1024)
             .max(previous * 2)
             .min(MAX);
-        let mut buffer = NativeBuffer::new(capacity);
-        let mut written = capacity as u32;
+        let mut buffer = NativeBuffer::new(capacity as usize);
+        let mut written = capacity;
         let error = query(buffer.as_mut_ptr().cast(), &mut written);
         if error == ERROR_INSUFFICIENT_BUFFER {
             previous = capacity;
@@ -186,7 +185,7 @@ fn read_table(
         if error != 0 {
             return Err(from_win32(error));
         }
-        if !(4..=capacity).contains(&(written as usize)) {
+        if !(4..=capacity).contains(&written) {
             return Err(Error::invalid("Invalid IP owner table length."));
         }
         return Ok((buffer, written as usize));
@@ -220,7 +219,7 @@ fn module_name(row: &[u8], tcp: bool, six: bool) -> Option<String> {
     };
     let mut length = 0;
     if query(std::ptr::null_mut(), &mut length) != ERROR_INSUFFICIENT_BUFFER
-        || !(std::mem::size_of::<usize>() as u32..=65536).contains(&length)
+        || !(std::mem::size_of::<usize>()..=65536).contains(&(length as usize))
     {
         return None;
     }

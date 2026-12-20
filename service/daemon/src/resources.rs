@@ -1,4 +1,4 @@
-use crate::{events::Events, native::wide, storage};
+use crate::{events::Events, file_move::Publish, storage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -11,8 +11,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
+use wayrill_diagnostics::timestamp_ms as now;
 use wayrill_protocol::{params, ApiError, Result};
 pub const MAX: usize = 128 * 1024 * 1024;
 const MAX_BATCH: usize = 256 * 1024 * 1024;
@@ -43,12 +44,6 @@ fn plan_id(file: &str) -> String {
                 crate::system_native::hex(&Sha256::digest(file.as_bytes()))
             )
         })
-}
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 fn invalid(message: &str) -> ApiError {
     ApiError::new("RESOURCE_INVALID", message)
@@ -547,28 +542,6 @@ struct LaunchRetry {
     files: Vec<String>,
     message: String,
 }
-fn move_file(from: &Path, to: &Path, replace: bool) -> Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-    let flags = MOVEFILE_WRITE_THROUGH
-        | if replace {
-            MOVEFILE_REPLACE_EXISTING
-        } else {
-            0
-        };
-    unsafe {
-        if MoveFileExW(
-            wide(&from.to_string_lossy()).as_ptr(),
-            wide(&to.to_string_lossy()).as_ptr(),
-            flags,
-        ) == 0
-        {
-            return Err(crate::native::os_error("Replace resource file"));
-        }
-    }
-    Ok(())
-}
 fn clear_completed_stage(assets: &Path, files: &[(String, bool)]) {
     let stage = assets.join(".wayrill-resource-stage");
     for (name, _) in files {
@@ -610,7 +583,9 @@ fn recover(assets: &Path, data: &Path) -> Result<Option<Stored>> {
             if *existed {
                 fs::copy(&old, assets.join(format!("{name}.restore")))
                     .map_err(|e| ApiError::io("Restore resource backup", e))?;
-                move_file(&assets.join(format!("{name}.restore")), &target, true)?;
+                Publish::Replace
+                    .commit(&assets.join(format!("{name}.restore")), &target)
+                    .map_err(|e| ApiError::io("Restore resource file", e))?;
             } else if target
                 .try_exists()
                 .map_err(|e| ApiError::io("Inspect installed resource", e))?
@@ -766,11 +741,13 @@ fn publish(
         let outcome = if stop.load(Ordering::SeqCst) {
             Err(invalid("Resource update canceled during shutdown."))
         } else {
-            move_file(
-                &stage.join(format!("{name}.new")),
-                &assets.join(name),
-                *existed,
-            )
+            let mode = if *existed {
+                Publish::Replace
+            } else {
+                Publish::CreateOnly
+            };
+            mode.commit(&stage.join(format!("{name}.new")), &assets.join(name))
+                .map_err(|e| ApiError::io("Replace resource file", e))
         };
         if let Err(error) = outcome {
             let _ = recover(assets, data)?;
@@ -1005,8 +982,16 @@ impl Manager {
         plans: Vec<FilePlan>,
     ) -> Result<Vec<FilePlan>> {
         validate_plans(&plans)?;
-        let s = self.state.lock().unwrap();
-        let config = crate::resource_rules::resolve_aliases(config, &s.stored.file_aliases);
+        // Installation revalidates the plans. Discovery can use a snapshot
+        // while walking the graph and checking files on disk.
+        let (aliases, files) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.stored.file_aliases.clone(),
+                state.stored.files.clone(),
+            )
+        };
+        let config = crate::resource_rules::resolve_aliases(config, &aliases);
         let mut missing = Vec::new();
         for plan in plans {
             if self.assets.join(&plan.file).is_file()
@@ -1014,9 +999,7 @@ impl Manager {
             {
                 continue;
             }
-            let plan = s
-                .stored
-                .files
+            let plan = files
                 .iter()
                 .find(|file| file.file.eq_ignore_ascii_case(&plan.file) && file.kind == plan.kind)
                 .cloned()
@@ -1941,7 +1924,7 @@ mod tests {
     fn rejects_invalid_last_singular_dat_values() {
         fn wire(field: u8, value: &[u8]) -> Vec<u8> {
             assert!(value.len() < 128);
-            let mut out = vec![field << 3 | 2, value.len() as u8];
+            let mut out = vec![field << 3 | 2, u8::try_from(value.len()).unwrap()];
             out.extend(value);
             out
         }
@@ -1989,7 +1972,7 @@ mod tests {
             let mut bytes = dat(kind);
             for _ in 0..(random() % 8 + 1) {
                 let index = random() as usize % bytes.len();
-                bytes[index] = random() as u8;
+                bytes[index] = random().to_le_bytes()[0];
             }
             if iteration % 3 == 0 {
                 bytes.truncate(random() as usize % bytes.len());
@@ -2072,8 +2055,8 @@ mod transactional_tests {
             let root = std::env::temp_dir().join(format!(
                 "wayrill-resource-test-{}-{}",
                 std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
             ));

@@ -381,6 +381,7 @@ async fn download_client(direct: bool) -> Result<Client, String> {
             let name: Vec<u16> = uplink.encode_utf16().chain(Some(0)).collect();
             let mut luid = NET_LUID_LH::default();
             // Windows reads the terminated alias and writes the corresponding interface LUID.
+            // SAFETY: The alias is terminated and luid is a writable output.
             if unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut luid) } != 0 {
                 return Err("Could not find the active TUN uplink.".into());
             }
@@ -439,6 +440,8 @@ fn route_source(luid: NET_LUID_LH, index: u32, family: u16) -> Option<(IpAddr, u
         ..Default::default()
     };
     // Strong-host sends keep sockets bound to this address on its owning interface.
+    // SAFETY: The initialized family and interface identify the row, which Windows may update in
+    // place.
     if unsafe { GetIpInterfaceEntry(&mut row) } != 0 || row.WeakHostSend != 0 {
         return None;
     }
@@ -455,6 +458,8 @@ fn route_source(luid: NET_LUID_LH, index: u32, family: u16) -> Option<(IpAddr, u
     let mut source = SOCKADDR_INET::default();
     // This queries Windows' routing table for a source on the specified interface.
     // It does not contact the address used for the lookup.
+    // SAFETY: The destination is initialized for its family. The input LUID and disjoint output
+    // rows live through the query.
     let code = unsafe {
         GetBestRoute2(
             &row.InterfaceLuid,
@@ -469,10 +474,13 @@ fn route_source(luid: NET_LUID_LH, index: u32, family: u16) -> Option<(IpAddr, u
     if code != 0 || route.InterfaceIndex != row.InterfaceIndex {
         return None;
     }
-    let address: IpAddr = match unsafe { source.si_family } {
-        AF_INET => Ipv4Addr::from(unsafe { source.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes()).into(),
-        AF_INET6 => Ipv6Addr::from(unsafe { source.Ipv6.sin6_addr.u.Byte }).into(),
-        _ => return None,
+    // SAFETY: GetBestRoute2 initialized source. Its family selects the active address fields.
+    let address: IpAddr = unsafe {
+        match source.si_family {
+            AF_INET => Ipv4Addr::from(source.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()).into(),
+            AF_INET6 => Ipv6Addr::from(source.Ipv6.sin6_addr.u.Byte).into(),
+            _ => return None,
+        }
     };
     (!address.is_unspecified()).then_some((address, row.InterfaceIndex))
 }
@@ -511,23 +519,35 @@ fn resolve_on_uplink(host: &str, index: u32, query_type: u16) -> io::Result<Vec<
         Version: DNS_QUERY_REQUEST_VERSION1,
         ..Default::default()
     };
-    // Without a callback this is synchronous. The DNS API owns the returned record list.
+    // SAFETY: No callback is set, so the terminated name and versioned request and result
+    // structures stay live through completion.
     let code = unsafe { DnsQueryEx(&request, &mut result, ptr::null_mut()) };
     let mut addresses = Vec::new();
     let mut record = result.pQueryRecords;
     // DNS records have variable-sized data. Read only fields for the requested type.
     while !record.is_null() {
-        if unsafe { (*record).wType } == query_type {
-            let address = if query_type == DNS_TYPE_A {
-                Ipv4Addr::from(unsafe { (*record).Data.A.IpAddress }.to_ne_bytes()).into()
-            } else {
-                Ipv6Addr::from(unsafe { (*record).Data.AAAA.Ip6Address.IP6Byte }).into()
+        // SAFETY: DNS owns this list until DnsFree. Only access the header and the
+        // matching payload, never form a reference to a full variable-length record.
+        let (next, address) = unsafe {
+            let kind = (*record).wType;
+            let address: Option<IpAddr> = match kind {
+                DNS_TYPE_A if kind == query_type && (*record).wDataLength >= 4 => {
+                    Some(Ipv4Addr::from((*record).Data.A.IpAddress.to_ne_bytes()).into())
+                }
+                DNS_TYPE_AAAA if kind == query_type && (*record).wDataLength >= 16 => {
+                    Some(Ipv6Addr::from((*record).Data.AAAA.Ip6Address.IP6Byte).into())
+                }
+                _ => None,
             };
+            ((*record).pNext, address)
+        };
+        if let Some(address) = address {
             addresses.push(SocketAddr::new(address, 0));
         }
-        record = unsafe { (*record).pNext };
+        record = next;
     }
     if !result.pQueryRecords.is_null() {
+        // SAFETY: The original list head came from DnsQueryEx and no borrowed records remain.
         unsafe { DnsFree(result.pQueryRecords.cast(), DnsFreeRecordList) };
     }
     let status = if code == 0 { result.QueryStatus } else { code };

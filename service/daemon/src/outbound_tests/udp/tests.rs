@@ -15,7 +15,7 @@ fn stun(nonce: &[u8; 12]) -> Vec<u8> {
     .concat()
 }
 fn framed(endpoint: &Endpoint, data: &[u8]) -> Vec<u8> {
-    [&[0, 0, 0][..], &endpoint.address(), data].concat()
+    [&[0, 0, 0][..], &endpoint.address, data].concat()
 }
 
 #[test]
@@ -41,8 +41,12 @@ fn destinations_are_protocol_specific_and_preserve_ipv6_and_custom_ports() {
         assert!(Endpoint::parse(text).is_err(), "{text}");
     }
     assert_eq!(
-        Endpoint::parse("dns://[::1]:9953").unwrap().address(),
+        Endpoint::parse("dns://[::1]:9953").unwrap().address,
         [&[4][..], &[0; 15], &[1], &9953u16.to_be_bytes()].concat()
+    );
+    assert_eq!(
+        Endpoint::parse("dns://example.org").unwrap().address,
+        b"\x03\x0bexample.org\x00\x35"
     );
 }
 

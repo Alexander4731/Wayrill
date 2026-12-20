@@ -153,6 +153,7 @@ pub fn display(value: &RegValue) -> String {
 struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns one opened registry key, released only by its destructor.
         unsafe {
             RegCloseKey(self.0);
         }
@@ -168,6 +169,8 @@ fn environment_key(machine: bool, write: bool) -> Result<Key> {
         (HKEY_CURRENT_USER, "Environment")
     };
     let mut key = ptr::null_mut();
+    // SAFETY: The root is predefined and the fixed subkey is terminated. Success initializes the
+    // owned key.
     let code = unsafe {
         RegOpenKeyExW(
             root,
@@ -191,6 +194,8 @@ fn env_query(machine: bool) -> Result<NativeValue> {
     for name in ENV_NAMES {
         let mut bytes = 0;
         let mut kind = 0;
+        // SAFETY: A null output requests only type and byte count for this terminated name on the
+        // open key.
         let code = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -218,6 +223,8 @@ fn env_query(machine: bool) -> Result<NativeValue> {
             ));
         }
         let mut data = vec![0; bytes as usize];
+        // SAFETY: data holds the full advertised byte count. The key and terminated value name stay
+        // live.
         let code = unsafe {
             RegQueryValueExW(
                 key.0,
@@ -228,7 +235,7 @@ fn env_query(machine: bool) -> Result<NativeValue> {
                 &mut bytes,
             )
         };
-        if code != 0 || bytes as usize > data.len() {
+        if code != 0 || bytes as usize > data.len() || ![REG_SZ, REG_EXPAND_SZ].contains(&kind) {
             return Err(ApiError::new(
                 "SETTINGS_CONFLICT",
                 "Environment changed while reading; refresh.",
@@ -262,11 +269,17 @@ fn env_write(machine: bool, values: &BTreeMap<String, Option<RegValue>>) -> Resu
                     "Unsupported environment snapshot type.",
                 ));
             }
-            bytes.insert(name.clone(), unhex(&v.hex)?);
+            let data = unhex(&v.hex)?;
+            let size = u32::try_from(data.len()).map_err(|_| {
+                ApiError::new("STATE_INTEGRITY", "Proxy environment value is too large.")
+            })?;
+            bytes.insert(name.clone(), (data, size));
         }
     }
     let key = environment_key(machine, true)?;
     for (name, value) in values {
+        // SAFETY: Names are terminated and every write uses the checked byte length of its own live
+        // snapshot.
         let code = unsafe {
             match value {
                 Some(v) => RegSetValueExW(
@@ -274,8 +287,8 @@ fn env_write(machine: bool, values: &BTreeMap<String, Option<RegValue>>) -> Resu
                     wide(name).as_ptr(),
                     0,
                     v.kind,
-                    bytes[name].as_ptr(),
-                    bytes[name].len() as u32,
+                    bytes[name].0.as_ptr(),
+                    bytes[name].1,
                 ),
                 None => RegDeleteValueW(key.0, wide(name).as_ptr()),
             }
@@ -290,8 +303,10 @@ fn env_write(machine: bool, values: &BTreeMap<String, Option<RegValue>>) -> Resu
     Ok(())
 }
 fn classic_query() -> Result<NativeValue> {
+    // SAFETY: On success WinHTTP returns optional GlobalAlloc strings. Each is copied and released
+    // once.
     unsafe {
-        let mut info: WINHTTP_PROXY_INFO = std::mem::zeroed();
+        let mut info = WINHTTP_PROXY_INFO::default();
         if WinHttpGetDefaultProxyConfiguration(&mut info) == 0 {
             return Err(os_error("Read WinHTTP proxy"));
         }
@@ -326,38 +341,51 @@ fn decode_output(bytes: &[u8]) -> (String, String) {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return (text.trim_start_matches('\u{feff}').into(), "UTF-8".into());
     }
-    // Redirected netsh output on localized Windows commonly uses the OEM code page.
+    if let Some(decoded) = decode_oem(bytes) {
+        return decoded;
+    }
+    (
+        String::from_utf8_lossy(bytes).into(),
+        "Unknown (replacement characters)".into(),
+    )
+}
+
+// Redirected netsh output on localized Windows commonly uses the OEM code page.
+fn decode_oem(bytes: &[u8]) -> Option<(String, String)> {
+    let input_len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: GetOEMCP reads the system code page without any caller-provided pointers.
     let page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
+    // SAFETY: The checked input byte count matches the slice. Null output with zero capacity only
+    // measures the conversion.
     let count = unsafe {
         windows_sys::Win32::Globalization::MultiByteToWideChar(
             page,
             0,
             bytes.as_ptr(),
-            bytes.len() as i32,
+            input_len,
             ptr::null_mut(),
             0,
         )
     };
     if count > 0 {
         let mut chars = vec![0u16; count as usize];
+        // SAFETY: The input is unchanged and chars has exactly the UTF-16 capacity returned by the
+        // sizing call.
         let written = unsafe {
             windows_sys::Win32::Globalization::MultiByteToWideChar(
                 page,
                 0,
                 bytes.as_ptr(),
-                bytes.len() as i32,
+                input_len,
                 chars.as_mut_ptr(),
                 count,
             )
         };
         if written == count {
-            return (String::from_utf16_lossy(&chars), format!("OEM {page}"));
+            return Some((String::from_utf16_lossy(&chars), format!("OEM {page}")));
         }
     }
-    (
-        String::from_utf8_lossy(bytes).into(),
-        "Unknown (replacement characters)".into(),
-    )
+    None
 }
 fn netsh_output(args: &[String]) -> Result<NetshOutput> {
     let path = std::env::var_os("SystemRoot")
@@ -570,7 +598,7 @@ pub fn write(channel: Channel, value: &NativeValue) -> Result<()> {
                 proxy,
                 bypass,
             },
-        ) => unsafe {
+        ) => {
             let mut p = wide(proxy);
             let mut b = wide(bypass);
             let mut info = WINHTTP_PROXY_INFO {
@@ -586,12 +614,13 @@ pub fn write(channel: Channel, value: &NativeValue) -> Result<()> {
                     b.as_mut_ptr()
                 },
             };
-            if WinHttpSetDefaultProxyConfiguration(&mut info) == 0 {
+            // SAFETY: The two optional strings are null or backed by live, terminated buffers.
+            if unsafe { WinHttpSetDefaultProxyConfiguration(&mut info) } == 0 {
                 Err(os_error("Set WinHTTP proxy"))
             } else {
                 Ok(())
             }
-        },
+        }
         (Channel::WinhttpMachine | Channel::WinhttpUser, NativeValue::Advanced { settings }) => {
             let encoded = serde_json::to_string(&settings.writable()).unwrap();
             netsh(&[

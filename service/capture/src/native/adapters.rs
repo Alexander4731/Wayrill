@@ -157,13 +157,13 @@ fn filters() -> Result<HashSet<String>> {
         .collect())
 }
 pub(super) fn inventory(include_dns: bool) -> Result<Option<NativeBuffer>> {
-    let mut capacity = 16 * 1024usize;
+    let mut capacity = 16 * 1024u32;
     for _ in 0..5 {
         if capacity > 16 * 1024 * 1024 {
             return Err(Error::invalid("Adapter inventory exceeds its capacity."));
         }
-        let mut buffer = NativeBuffer::new(capacity);
-        let mut length = capacity as u32;
+        let mut buffer = NativeBuffer::new(capacity as usize);
+        let mut length = capacity;
         // Skip unused anycast/multicast/DNS lists, but include disconnected IP
         // interfaces so retained adapter identities are never inferred by name.
         // SAFETY: buffer is aligned and owns capacity writable bytes; pointers in
@@ -178,7 +178,7 @@ pub(super) fn inventory(include_dns: bool) -> Result<Option<NativeBuffer>> {
             )
         };
         if error == ERROR_BUFFER_OVERFLOW {
-            capacity = length as usize;
+            capacity = length;
             continue;
         }
         if error == ERROR_NO_DATA {
@@ -281,10 +281,7 @@ mod tests {
             let start = buffer.as_mut_ptr();
             let bytes = buffer.bytes(start, length).unwrap();
             assert_eq!(bytes.as_ptr(), start);
-            assert_eq!(
-                bytes,
-                (0..length).map(|i| (i % 8) as u8).collect::<Vec<_>>()
-            );
+            assert_eq!(bytes, (0..8u8).cycle().take(length).collect::<Vec<_>>());
             if length > 1 {
                 assert_eq!(buffer.bytes(start.wrapping_add(1), 1).unwrap(), &[1]);
             }

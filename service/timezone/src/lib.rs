@@ -1,8 +1,27 @@
 //! Per-process timezone override. System timezone and UTC remain unchanged.
+// The two exports can have different addresses. Each wrapper must forward
+// through its own slot even when both exports use the same implementation.
+macro_rules! pair {
+    ($slot:ident, $kernel:ident, $base:ident, ($($arg:ident: $ty:ty),*) -> $ret:ty, $body:ident) => {
+        static $slot: HookPair = hook_pair();
+        unsafe extern "system" fn $kernel($($arg: $ty),*) -> $ret {
+            // SAFETY: The wrapper passes the original ABI arguments and the
+            // first export's call-through, published before it became reachable.
+            unsafe { $body($($arg),*, $slot[0].load(Ordering::Acquire)) }
+        }
+        unsafe extern "system" fn $base($($arg: $ty),*) -> $ret {
+            // SAFETY: The same ABI is used for the separate KernelBase slot.
+            unsafe { $body($($arg),*, $slot[1].load(Ordering::Acquire)) }
+        }
+    };
+}
+
 mod conversion;
 mod policy;
 mod registry;
 mod startup;
+#[path = "../../win_size.rs"]
+mod win_size;
 mod zone;
 use policy::Policy;
 use std::{
@@ -52,16 +71,21 @@ extern "C" {}
 static DETOURS_HEAP: OnceLock<usize> = OnceLock::new();
 #[no_mangle]
 extern "C" fn wayrill_detours_alloc(size: usize) -> *mut c_void {
+    // SAFETY: HeapCreate takes scalar defaults and returns a process-local serialized heap retained
+    // for the lifetime of this DLL.
     let heap = *DETOURS_HEAP.get_or_init(|| unsafe { HeapCreate(0, 0, 0) as usize });
     if heap == 0 {
         return ptr::null_mut();
     }
+    // SAFETY: The non-null private heap stays live. Allocation uses its default synchronization.
     unsafe { HeapAlloc(heap as HANDLE, 0, size) }
 }
 #[no_mangle]
 extern "C" fn wayrill_detours_free(value: *mut c_void) {
     if let Some(heap) = DETOURS_HEAP.get() {
         if !value.is_null() {
+            // SAFETY: The paired native allocator returns each non-null allocation to its original
+            // private heap exactly once.
             unsafe {
                 HeapFree(*heap as HANDLE, 0, value);
             }
@@ -85,128 +109,115 @@ type HookPair = [AtomicPtr<c_void>; 2];
 const fn hook_pair() -> HookPair {
     [const { AtomicPtr::new(ptr::null_mut()) }; 2]
 }
-static DYNAMIC: HookPair = hook_pair();
-static ZONE: HookPair = hook_pair();
-static LOCAL: HookPair = hook_pair();
+pair!(DYNAMIC, dynamic_kernel, dynamic_base, (out: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32, dynamic);
+pair!(ZONE, zone_kernel, zone_base, (out: *mut TIME_ZONE_INFORMATION) -> u32, zone);
+pair!(LOCAL, local_kernel, local_base, (out: *mut SYSTEMTIME) -> (), local_time);
 type Local = unsafe extern "system" fn(*mut SYSTEMTIME);
 unsafe fn local_time(out: *mut SYSTEMTIME, original: *mut c_void) {
     if let Some(value) = selected() {
         if !out.is_null() {
+            // SAFETY: The caller supplies a writable SYSTEMTIME and it is distinct from the local
+            // UTC and zone values.
             unsafe {
-                let mut utc = mem::zeroed();
+                let mut utc = SYSTEMTIME::default();
                 GetSystemTime(&mut utc);
                 SystemTimeToTzSpecificLocalTimeEx(&value, &utc, out);
             }
         }
     } else {
+        // SAFETY: The published GetLocalTime slot matches Local and receives the original output
+        // pointer.
         unsafe {
             mem::transmute::<*mut c_void, Local>(original)(out);
         }
-    }
-}
-unsafe extern "system" fn local_kernel(out: *mut SYSTEMTIME) {
-    unsafe {
-        local_time(out, LOCAL[0].load(Ordering::Acquire));
-    }
-}
-unsafe extern "system" fn local_base(out: *mut SYSTEMTIME) {
-    unsafe {
-        local_time(out, LOCAL[1].load(Ordering::Acquire));
     }
 }
 
 fn selected() -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).zone
 }
-fn classify(value: DYNAMIC_TIME_ZONE_INFORMATION) -> u32 {
-    // Explicit timezone arguments avoid consulting or changing the OS default.
+// Observe one instant for both the year-specific rules and the DST flag.
+fn current_zone(value: &DYNAMIC_TIME_ZONE_INFORMATION) -> Option<(TIME_ZONE_INFORMATION, u32)> {
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut year = TIME_ZONE_INFORMATION::default();
+    let mut u = FILETIME::default();
+    let mut l = FILETIME::default();
+    // SAFETY: All input and output structures are distinct and live for the
+    // calls. Only use converted values after the preceding call succeeded.
     unsafe {
-        let mut utc = mem::zeroed();
-        let mut local = mem::zeroed();
         GetSystemTime(&mut utc);
-        if SystemTimeToTzSpecificLocalTimeEx(&value, &utc, &mut local) == 0 {
-            return TIME_ZONE_ID_INVALID;
-        }
-        let mut year: TIME_ZONE_INFORMATION = mem::zeroed();
-        if GetTimeZoneInformationForYear(local.wYear, &value, &mut year) == 0 {
-            return TIME_ZONE_ID_INVALID;
+        if SystemTimeToTzSpecificLocalTimeEx(value, &utc, &mut local) == 0
+            || GetTimeZoneInformationForYear(local.wYear, value, &mut year) == 0
+        {
+            return None;
         }
         if year.DaylightDate.wMonth == 0 {
-            return TIME_ZONE_ID_UNKNOWN;
+            return Some((year, TIME_ZONE_ID_UNKNOWN));
         }
-        let mut u: FILETIME = mem::zeroed();
-        let mut l: FILETIME = mem::zeroed();
         if SystemTimeToFileTime(&utc, &mut u) == 0 || SystemTimeToFileTime(&local, &mut l) == 0 {
-            return TIME_ZONE_ID_INVALID;
-        }
-        let ticks = |v: FILETIME| ((v.dwHighDateTime as i64) << 32) | v.dwLowDateTime as i64;
-        let bias = (ticks(u) - ticks(l)) / 600_000_000;
-        if bias == year.Bias as i64 + year.DaylightBias as i64 {
-            TIME_ZONE_ID_DAYLIGHT
-        } else {
-            TIME_ZONE_ID_STANDARD
+            return None;
         }
     }
+    let ticks = |v: FILETIME| ((v.dwHighDateTime as i64) << 32) | v.dwLowDateTime as i64;
+    let bias = (ticks(u) - ticks(l)) / 600_000_000;
+    let state = if bias == year.Bias as i64 + year.DaylightBias as i64 {
+        TIME_ZONE_ID_DAYLIGHT
+    } else {
+        TIME_ZONE_ID_STANDARD
+    };
+    Some((year, state))
+}
+
+fn classify(value: DYNAMIC_TIME_ZONE_INFORMATION) -> u32 {
+    current_zone(&value).map_or(TIME_ZONE_ID_INVALID, |(_, state)| state)
+}
+
+fn invalid_parameter() {
+    // SAFETY: SetLastError updates only the current thread's scalar error code.
+    unsafe { SetLastError(ERROR_INVALID_PARAMETER) };
 }
 unsafe fn dynamic(out: *mut DYNAMIC_TIME_ZONE_INFORMATION, original: *mut c_void) -> u32 {
     if let Some(value) = selected() {
         if out.is_null() {
-            unsafe {
-                SetLastError(ERROR_INVALID_PARAMETER);
-            }
+            invalid_parameter();
             return TIME_ZONE_ID_INVALID;
         }
+        // SAFETY: The native caller provided writable space for one dynamic zone and the null case
+        // returned above.
         unsafe {
             out.write(value);
         }
         classify(value)
     } else {
+        // SAFETY: The slot contains the matching dynamic-zone function and receives the original
+        // arguments.
         unsafe { mem::transmute::<*mut c_void, Dynamic>(original)(out) }
     }
-}
-unsafe extern "system" fn dynamic_base(out: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32 {
-    unsafe { dynamic(out, DYNAMIC[1].load(Ordering::Acquire)) }
-}
-unsafe extern "system" fn dynamic_kernel(out: *mut DYNAMIC_TIME_ZONE_INFORMATION) -> u32 {
-    unsafe { dynamic(out, DYNAMIC[0].load(Ordering::Acquire)) }
 }
 unsafe fn zone(out: *mut TIME_ZONE_INFORMATION, original: *mut c_void) -> u32 {
     if let Some(value) = selected() {
         if out.is_null() {
-            unsafe {
-                SetLastError(ERROR_INVALID_PARAMETER);
-            }
+            invalid_parameter();
             return TIME_ZONE_ID_INVALID;
         }
-        unsafe {
-            let mut now = mem::zeroed();
-            GetSystemTime(&mut now);
-            let mut local = mem::zeroed();
-            if SystemTimeToTzSpecificLocalTimeEx(&value, &now, &mut local) == 0 {
-                return TIME_ZONE_ID_INVALID;
-            }
-            let mut result: TIME_ZONE_INFORMATION = mem::zeroed();
-            if GetTimeZoneInformationForYear(local.wYear, &value, &mut result) == 0 {
-                return TIME_ZONE_ID_INVALID;
-            }
-            // Chromium uses an empty name to re-detect ICU on WM_TIMECHANGE.
-            // Other runtimes need real names for zone/abbreviation lookup.
-            if REFRESH_NAME.load(Ordering::Relaxed) {
-                result.StandardName = [0; 32];
-            }
-            result.DaylightName = value.DaylightName;
-            out.write(result);
+        let Some((mut result, state)) = current_zone(&value) else {
+            return TIME_ZONE_ID_INVALID;
+        };
+        // Chromium uses an empty name to re-detect ICU on WM_TIMECHANGE.
+        // Other runtimes need real names for zone/abbreviation lookup.
+        if REFRESH_NAME.load(Ordering::Relaxed) {
+            result.StandardName = [0; 32];
         }
-        classify(value)
+        result.DaylightName = value.DaylightName;
+        // SAFETY: The non-null native output holds one TIME_ZONE_INFORMATION.
+        unsafe { out.write(result) };
+        state
     } else {
+        // SAFETY: The published legacy zone slot matches Zone and receives the original output
+        // pointer.
         unsafe { mem::transmute::<*mut c_void, Zone>(original)(out) }
     }
-}
-unsafe extern "system" fn zone_kernel(out: *mut TIME_ZONE_INFORMATION) -> u32 {
-    unsafe { zone(out, ZONE[0].load(Ordering::Acquire)) }
-}
-unsafe extern "system" fn zone_base(out: *mut TIME_ZONE_INFORMATION) -> u32 {
-    unsafe { zone(out, ZONE[1].load(Ordering::Acquire)) }
 }
 
 fn resolve(id: &[u16; 128]) -> Result<DYNAMIC_TIME_ZONE_INFORMATION, u32> {
@@ -240,6 +251,8 @@ impl Attachment {
     unsafe fn queue(&mut self) -> Result<(), u32> {
         let mut trampoline = ptr::null_mut();
         // The pinned x86 and x64 Detours trampolines begin with executable code.
+        // SAFETY: The caller owns the open transaction and keeps this attachment stationary. The
+        // target and replacement share the same ABI and trampoline is writable.
         let code = unsafe {
             DetourAttachEx(
                 &raw mut self.target,
@@ -267,6 +280,8 @@ fn prepare_pair(
     first: *mut c_void,
     second: *mut c_void,
 ) -> Result<Vec<Attachment>, u32> {
+    // SAFETY: The names are terminated and the system modules supplying these borrowed exports
+    // remain loaded throughout use.
     let address = |module: &str| unsafe {
         let handle = GetModuleHandleW(wide(module).as_ptr());
         if handle.is_null() {
@@ -299,53 +314,62 @@ fn wide(value: &str) -> Vec<u16> {
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: Only successful snapshot and thread handles are adopted. Each owner closes once.
         unsafe {
             CloseHandle(self.0);
         }
     }
 }
 fn install(at_startup: bool) -> Result<(), u32> {
-    unsafe {
-        let mut attachments = prepare_pair(
-            &DYNAMIC,
-            "kernel32.dll",
-            c"GetDynamicTimeZoneInformation",
-            dynamic_kernel as *mut c_void,
-            dynamic_base as *mut c_void,
-        )?;
-        attachments.extend(prepare_pair(
-            &ZONE,
-            "kernel32.dll",
-            c"GetTimeZoneInformation",
-            zone_kernel as *mut c_void,
-            zone_base as *mut c_void,
-        )?);
-        attachments.extend(prepare_pair(
-            &LOCAL,
-            "kernel32.dll",
-            c"GetLocalTime",
-            local_kernel as *mut c_void,
-            local_base as *mut c_void,
-        )?);
-        attachments.extend(conversion::prepare()?);
-        attachments.extend(registry::prepare()?);
+    let mut attachments = prepare_pair(
+        &DYNAMIC,
+        "kernel32.dll",
+        c"GetDynamicTimeZoneInformation",
+        dynamic_kernel as *mut c_void,
+        dynamic_base as *mut c_void,
+    )?;
+    attachments.extend(prepare_pair(
+        &ZONE,
+        "kernel32.dll",
+        c"GetTimeZoneInformation",
+        zone_kernel as *mut c_void,
+        zone_base as *mut c_void,
+    )?);
+    attachments.extend(prepare_pair(
+        &LOCAL,
+        "kernel32.dll",
+        c"GetLocalTime",
+        local_kernel as *mut c_void,
+        local_base as *mut c_void,
+    )?);
+    attachments.extend(conversion::prepare()?);
+    attachments.extend(registry::prepare()?);
+    // SAFETY: Module names are terminated. The process owns the loaded image
+    // and the query uses its export only as a presence check.
+    let chromium = unsafe {
         let image = GetModuleHandleW(ptr::null());
-        let chromium = GetProcAddress(image, c"IsSandboxedProcess".as_ptr().cast()).is_some()
+        GetProcAddress(image, c"IsSandboxedProcess".as_ptr().cast()).is_some()
             || !GetModuleHandleW(wide("libcef.dll").as_ptr()).is_null()
             || !GetModuleHandleW(wide("Qt6WebEngineCore.dll").as_ptr()).is_null()
-            || !GetModuleHandleW(wide("Qt5WebEngineCore.dll").as_ptr()).is_null();
-        REFRESH_NAME.store(!at_startup && chromium, Ordering::Relaxed);
-        let mut threads = Vec::new();
-        // At process startup the loader serializes DLL initialization. Enrolling
-        // other threads here could suspend one that is waiting for the loader.
-        if !at_startup {
+            || !GetModuleHandleW(wide("Qt5WebEngineCore.dll").as_ptr()).is_null()
+    };
+    REFRESH_NAME.store(!at_startup && chromium, Ordering::Relaxed);
+    let mut threads = Vec::new();
+    // At process startup the loader serializes DLL initialization. Enrolling
+    // other threads here could suspend one that is waiting for the loader.
+    if !at_startup {
+        // SAFETY: The snapshot owns each enumeration call. The sized thread
+        // record is writable and any opened thread handles move into threads.
+        unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if snapshot == INVALID_HANDLE_VALUE {
                 return Err(GetLastError());
             }
             let snapshot = Handle(snapshot);
-            let mut item: THREADENTRY32 = mem::zeroed();
-            item.dwSize = mem::size_of_val(&item) as u32;
+            let mut item = THREADENTRY32 {
+                dwSize: crate::win_size::of::<THREADENTRY32>(),
+                ..Default::default()
+            };
             if Thread32First(snapshot.0, &mut item) == 0 {
                 return Err(GetLastError());
             }
@@ -368,16 +392,25 @@ fn install(at_startup: bool) -> Result<(), u32> {
                     }
                 }
                 if Thread32Next(snapshot.0, &mut item) == 0 {
+                    let error = GetLastError();
+                    if error != ERROR_NO_MORE_FILES {
+                        return Err(error);
+                    }
                     break;
                 }
             }
         }
-        // Initialize the private allocator before suspending any browser thread.
-        let warmup = wayrill_detours_alloc(1);
-        if warmup.is_null() {
-            return Err(ERROR_NOT_ENOUGH_MEMORY);
-        }
-        wayrill_detours_free(warmup);
+    }
+    // Initialize the private allocator before suspending any browser thread.
+    let warmup = wayrill_detours_alloc(1);
+    if warmup.is_null() {
+        return Err(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    wayrill_detours_free(warmup);
+    // SAFETY: This thread begins and finishes the transaction. The complete
+    // attachment vector is never resized while queued and the thread handles
+    // remain open through commit or abort.
+    unsafe {
         let code = DetourTransactionBegin();
         if code != 0 {
             return Err(code as u32);
@@ -411,6 +444,8 @@ pub unsafe extern "system" fn WayrillTimezoneApply(input: *mut c_void) -> u32 {
     if input.is_null() {
         return ERROR_INVALID_PARAMETER;
     }
+    // SAFETY: The exported entry contract supplies an aligned Policy allocation valid for the whole
+    // call.
     let policy = unsafe { &*input.cast::<Policy>() };
     if policy.version != 1 || policy.enabled > 1 || policy.zone[127] != 0 {
         return ERROR_INVALID_PARAMETER;
@@ -439,6 +474,8 @@ pub unsafe extern "system" fn WayrillTimezoneApply(input: *mut c_void) -> u32 {
     };
     if !*installed && next.is_some() {
         let mut module = ptr::null_mut();
+        // SAFETY: FROM_ADDRESS treats this function address as a module location. The output slot
+        // is writable and PIN keeps the image resident.
         if unsafe {
             GetModuleHandleExW(
                 GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
@@ -447,6 +484,7 @@ pub unsafe extern "system" fn WayrillTimezoneApply(input: *mut c_void) -> u32 {
             )
         } == 0
         {
+            // SAFETY: Read this thread’s last error immediately after the failed module lookup.
             return unsafe { GetLastError() };
         }
         if let Err(error) = install(false) {
@@ -477,6 +515,8 @@ mod tests {
         }
         extern "system" fn replacement(input: u32) -> u32 {
             let original = ORIGINAL.load(Ordering::Acquire);
+            // SAFETY: The test publishes the fixture’s exact system signature before replacement
+            // can be called.
             let original =
                 unsafe { mem::transmute::<*mut c_void, extern "system" fn(u32) -> u32>(original) };
             original(input).wrapping_add(10)
@@ -487,8 +527,8 @@ mod tests {
             original: &ORIGINAL,
         };
         let call = std::hint::black_box(fixture as extern "system" fn(u32) -> u32);
-        // Only this test calls the fixture. The transaction modifies no system
-        // APIs or code used by other tests.
+        // SAFETY: Only this test calls the fixture. The hook stays in place through
+        // both transactions and its replacement uses the same ABI.
         unsafe {
             assert_eq!(DetourTransactionBegin(), 0);
             if let Err(error) = hook.queue() {

@@ -184,7 +184,7 @@ impl Reconciler {
                 .0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .statuses = statuses;
+                .statuses = Arc::new(statuses);
         }
         result
     }
@@ -350,16 +350,20 @@ impl Reconciler {
                 .0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            state.processes.clear();
+            if !state.processes.is_empty() {
+                state.processes = Arc::default();
+            }
             state.error = None;
             return Ok(());
         }
-        let inventory = self.scan_inventory(catalog)?;
+        let mut inventory = self.scan_inventory(catalog)?;
         let targets = &mut self.targets;
-        let processes = inventory["processes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let mut take_rows = |key: &str| {
+            let rows = inventory.get_mut(key).and_then(Value::as_array_mut);
+            Arc::new(rows.map(std::mem::take).unwrap_or_default())
+        };
+        let processes = take_rows("processes");
+        let catalog = catalog.then(|| (take_rows("browsers"), take_rows("packages")));
         {
             let mut state = self
                 .manager
@@ -368,16 +372,10 @@ impl Reconciler {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             state.processes = processes.clone();
-            if catalog {
+            if let Some((browsers, packages)) = catalog {
                 state.catalog_at = Some(Instant::now());
-                state.browsers = inventory["browsers"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                state.packages = inventory["packages"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
+                state.browsers = browsers;
+                state.packages = packages;
                 state.error = inventory["catalogError"].as_str().map(String::from);
             }
         }
@@ -386,7 +384,7 @@ impl Reconciler {
             .iter()
             .filter_map(|p| p["path"].as_str().map(str::to_lowercase))
             .collect::<std::collections::BTreeSet<_>>();
-        for process in processes {
+        for process in processes.iter() {
             if self.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -398,7 +396,7 @@ impl Reconciler {
                 continue;
             }
             let selected =
-                select_process_record(records, &process, self.root.parent().unwrap_or(&self.root));
+                select_process_record(records, process, self.root.parent().unwrap_or(&self.root));
             let Some((id, record)) = selected else {
                 continue;
             };
@@ -457,7 +455,7 @@ impl Reconciler {
                 let result = apply_process(
                     &self.root,
                     &self.manager.owner,
-                    &process,
+                    process,
                     zone,
                     revision,
                     &self.stop,

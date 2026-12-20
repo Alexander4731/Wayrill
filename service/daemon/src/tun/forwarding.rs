@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use wayrill_protocol::{ApiError, Result};
 use windows_sys::Win32::{
     Foundation::ERROR_NOT_FOUND,
-    NetworkManagement::IpHelper::{GetIpInterfaceEntry, SetIpInterfaceEntry, MIB_IPINTERFACE_ROW},
+    NetworkManagement::IpHelper::{SetIpInterfaceEntry, MIB_IPINTERFACE_ROW},
     Networking::WinSock::{AF_INET, AF_INET6},
 };
 
@@ -52,22 +52,11 @@ impl Lease {
 }
 
 fn row(id: &str, family: u16) -> Result<Option<MIB_IPINTERFACE_ROW>> {
-    let mut row = MIB_IPINTERFACE_ROW {
-        Family: family,
-        InterfaceLuid: guid_luid(id)?,
-        ..Default::default()
-    };
-    let code = unsafe { GetIpInterfaceEntry(&mut row) };
-    if code == ERROR_NOT_FOUND {
-        return Ok(None); // Never configure a missing IP family implicitly.
+    match super::Interface::Luid(guid_luid(id)?).ip(family) {
+        Ok(row) => Ok(Some(row)),
+        Err(ERROR_NOT_FOUND) => Ok(None), // Never configure a missing family implicitly.
+        Err(code) => Err(super::interface_error("Read ICS uplink forwarding", code)),
     }
-    if code != 0 {
-        return Err(ApiError::io(
-            "Read ICS uplink forwarding",
-            std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
-    Ok(Some(row))
 }
 pub(super) fn read(id: &str) -> Result<Option<bool>> {
     Ok(row(id, AF_INET6)?.map(|r| r.ForwardingEnabled != 0))
@@ -109,6 +98,8 @@ fn set_active(id: &str, family: u16, forwarding: bool) -> Result<()> {
             // Required by SetIpInterfaceEntry even if Get returned a prefix.
             current.SitePrefixLength = 0;
         }
+        // SAFETY: The retrieved row is updated in place, including the required IPv4 site prefix
+        // reset.
         let code = unsafe { SetIpInterfaceEntry(&mut current) };
         if code != 0 {
             return Err(ApiError::io(

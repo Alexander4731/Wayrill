@@ -1,11 +1,11 @@
 //! Read-only checks for Windows modes that defeat Xray's socket interface pin.
 //! Never disable sharing/forwarding or rewrite a foreign adapter's settings.
-use super::{prefixes, Result};
+use super::{alias_luid, interface_error, prefixes, Interface, Result};
 use serde_json::Value;
 use wayrill_protocol::ApiError;
 use windows_sys::Win32::{
-    Foundation::ERROR_NOT_FOUND,
-    NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND},
+    NetworkManagement::Ndis::NET_LUID_LH,
     Networking::WinSock::{AF_INET, AF_INET6},
 };
 
@@ -56,15 +56,7 @@ impl Guard {
         Self::preflight(name, settings, false)
     }
     pub(super) fn preflight(name: &str, settings: &Value, allow_forwarding: bool) -> Result<Self> {
-        let mut luid = NET_LUID_LH::default();
-        let code =
-            unsafe { ConvertInterfaceAliasToLuid(crate::native::wide(name).as_ptr(), &mut luid) };
-        if code != 0 {
-            return Err(ApiError::io(
-                "Read TUN uplink",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
+        let luid = alias_luid(name).map_err(|code| interface_error("Read TUN uplink", code))?;
         let guard = Self {
             name: name.into(),
             luid,
@@ -78,39 +70,19 @@ impl Guard {
         self.check_with(false)
     }
     fn check_with(&self, allow_forwarding: bool) -> Result<()> {
-        let mut link = MIB_IF_ROW2 {
-            InterfaceLuid: self.luid,
-            ..Default::default()
-        };
-        let code = unsafe { GetIfEntry2(&mut link) };
-        if code == ERROR_NOT_FOUND
-            || code == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND
-            || (code == 0 && link.OperStatus != 1)
-        {
-            return Ok(()); // Offline: keep capture, the uplink monitor waits.
-        }
-        if code != 0 {
-            return Err(ApiError::io(
-                "Read TUN uplink state",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
+        let interface = Interface::Luid(self.luid);
+        // Offline: keep capture while the uplink monitor waits.
+        match interface.link() {
+            Ok(link) if link.OperStatus == 1 => {}
+            Ok(_) | Err(ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND) => return Ok(()),
+            Err(code) => return Err(interface_error("Read TUN uplink state", code)),
         }
         for &family in &self.families {
-            let mut row = MIB_IPINTERFACE_ROW {
-                Family: family,
-                InterfaceLuid: self.luid,
-                ..Default::default()
+            let row = match interface.ip(family) {
+                Ok(row) => row,
+                Err(ERROR_NOT_FOUND) => continue,
+                Err(code) => return Err(interface_error("Read TUN uplink routing mode", code)),
             };
-            let code = unsafe { GetIpInterfaceEntry(&mut row) };
-            if code == ERROR_NOT_FOUND {
-                continue;
-            } // This IP version is not configured on the uplink.
-            if code != 0 {
-                return Err(ApiError::io(
-                    "Read TUN uplink routing mode",
-                    std::io::Error::from_raw_os_error(code as i32),
-                ));
-            }
             check_capture_mode(
                 &self.name,
                 family,

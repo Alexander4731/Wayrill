@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Authenticated loopback attribution for the private TUN core. This bridge
 //! observes identities only: it never captures packets or modifies adapters.
+#![deny(clippy::significant_drop_tightening)]
+
 use crate::{
     address::Address,
     attribution::{AttributionSnapshot, SocketTables},
@@ -141,8 +143,8 @@ impl InventoryProgress {
         let completed = self.completed.load(Ordering::Acquire);
         let requested = self.requested.load(Ordering::Acquire);
         let usable = self.usable.load(Ordering::Acquire);
-        let mut since = self.stalled_demand.lock().unwrap();
         let recent_demand = requested != 0 && now.saturating_sub(requested) <= ACTIVE_INVENTORY_MS;
+        let mut since = self.stalled_demand.lock().unwrap();
         if !recent_demand || now.saturating_sub(usable) <= ACTIVE_INVENTORY_MS {
             *since = None;
         } else if now.saturating_sub(*since.get_or_insert(now)) >= INVENTORY_STALL_MS {
@@ -150,6 +152,7 @@ impl InventoryProgress {
                 "TUN attribution has not published usable ownership data for active traffic.",
             ));
         }
+        drop(since);
         if completed != 0 && now.saturating_sub(completed) >= INVENTORY_STALL_MS {
             return Err(Error::invalid(
                 "TUN attribution inventory stopped making progress.",
@@ -372,11 +375,12 @@ impl State {
 
     fn forwarded(&self, flow: Flow, arrived: u64, now: u64) -> Result<Option<Identity>> {
         // Only a fresh, complete NAT inventory may prove this translated tuple.
-        let nat = self
+        let origin = self
             .nat
             .read()
-            .map_err(|_| Error::invalid("NAT state poisoned."))?;
-        if let Some(origin) = nat.find(flow, arrived, now)? {
+            .map_err(|_| Error::invalid("NAT state poisoned."))?
+            .find(flow, arrived, now)?;
+        if let Some(origin) = origin {
             return Ok(Some(Identity {
                 mask: self.zero.clone(),
                 origin: Some(origin),

@@ -40,6 +40,23 @@ five, the x86 timezone checks and the core integration build. Service checks als
 self-contained installer PowerShell contracts with temporary files and mocked
 system calls. No service installation, routing activation or elevation is needed.
 
+The shared checks reject potentially truncating casts. Check variable lengths
+at the native or wire boundary. Fixed Windows structures use a compile-time
+size check. Keep the attribution worker independently buildable from its source
+archive.
+
+Clippy also checks every unsafe block and implementation, including test code.
+Prefer a safe library call or an existing wrapper. Where native access is
+necessary, put a `// SAFETY:` comment immediately above it and explain what
+makes that call sound. For example, identify who owns a callback's context,
+how long it stays valid and what prevents teardown during a callback.
+
+Desktop, Pool, the service TUN modules and the TUN attribution bridge also
+enforce `significant_drop_tightening`. Release locks before file I/O, formatting
+large replies or waking a worker when possible. Keep a version check and the
+write it authorizes together. The same applies to assigning a sequence number
+and publishing the corresponding event.
+
 Local builds and GitHub **Checks** invoke these same commands. The Rust pin,
 capture features, static CRT settings, fixture verification and desktop test
 configuration are shared. `-SkipTests` retains formatting and Clippy; CI does not

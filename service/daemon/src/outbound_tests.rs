@@ -7,7 +7,6 @@ use std::{
     future::Future,
     net::TcpListener,
     path::PathBuf,
-    ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -15,9 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 use wayrill_protocol::{normalize_config, params, ApiError, Result};
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-};
 
 const MAX_BATCH: usize = 8;
 const HTTP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -418,18 +414,8 @@ impl Manager {
                 "An outbound test is already running.",
             ));
         }
-        let mut random = [0u8; 8];
-        if unsafe {
-            BCryptGenRandom(
-                ptr::null_mut(),
-                random.as_mut_ptr(),
-                8,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        } < 0
-        {
-            return Err(invalid("Cannot create an outbound test job."));
-        }
+        let random = crate::native::random_bytes()
+            .ok_or_else(|| invalid("Cannot create an outbound test job."))?;
         let id = (u64::from_le_bytes(random) & ((1u64 << 53) - 1)).max(1);
         let source_token = match &preparation {
             Some(Preparation::Outbounds { token, .. }) => Some(token.clone()),
@@ -935,18 +921,8 @@ fn run(target: &Target, probe: &Probe<'_>, preview: impl Fn(&TestResult)) -> Res
         active,
         udp_url,
     } = *probe;
-    let mut random = [0u8; 44];
-    if unsafe {
-        BCryptGenRandom(
-            ptr::null_mut(),
-            random.as_mut_ptr(),
-            44,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    } < 0
-    {
-        return Err(invalid("Cannot create private test credentials."));
-    }
+    let random = crate::native::random_bytes::<44>()
+        .ok_or_else(|| invalid("Cannot create private test credentials."))?;
     let password = random[..32]
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1149,7 +1125,7 @@ async fn measure_delay(
     reuse_only.store(false, Ordering::Release);
     Ok(match sample {
         Ok(_) => TestResult {
-            latency_ms: Some(elapsed.as_millis().max(1) as u64),
+            latency_ms: Some(wayrill_diagnostics::millis(elapsed).max(1)),
             error: None,
             ..failed(id.to_owned(), "")
         },

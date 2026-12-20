@@ -58,8 +58,12 @@ impl Engine {
         unsafe {
             check(FwpmTransactionBegin0(self.0, 0))?;
         }
+        // SAFETY: Begin succeeded on this engine. Commit runs at most once after all synchronous
+        // edits.
         let result = apply().and_then(|()| unsafe { check(FwpmTransactionCommit0(self.0)) });
         if result.is_err() {
+            // SAFETY: The engine still owns the failed transaction, if active. Abort retains no
+            // pointers.
             unsafe {
                 FwpmTransactionAbort0(self.0);
             }
@@ -69,6 +73,7 @@ impl Engine {
 }
 impl Drop for Engine {
     fn drop(&mut self) {
+        // SAFETY: The engine handle was opened by this owner and is closed once.
         unsafe {
             FwpmEngineClose0(self.0);
         }
@@ -77,6 +82,8 @@ impl Drop for Engine {
 struct Memory(*mut c_void);
 impl Drop for Memory {
     fn drop(&mut self) {
+        // SAFETY: WFP allocated this result. The original pointer is released once after all views
+        // expire.
         unsafe {
             FwpmFreeMemory0(&mut self.0);
         }
@@ -103,7 +110,14 @@ impl Identity {
                     // exist, rather than dropping the target or the whole barrier.
                     let mut path = missing_executable_id(Path::new(value))?;
                     let blob = FWP_BYTE_BLOB {
-                        size: (path.len() * 2) as u32,
+                        size: u32::try_from(std::mem::size_of_val(path.as_slice())).map_err(
+                            |_| {
+                                ApiError::new(
+                                    "APP_PROTECTION",
+                                    "Protected application path is too long.",
+                                )
+                            },
+                        )?,
                         data: path.as_mut_ptr().cast(),
                     };
                     return Ok(Self::MissingExecutable { _path: path, blob });
@@ -176,13 +190,13 @@ fn missing_executable_id(path: &Path) -> Result<Vec<u16>> {
             Err(error) => return Err(ApiError::io("Resolve protected application's path", error)),
         }
     };
-    let mut native = vec![0; 32768];
+    let mut native = crate::win_size::path_buffer();
     // SAFETY: owned live directory handle and initialized WCHAR output buffer.
     let length = unsafe {
         GetFinalPathNameByHandleW(
             directory.as_raw_handle(),
             native.as_mut_ptr(),
-            native.len() as u32,
+            crate::win_size::PATH_CAPACITY,
             // WFP preserves the opened spelling, including 8.3 aliases. Expanding
             // an ancestor's short name would change the ID after the file is removed.
             VOLUME_NAME_NT | FILE_NAME_OPENED,
@@ -224,6 +238,8 @@ fn missing_executable_id(path: &Path) -> Result<Vec<u16>> {
 impl Drop for Identity {
     fn drop(&mut self) {
         if let Self::Package(sid) = self {
+            // SAFETY: Package owns the SID returned by DeriveAppContainerSidFromAppContainerName
+            // until this drop.
             unsafe {
                 FreeSid(*sid);
             }
@@ -268,6 +284,8 @@ fn layer_filters(engine: &Engine, layer: GUID) -> Result<Vec<u64>> {
         loop {
             let mut entries = null_mut();
             let mut count = 0;
+            // SAFETY: The enumeration belongs to this engine. Both output slots live through the
+            // synchronous batch query.
             unsafe {
                 check(FwpmFilterEnum0(
                     engine.0,
@@ -283,9 +301,13 @@ fn layer_filters(engine: &Engine, layer: GUID) -> Result<Vec<u64>> {
             }
             // SAFETY: WFP owns `count` initialized filter pointers until memory drops.
             for entry in unsafe { std::slice::from_raw_parts(entries, count as usize) } {
-                let filter = unsafe { &**entry };
-                if filter.providerKey.is_null()
-                    || !equal(unsafe { *filter.providerKey }, PROVIDER)
+                // SAFETY: Each entry and any non-null provider key belong to this WFP
+                // batch. Neither reference escapes the lifetime of memory.
+                let (filter, provider) = unsafe {
+                    let filter = &**entry;
+                    (filter, filter.providerKey.as_ref())
+                };
+                if provider.is_none_or(|key| !equal(*key, PROVIDER))
                     || !equal(filter.subLayerKey, SUBLAYER)
                     || filter.action.r#type != FWP_ACTION_BLOCK
                     || !LAYERS.iter().any(|layer| equal(*layer, filter.layerKey))
@@ -304,6 +326,7 @@ fn layer_filters(engine: &Engine, layer: GUID) -> Result<Vec<u64>> {
         }
         Ok(ids)
     })();
+    // SAFETY: The enumeration was created on this engine. All batches have been released.
     unsafe {
         FwpmFilterDestroyEnumHandle0(engine.0, enumeration);
     }
@@ -320,6 +343,7 @@ fn objects(engine: &Engine) -> Result<()> {
         },
         ..Default::default()
     };
+    // SAFETY: The provider borrows a live terminated display name for this synchronous add.
     let code = unsafe { FwpmProviderAdd0(engine.0, &provider, null_mut()) };
     if code != ALREADY_EXISTS {
         check(code)?;
@@ -336,6 +360,7 @@ fn objects(engine: &Engine) -> Result<()> {
         },
         ..Default::default()
     };
+    // SAFETY: The layer borrows a live provider GUID and terminated display name for this call.
     let code = unsafe { FwpmSubLayerAdd0(engine.0, &layer, null_mut()) };
     if code != ALREADY_EXISTS {
         check(code)?;
@@ -354,7 +379,8 @@ fn block(
         providerKey: &mut provider,
         layerKey: layer,
         subLayerKey: SUBLAYER,
-        numFilterConditions: conditions.len() as u32,
+        numFilterConditions: u32::try_from(conditions.len())
+            .map_err(|_| ApiError::new("APP_PROTECTION", "Too many protection conditions."))?,
         filterCondition: conditions.as_mut_ptr(),
         displayData: FWPM_DISPLAY_DATA0 {
             name: name.as_mut_ptr(),
@@ -457,6 +483,7 @@ pub(super) fn replace(targets: &[Target], guard: Option<&Guard>) -> Result<()> {
             objects(&engine)?;
         }
         for id in existing {
+            // SAFETY: The ID was enumerated and ownership checked on this same open WFP engine.
             unsafe {
                 check(FwpmFilterDeleteById0(engine.0, id))?;
             }
@@ -512,13 +539,13 @@ mod tests {
     fn removed_executable_and_version_folder_keep_the_same_identity() {
         let root = std::env::temp_dir().join(format!("wayrill-app-id-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let mut short = vec![0; 32768];
+        let mut short = crate::win_size::path_buffer();
         // SAFETY: terminated existing path and an initialized WCHAR output buffer.
         let length = unsafe {
             windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(
                 wide(root.to_str().unwrap()).as_ptr(),
                 short.as_mut_ptr(),
-                short.len() as u32,
+                crate::win_size::PATH_CAPACITY,
             )
         } as usize;
         assert!(length > 0 && length < short.len());

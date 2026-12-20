@@ -7,8 +7,8 @@ mod browser_timezone;
 mod desktop;
 mod integrity;
 
-const MAX_INPUT: usize = 64 * 1024;
-const MAX_OUTPUT: usize = 1024 * 1024;
+const MAX_INPUT: u32 = 64 * 1024;
+const MAX_OUTPUT: u32 = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,26 +136,29 @@ fn read_frame(reader: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
         return Ok(None);
     }
     reader.read_exact(&mut header[1..])?;
-    let length = u32::from_le_bytes(header) as usize;
+    let length = u32::from_le_bytes(header);
     if length == 0 || length > MAX_INPUT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid Companion frame size.",
         ));
     }
-    let mut bytes = vec![0; length];
+    let mut bytes = vec![0; length as usize];
     reader.read_exact(&mut bytes)?;
     Ok(Some(bytes))
 }
 fn write_frame(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    if bytes.len() > MAX_OUTPUT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Companion response exceeds 1 MiB.",
-        ));
-    }
-    writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    let length = u32::try_from(bytes.len())
+        .ok()
+        .filter(|&length| length <= MAX_OUTPUT)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Companion response exceeds 1 MiB.",
+            )
+        })?;
+    writer.write_all(&length.to_le_bytes())?;
     writer.write_all(&bytes)?;
     writer.flush()
 }
@@ -335,9 +338,9 @@ mod tests {
                     System::Threading::GetCurrentProcess,
                 };
                 let mut extra = std::ptr::null_mut();
-                // SAFETY: duplicate this process's live stdout as an extra,
-                // inheritable handle, like Chromium's non-stdio control pipes.
                 assert_ne!(
+                    // SAFETY: Duplicate the live stdout handle into this process. extra is a
+                    // separate, writable handle slot.
                     unsafe {
                         DuplicateHandle(
                             GetCurrentProcess(),
@@ -429,7 +432,7 @@ mod tests {
         for bytes in [
             vec![1, 0],
             vec![5, 0, 0, 0, b'{'],
-            (MAX_INPUT as u32 + 1).to_le_bytes().to_vec(),
+            (MAX_INPUT + 1).to_le_bytes().to_vec(),
         ] {
             assert!(read_frame(&mut bytes.as_slice()).is_err());
         }

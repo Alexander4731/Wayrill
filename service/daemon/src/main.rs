@@ -8,6 +8,8 @@ mod diagnostics;
 mod display_names;
 mod events;
 mod fakedns;
+#[path = "../../file_move.rs"]
+pub mod file_move;
 mod geodata;
 #[path = "../../http_source_url.rs"]
 mod http_source_url;
@@ -45,6 +47,10 @@ mod timezone_startup;
 mod traffic;
 mod tun;
 mod upgrade;
+#[path = "../../win_size.rs"]
+mod win_size;
+#[path = "../../winhttp.rs"]
+mod winhttp;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -372,6 +378,8 @@ fn service_main(_: Vec<OsString>) {
 fn listener(owner: &str, first: bool) -> Result<NamedPipeServer> {
     let descriptor = native::SecurityDescriptor::pipe(owner)?;
     let mut attributes = descriptor.attributes();
+    // SAFETY: Both SECURITY_ATTRIBUTES and its backing descriptor remain live until synchronous
+    // pipe creation returns.
     unsafe {
         ServerOptions::new()
             .first_pipe_instance(first)

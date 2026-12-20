@@ -1029,7 +1029,7 @@ mod protocol_registry_tests {
             ("snapshotEndpoints", MAX_SNAPSHOT_ENDPOINTS),
             ("endpointPageSize", MAX_ENDPOINT_PAGE),
         ] {
-            assert_eq!(limits[key].as_u64().unwrap() as usize, constant, "{}", key);
+            assert_eq!(limits[key].as_u64().unwrap(), constant as u64, "{}", key);
         }
     }
     #[test]

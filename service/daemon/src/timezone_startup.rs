@@ -37,10 +37,16 @@ impl Architecture {
 
     fn system_directory(self) -> Result<PathBuf> {
         let mut path = [0; 260];
+        let capacity = path
+            .len()
+            .try_into()
+            .expect("fixed system directory buffer");
+        // SAFETY: Both directory APIs take capacity in UTF-16 units, derived from this writable
+        // buffer.
         let length = unsafe {
             match self {
-                Self::X64 => GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32),
-                Self::X86 => GetSystemWow64DirectoryW(path.as_mut_ptr(), path.len() as u32),
+                Self::X64 => GetSystemDirectoryW(path.as_mut_ptr(), capacity),
+                Self::X86 => GetSystemWow64DirectoryW(path.as_mut_ptr(), capacity),
             }
         };
         if length == 0 || length as usize >= path.len() {
@@ -58,10 +64,13 @@ fn unsupported_application() -> ApiError {
 }
 
 pub fn live_adapter(root: &Path, pid: u32) -> Result<PathBuf> {
+    // SAFETY: Only a PID is passed. The resulting query handle is immediately owned by Handle.
     let process =
         crate::native::Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) });
     let mut machine = 0;
     let mut native = 0;
+    // SAFETY: The non-null process handle stays live through the query and both machine outputs are
+    // distinct.
     if process.0.is_null() || unsafe { IsWow64Process2(process.0, &mut machine, &mut native) } == 0
     {
         return Err(crate::native::os_error("Read application architecture"));
@@ -111,6 +120,7 @@ pub fn required(path: &str) -> bool {
 struct Key(HKEY, HANDLE);
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns one opened registry key, released only by its destructor.
         unsafe {
             RegCloseKey(self.0);
         }
@@ -142,6 +152,8 @@ impl Key {
     ) -> Result<Option<Self>> {
         let mut key = ptr::null_mut();
         let access = access | KEY_WOW64_64KEY;
+        // SAFETY: The root and transaction remain live. The subkey path is terminated and key is an
+        // output slot for either operation.
         let code = unsafe {
             if create {
                 RegCreateKeyTransactedW(
@@ -176,9 +188,11 @@ impl Key {
         Ok(Some(Self(key, transaction)))
     }
     fn get(&self, name: &str) -> Result<Option<(u32, Vec<u8>)>> {
-        let mut data = vec![0; 4096];
-        let mut size = data.len() as u32;
+        let mut size = 4096u32;
+        let mut data = vec![0; size as usize];
         let mut kind = 0;
+        // SAFETY: The key is open and the terminated value name outlives the call. size is the
+        // writable byte capacity of data.
         let code = unsafe {
             RegQueryValueExW(
                 self.0,
@@ -197,6 +211,14 @@ impl Key {
         Ok(Some((kind, data)))
     }
     fn set(&self, name: &str, value: &(u32, Vec<u8>)) -> Result<()> {
+        let size = u32::try_from(value.1.len()).map_err(|_| {
+            ApiError::new(
+                "TIMEZONE_REGISTRY",
+                "The timezone registry value is too large.",
+            )
+        })?;
+        // SAFETY: The open key borrows a terminated name and exactly size bytes of the checked
+        // registry value.
         check(unsafe {
             RegSetValueExW(
                 self.0,
@@ -204,11 +226,12 @@ impl Key {
                 0,
                 value.0,
                 value.1.as_ptr(),
-                value.1.len() as u32,
+                size,
             )
         })
     }
     fn delete_value(&self, name: &str) -> Result<()> {
+        // SAFETY: The key is open and the value name is terminated for this synchronous call.
         let code = unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) };
         if code == ERROR_FILE_NOT_FOUND {
             Ok(())
@@ -218,13 +241,16 @@ impl Key {
     }
     fn children(&self) -> Result<Vec<String>> {
         let mut result = Vec::new();
-        loop {
-            let mut name = [0; 256];
-            let mut size = name.len() as u32;
+        const CAPACITY: u32 = 256;
+        for index in 0..=u32::MAX {
+            let mut name = [0; CAPACITY as usize];
+            let mut size = CAPACITY;
+            // SAFETY: size starts at the writable UTF-16 capacity of name. No optional outputs are
+            // requested.
             let code = unsafe {
                 RegEnumKeyExW(
                     self.0,
-                    result.len() as u32,
+                    index,
                     name.as_mut_ptr(),
                     &mut size,
                     ptr::null(),
@@ -239,9 +265,15 @@ impl Key {
             check(code)?;
             result.push(String::from_utf16_lossy(&name[..size as usize]));
         }
+        Err(ApiError::new(
+            "TIMEZONE_REGISTRY",
+            "Too many timezone registry keys.",
+        ))
     }
     fn delete_child(&self, name: &str) -> Result<()> {
         // Registrations contain values only; never recursively remove foreign data.
+        // SAFETY: The key and transaction remain open for this call and the child name is
+        // terminated.
         check(unsafe {
             RegDeleteKeyTransactedW(
                 self.0,
@@ -255,6 +287,8 @@ impl Key {
     }
     fn value_count(&self) -> Result<u32> {
         let mut count = 0;
+        // SAFETY: The open key is queried only for its DWORD value count. All unused outputs are
+        // null.
         check(unsafe {
             RegQueryInfoKeyW(
                 self.0,
@@ -277,6 +311,8 @@ impl Key {
 struct Transaction(crate::native::Handle);
 impl Transaction {
     fn new() -> Result<Self> {
+        // SAFETY: The description is terminated and all optional transaction parameters are null.
+        // The returned handle is owned.
         let handle = unsafe {
             CreateTransaction(
                 ptr::null_mut(),
@@ -296,6 +332,7 @@ impl Transaction {
         Ok(Self(crate::native::Handle(handle)))
     }
     fn commit(self) -> Result<()> {
+        // SAFETY: The transaction wrapper owns the live handle and consumes it on commit.
         if unsafe { CommitTransaction(self.0 .0) } == 0 {
             Err(crate::native::os_error(
                 "Commit application timezone transaction",

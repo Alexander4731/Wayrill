@@ -2,6 +2,8 @@
 //! require protected ownership records, never names alone. No shared driver deletion.
 //! Each adapter has a private packet channel to the same restricted router.
 //! The independent keeper owns Windows sharing across router replacements.
+#![deny(clippy::significant_drop_tightening)]
+
 pub(crate) mod adapters;
 mod attribution;
 mod names;
@@ -11,6 +13,8 @@ mod clients;
 mod configuration;
 mod egress;
 mod forwarding;
+mod inventory;
+use inventory::{alias_luid, interface_error, luid_id, Adapters, Interface};
 pub(crate) mod keeper;
 pub(crate) mod live;
 pub(crate) mod network;
@@ -43,7 +47,7 @@ use windows_sys::{
         Foundation::*,
         NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
         Networking::WinSock::*,
-        Security::{Cryptography::*, *},
+        Security::*,
         System::{LibraryLoader::*, Threading::*},
     },
 };
@@ -76,19 +80,7 @@ pub(crate) fn random_tag_id() -> Result<String> {
     Ok(crate::tags::encode(&random_bytes()?))
 }
 fn random_bytes() -> Result<[u8; 16]> {
-    let mut bytes = [0u8; 16];
-    if unsafe {
-        BCryptGenRandom(
-            ptr::null_mut(),
-            bytes.as_mut_ptr(),
-            16,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    } != 0
-    {
-        return Err(native::os_error("Generate TUN identity"));
-    }
-    Ok(bytes)
+    native::random_bytes().ok_or_else(|| invalid("Could not generate the TUN identity."))
 }
 type CreateAdapter = unsafe extern "system" fn(*const u16, *const u16, *const GUID) -> *mut c_void;
 type CloseAdapter = unsafe extern "system" fn(*mut c_void);
@@ -96,6 +88,7 @@ type GetLuid = unsafe extern "system" fn(*mut c_void, *mut NET_LUID_LH);
 struct Library(HMODULE);
 impl Drop for Library {
     fn drop(&mut self) {
+        // SAFETY: Library owns one successful loader reference and releases it once.
         unsafe {
             FreeLibrary(self.0);
         }
@@ -111,8 +104,8 @@ struct Adapter {
     pub guid: String,
     persistent: Option<adapters::Lease>,
 }
-// Adapter/library handles remain uniquely owned and may be closed on any
-// service thread; Manager serializes all access. No raw pointer is shared.
+// SAFETY: The adapter and loader handles have no thread affinity. The manager
+// transfers unique ownership and serializes access.
 unsafe impl Send for Adapter {}
 impl Adapter {
     fn library(exe: &Path) -> Result<Library> {
@@ -125,6 +118,8 @@ impl Adapter {
                 .as_str()
                 .ok_or_else(|| invalid("The compiled Wintun pin is missing."))?,
         )?;
+        // SAFETY: The terminated path identifies the hash-verified Wintun image. Dependencies
+        // resolve only in its directory or System32.
         let library = unsafe {
             LoadLibraryExW(
                 native::wide(&dll.to_string_lossy()).as_ptr(),
@@ -157,6 +152,9 @@ impl Adapter {
         Ok(library)
     }
     fn from_handle(library: Library, handle: *mut c_void, name: &str) -> Result<Self> {
+        // SAFETY: These exports of the verified Wintun ABI match CloseAdapter and GetLuid. The live
+        // non-null handle and library move into Adapter before querying its identity. All output
+        // slots are distinct.
         unsafe {
             let close: CloseAdapter = std::mem::transmute(
                 GetProcAddress(library.0, c"WintunCloseAdapter".as_ptr().cast())
@@ -224,12 +222,16 @@ impl Adapter {
                 u8::from_str_radix(&id[16 + i * 2..18 + i * 2], 16).unwrap()
             }),
         };
+        // SAFETY: The verified WintunCreateAdapter export has the CreateAdapter system ABI. The
+        // module remains loaded through the call.
         let create: CreateAdapter = unsafe {
             std::mem::transmute(
                 GetProcAddress(library.0, c"WintunCreateAdapter".as_ptr().cast())
                     .ok_or_else(|| invalid("WintunCreateAdapter is missing."))?,
             )
         };
+        // SAFETY: The two terminated names and GUID remain live until Wintun returns its new
+        // adapter handle.
         let handle = unsafe {
             create(
                 native::wide(name).as_ptr(),
@@ -244,12 +246,15 @@ impl Adapter {
     }
     fn ensure_driver(exe: &Path) -> Result<()> {
         let library = Self::library(exe)?;
+        // SAFETY: The verified WintunGetRunningDriverVersion export takes no arguments and returns
+        // a DWORD.
         let version: unsafe extern "system" fn() -> u32 = unsafe {
             std::mem::transmute(
                 GetProcAddress(library.0, c"WintunGetRunningDriverVersion".as_ptr().cast())
                     .ok_or_else(|| invalid("Wintun driver version API is missing."))?,
             )
         };
+        // SAFETY: The loader reference is still held and version requires no arguments.
         if unsafe { version() } == 0 {
             // A temporary first-install device lets the official signed API
             // install its driver package. It never adopts a foreign adapter.
@@ -260,12 +265,15 @@ impl Adapter {
     }
     fn open_owned(exe: &Path, name: &str, expected: &str) -> Result<Self> {
         let library = Self::library(exe)?;
+        // SAFETY: The verified WintunOpenAdapter export takes a UTF-16 name and returns an opaque
+        // adapter handle.
         let open: unsafe extern "system" fn(*const u16) -> *mut c_void = unsafe {
             std::mem::transmute(
                 GetProcAddress(library.0, c"WintunOpenAdapter".as_ptr().cast())
                     .ok_or_else(|| invalid("WintunOpenAdapter is missing."))?,
             )
         };
+        // SAFETY: The loaded export borrows the terminated name only for this call.
         let handle = unsafe { open(native::wide(name).as_ptr()) };
         if handle.is_null() {
             return Err(native::os_error("Open verified owned TUN"));
@@ -282,17 +290,9 @@ impl Adapter {
         if let Some(lease) = &self.persistent {
             return lease.park();
         }
-        let mut row = MIB_IF_ROW2 {
-            InterfaceLuid: guid_luid(&self.guid)?,
-            ..Default::default()
-        };
-        let code = unsafe { GetIfEntry2(&mut row) };
-        if code != 0 {
-            return Err(ApiError::io(
-                "Verify disposable TUN before parking",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
+        let row = Interface::Luid(guid_luid(&self.guid)?)
+            .link()
+            .map_err(|code| interface_error("Verify disposable TUN before parking", code))?;
         if row.InterfaceIndex != self.index {
             return Err(invalid("The owned TUN interface changed before parking."));
         }
@@ -394,40 +394,30 @@ impl Adapter {
         {
             return Ok(true);
         }
-        let mut row = MIB_IF_ROW2 {
-            InterfaceLuid: guid_luid(&self.guid)?,
-            ..Default::default()
+        let row = match Interface::Luid(guid_luid(&self.guid)?).link() {
+            Ok(row) => row,
+            Err(ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND) => return Ok(false),
+            Err(code) => {
+                return Err(interface_error(
+                    "Inspect owned TUN administrative state",
+                    code,
+                ))
+            }
         };
-        let code = unsafe { GetIfEntry2(&mut row) };
-        if [ERROR_NOT_FOUND, ERROR_FILE_NOT_FOUND].contains(&code) {
-            return Ok(false);
-        }
-        if code != 0 {
-            return Err(ApiError::io(
-                "Inspect owned TUN administrative state",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
         Ok(row.InterfaceIndex == self.index && row.AdminStatus == 2)
     }
     fn identity_ready(&self) -> Result<bool> {
         let luid = guid_luid(&self.guid)?;
-        let mut row = MIB_IF_ROW2 {
-            InterfaceLuid: luid,
-            ..Default::default()
-        };
-        let code = unsafe { GetIfEntry2(&mut row) };
-        if code != 0 {
-            return Err(ApiError::io(
-                "Verify owned TUN identity",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
+        let row = Interface::Luid(luid)
+            .link()
+            .map_err(|code| interface_error("Verify owned TUN identity", code))?;
         Ok(row.InterfaceIndex == self.index && row.AdminStatus == 1 && alias(&luid)? == self.name)
     }
 }
 impl Drop for Adapter {
     fn drop(&mut self) {
+        // SAFETY: This adapter uniquely owns the Wintun handle. Its library and close export are
+        // still live during Drop.
         unsafe {
             (self.close)(self.handle);
         }
@@ -438,6 +428,7 @@ impl Drop for Adapter {
 }
 fn alias(luid: &NET_LUID_LH) -> Result<String> {
     let mut buf = [0u16; 257];
+    // SAFETY: The LUID is borrowed and the output length counts writable UTF-16 units.
     let code = unsafe { ConvertInterfaceLuidToAlias(luid, buf.as_mut_ptr(), buf.len()) };
     if code != 0 {
         return Err(ApiError::io(
@@ -478,6 +469,7 @@ fn socket_address(ip: IpAddr) -> SOCKADDR_INET {
 pub(crate) fn loopback_interface() -> Result<String> {
     // An explicit VPN/TUN route must not redefine what "local" means.
     let mut table = ptr::null_mut();
+    // SAFETY: table is a writable output slot for an IP Helper allocation, adopted on success.
     let code = unsafe { GetIfTable2(&mut table) };
     if code != 0 {
         return Err(ApiError::io(
@@ -518,6 +510,8 @@ fn best_route(ip: IpAddr) -> Result<MIB_IPFORWARD_ROW2> {
     let destination = socket_address(ip);
     let mut route = MIB_IPFORWARD_ROW2::default();
     let mut source = SOCKADDR_INET::default();
+    // SAFETY: The destination is initialized for its family and the source and route outputs are
+    // separate writable structures.
     let code = unsafe {
         GetBestRoute2(
             ptr::null(),
@@ -543,20 +537,12 @@ fn unavailable_uplink(message: impl Into<String>) -> ApiError {
     error
 }
 fn usable_uplink(luid: NET_LUID_LH) -> Result<String> {
-    let mut row = MIB_IF_ROW2 {
-        InterfaceLuid: luid,
-        ..Default::default()
-    };
-    let code = unsafe { GetIfEntry2(&mut row) };
-    if code == ERROR_NOT_FOUND || code == ERROR_FILE_NOT_FOUND {
-        return Err(unavailable_uplink("The selected uplink disappeared."));
-    }
-    if code != 0 {
-        return Err(ApiError::io(
-            "Read TUN uplink",
-            std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
+    let row = Interface::Luid(luid).link().map_err(|code| match code {
+        ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => {
+            unavailable_uplink("The selected uplink disappeared.")
+        }
+        _ => interface_error("Read TUN uplink", code),
+    })?;
     let description = String::from_utf16_lossy(
         &row.Description[..row
             .Description
@@ -586,40 +572,22 @@ fn default_route_key(row: &MIB_IPFORWARD_ROW2, interface_metric: u32) -> Option<
     ))
 }
 fn default_uplink(family: u16, excluded: Option<u32>) -> Result<Option<String>> {
-    let mut rows = ptr::null_mut();
-    let code = unsafe { GetIpForwardTable2(family, &mut rows) };
-    if code != 0 {
-        return Err(ApiError::io(
+    let table = native::MibTable::routes(family).map_err(|code| {
+        ApiError::io(
             "Read TUN default uplink",
             std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
+        )
+    })?;
     let mut candidates = Vec::new();
-    // SAFETY: the successful query transferred this allocation to us.
-    let rows = unsafe { native::MibTable::from_raw(rows) }
-        .ok_or_else(|| invalid("Windows returned no default-route table."))?;
-    let pointer = rows.as_ptr();
-    // SAFETY: the owned snapshot contains NumEntries rows; interface lookups
-    // only borrow copied LUIDs and do not alter that snapshot.
-    unsafe {
-        for row in std::slice::from_raw_parts(
-            ptr::addr_of!((*pointer).Table).cast::<MIB_IPFORWARD_ROW2>(),
-            (*pointer).NumEntries as usize,
-        ) {
-            if row.DestinationPrefix.PrefixLength != 0 || Some(row.InterfaceIndex) == excluded {
-                continue;
-            }
-            let mut interface = MIB_IPINTERFACE_ROW {
-                Family: family,
-                InterfaceLuid: row.InterfaceLuid,
-                ..Default::default()
-            };
-            if GetIpInterfaceEntry(&mut interface) == 0 {
-                candidates.push((
-                    default_route_key(row, interface.Metric).unwrap(),
-                    row.InterfaceLuid,
-                ));
-            }
+    for row in table.rows() {
+        if row.DestinationPrefix.PrefixLength != 0 || Some(row.InterfaceIndex) == excluded {
+            continue;
+        }
+        if let Ok(interface) = Interface::Luid(row.InterfaceLuid).ip(family) {
+            candidates.push((
+                default_route_key(row, interface.Metric).unwrap(),
+                row.InterfaceLuid,
+            ));
         }
     }
     candidates.sort_by_key(|(key, _)| *key);
@@ -629,16 +597,11 @@ fn default_uplink(family: u16, excluded: Option<u32>) -> Result<Option<String>> 
         .find_map(|(_, luid)| usable_uplink(luid).ok()))
 }
 fn automatic_interface(luid: NET_LUID_LH) -> bool {
-    let mut row = MIB_IF_ROW2 {
-        InterfaceLuid: luid,
-        ..Default::default()
-    };
-    unsafe {
-        GetIfEntry2(&mut row) == 0
-            && row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
+    Interface::Luid(luid).link().is_ok_and(|row| {
+        row.InterfaceAndOperStatusFlags._bitfield & 1 != 0
             && row.TunnelType == 0
-            && row.Type != 24
-    }
+            && row.Type != IF_TYPE_SOFTWARE_LOOPBACK
+    })
 }
 fn uplink(settings: &Value) -> Result<String> {
     uplink_except(settings, None)
@@ -648,12 +611,9 @@ fn uplink_except(settings: &Value, excluded: Option<u32>) -> Result<String> {
         .as_str()
         .unwrap_or("auto");
     if !fixed.is_empty() && fixed != "auto" {
-        let mut luid = NET_LUID_LH::default();
-        if unsafe { ConvertInterfaceAliasToLuid(native::wide(fixed).as_ptr(), &mut luid) } != 0 {
-            return Err(unavailable_uplink(format!(
-                "The selected uplink '{fixed}' is unavailable."
-            )));
-        }
+        let luid = alias_luid(fixed).map_err(|_| {
+            unavailable_uplink(format!("The selected uplink '{fixed}' is unavailable."))
+        })?;
         return usable_uplink(luid);
     }
     // Select the underlying default, not a VPN's more-specific capture routes:
@@ -671,6 +631,7 @@ fn uplink_except(settings: &Value, excluded: Option<u32>) -> Result<String> {
     ] {
         if let Ok(luid) = route_interface(ip) {
             let mut index = 0;
+            // SAFETY: The route supplied a live LUID value. index is a separate writable output.
             if unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) } != 0
                 || Some(index) == excluded
             {
@@ -709,6 +670,7 @@ fn guid_luid(id: &str) -> Result<NET_LUID_LH> {
         data4,
     };
     let mut luid = NET_LUID_LH::default();
+    // SAFETY: The parsed GUID and writable LUID are separate and remain live through conversion.
     if unsafe { ConvertInterfaceGuidToLuid(&guid, &mut luid) } != 0 {
         return Err(unavailable_uplink(
             "The original ICS upstream adapter is unavailable.",
@@ -783,28 +745,15 @@ fn routes_ready(index: u32, expected: &BTreeSet<Prefix>) -> Result<bool> {
     Ok(expected.is_subset(&present))
 }
 fn visit_routes(mut visit: impl FnMut(&MIB_IPFORWARD_ROW2, Prefix)) -> Result<()> {
-    let mut rows = ptr::null_mut();
-    let code = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut rows) };
-    if code != 0 {
-        return Err(ApiError::io(
+    let table = native::MibTable::routes(AF_UNSPEC).map_err(|code| {
+        ApiError::io(
             "Read TUN routes",
             std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
-    // SAFETY: the successful query transferred this allocation to us.
-    let rows = unsafe { native::MibTable::from_raw(rows) }
-        .ok_or_else(|| invalid("Windows returned no route table."))?;
-    let pointer = rows.as_ptr();
-    // SAFETY: the owned snapshot contains NumEntries rows and their initialized
-    // SOCKADDR_INET unions are read only after checking the address family.
-    unsafe {
-        for row in std::slice::from_raw_parts(
-            ptr::addr_of!((*pointer).Table).cast::<MIB_IPFORWARD_ROW2>(),
-            (*pointer).NumEntries as usize,
-        ) {
-            if let Some(ip) = network::ip(&row.DestinationPrefix.Prefix) {
-                visit(row, (ip, row.DestinationPrefix.PrefixLength));
-            }
+        )
+    })?;
+    for row in table.rows() {
+        if let Some(ip) = network::ip(&row.DestinationPrefix.Prefix) {
+            visit(row, (ip, row.DestinationPrefix.PrefixLength));
         }
     }
     Ok(())
@@ -818,6 +767,8 @@ fn uses_wfp(settings: &Value) -> bool {
 
 fn scoped_token(settings: &Value) -> Result<Handle> {
     let mut token = ptr::null_mut();
+    // SAFETY: The process pseudo-handle is valid and token is a writable handle slot. Success
+    // transfers ownership to Handle.
     if unsafe {
         OpenProcessToken(
             GetCurrentProcess(),
@@ -908,36 +859,25 @@ fn ipv4_peer(settings: &Value) -> Result<Option<Ipv4Addr>> {
 fn configure_capture_routes(index: u32, routes: &BTreeSet<Prefix>, settings: &Value) -> Result<()> {
     let peer = ipv4_peer(settings)?;
     for &(ip, bits) in routes {
-        let mut row = MIB_IPFORWARD_ROW2::default();
-        unsafe {
-            InitializeIpForwardEntry(&mut row);
-        }
-        row.InterfaceIndex = index;
-        row.Protocol = MIB_IPPROTO_NETMGMT;
-        row.DestinationPrefix = IP_ADDRESS_PREFIX {
-            Prefix: socket_address(ip),
-            PrefixLength: bits,
-        };
-        row.NextHop = socket_address(if ip.is_ipv4() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-        });
-        let mut old = row;
-        let found = unsafe { GetIpForwardEntry2(&mut old) };
-        if found != 0 && found != ERROR_NOT_FOUND {
-            return Err(ApiError::io(
-                "Read owned TUN route",
-                std::io::Error::from_raw_os_error(found as i32),
-            ));
-        }
-        row.Metric = capture_route_metric(bits);
+        let mut row =
+            configuration::CaptureRoute::on_link(ip, bits, capture_route_metric(bits)).row(index);
         if let Some(peer) = peer.filter(|_| ip.is_ipv4()) {
+            let mut old = row;
+            // SAFETY: The on-link row has a complete key and is writable during the query.
+            let found = unsafe { GetIpForwardEntry2(&mut old) };
+            if found != 0 && found != ERROR_NOT_FOUND {
+                return Err(ApiError::io(
+                    "Read owned TUN route",
+                    std::io::Error::from_raw_os_error(found as i32),
+                ));
+            }
             row.NextHop = socket_address(IpAddr::V4(peer));
             ensure_owned_route(&row, "Add owned TUN peer route")?;
             // Create first: no momentary physical bypass. Both rows are on our
             // newly created adapter; never change a foreign VPN or its routes.
             if found == 0 {
+                // SAFETY: The on-link row was returned for this owned adapter and remains live
+                // during deletion.
                 let code = unsafe { DeleteIpForwardEntry2(&old) };
                 if code != 0 {
                     return Err(ApiError::io(
@@ -947,18 +887,7 @@ fn configure_capture_routes(index: u32, routes: &BTreeSet<Prefix>, settings: &Va
                 }
             }
         } else {
-            let code = if found == 0 {
-                old.Metric = capture_route_metric(bits);
-                unsafe { SetIpForwardEntry2(&old) }
-            } else {
-                unsafe { CreateIpForwardEntry2(&row) }
-            };
-            if code != 0 {
-                return Err(ApiError::io(
-                    "Set owned TUN route priority",
-                    std::io::Error::from_raw_os_error(code as i32),
-                ));
-            }
+            ensure_owned_route(&row, "Set owned TUN route priority")?;
         }
     }
     Ok(())
@@ -967,14 +896,19 @@ fn configure_capture_routes(index: u32, routes: &BTreeSet<Prefix>, settings: &Va
 // (interface, destination and next hop), never an interface-wide route table.
 fn ensure_owned_route(row: &MIB_IPFORWARD_ROW2, action: &str) -> Result<()> {
     let mut current = *row;
+    // SAFETY: The row contains a complete route key and is exclusively writable until the lookup
+    // returns.
     let found = unsafe { GetIpForwardEntry2(&mut current) };
     let code = if found == 0 {
         if current.Metric == row.Metric {
             return Ok(());
         }
         current.Metric = row.Metric;
+        // SAFETY: Only the metric changed on the complete row just returned for the owned route.
         unsafe { SetIpForwardEntry2(&current) }
     } else if found == ERROR_NOT_FOUND {
+        // SAFETY: The caller supplied a live initialized row with matching destination and next-hop
+        // families.
         let created = unsafe { CreateIpForwardEntry2(row) };
         if created == ERROR_OBJECT_ALREADY_EXISTS {
             // Windows can finish publishing a route between lookup and create.
@@ -995,11 +929,15 @@ fn ensure_owned_route(row: &MIB_IPFORWARD_ROW2, action: &str) -> Result<()> {
 }
 fn ensure_existing_owned_route(row: &MIB_IPFORWARD_ROW2, action: &str) -> Result<()> {
     let mut current = *row;
+    // SAFETY: The row contains a complete route key and is exclusively writable until the lookup
+    // returns.
     let mut code = unsafe { GetIpForwardEntry2(&mut current) };
     if code == 0 && current.Metric != row.Metric {
         current.Metric = row.Metric;
+        // SAFETY: current is the retrieved route with only its metric updated.
         code = unsafe { SetIpForwardEntry2(&current) };
         if code == 0 {
+            // SAFETY: The same owned route key remains valid for immediate readback.
             code = unsafe { GetIpForwardEntry2(&mut current) };
         }
     }
@@ -1018,63 +956,27 @@ fn ensure_existing_owned_route(row: &MIB_IPFORWARD_ROW2, action: &str) -> Result
 }
 fn add_routes(index: u32, routes: &BTreeSet<Prefix>, metric: u32) -> Result<()> {
     for &(ip, bits) in routes {
-        let mut row = MIB_IPFORWARD_ROW2::default();
-        unsafe {
-            InitializeIpForwardEntry(&mut row);
-        }
-        row.InterfaceIndex = index;
-        row.Protocol = MIB_IPPROTO_NETMGMT;
-        row.DestinationPrefix = IP_ADDRESS_PREFIX {
-            Prefix: socket_address(ip),
-            PrefixLength: bits,
-        };
-        row.NextHop = socket_address(if ip.is_ipv4() {
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        } else {
-            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
-        });
-        row.Metric = metric;
+        let row = configuration::CaptureRoute::on_link(ip, bits, metric).row(index);
         ensure_owned_route(&row, "Add owned TUN route")?;
     }
     Ok(())
 }
 fn shared_gateway() -> Result<Ipv4Addr> {
-    let mut rows = ptr::null_mut();
-    let code = unsafe { GetIpForwardTable2(AF_INET, &mut rows) };
-    if code != 0 {
-        return Err(ApiError::io(
+    let table = native::MibTable::routes(AF_INET).map_err(|code| {
+        ApiError::io(
             "Inspect shared transit address",
             std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
-    // SAFETY: the successful query transferred this allocation to us.
-    let rows = unsafe { native::MibTable::from_raw(rows) }
-        .ok_or_else(|| invalid("Windows returned no shared-transit route table."))?;
-    let pointer = rows.as_ptr();
-    // SAFETY: the owned IPv4 snapshot contains NumEntries initialized rows.
-    let used: Vec<_> = unsafe {
-        std::slice::from_raw_parts(
-            ptr::addr_of!((*pointer).Table).cast::<MIB_IPFORWARD_ROW2>(),
-            (*pointer).NumEntries as usize,
         )
+    })?;
+    let used: Vec<_> = table
+        .rows()
         .iter()
         .filter(|r| r.DestinationPrefix.PrefixLength > 1)
-        .map(|r| {
-            (
-                u32::from(Ipv4Addr::from(
-                    r.DestinationPrefix
-                        .Prefix
-                        .Ipv4
-                        .sin_addr
-                        .S_un
-                        .S_addr
-                        .to_ne_bytes(),
-                )),
-                r.DestinationPrefix.PrefixLength,
-            )
+        .filter_map(|r| match network::ip(&r.DestinationPrefix.Prefix)? {
+            IpAddr::V4(ip) => Some((u32::from(ip), r.DestinationPrefix.PrefixLength)),
+            IpAddr::V6(_) => None,
         })
-        .collect()
-    };
+        .collect();
     for _ in 0..64 {
         let ip = u32::from(Ipv4Addr::new(198, 18, 0, 0))
             + (u32::from_str_radix(&random_id()?[..6], 16).unwrap() & 0x1ffff);
@@ -1990,62 +1892,28 @@ impl Manager {
     }
     fn list_interfaces(&self, include_loopback: bool) -> Result<Value> {
         let owned = self.adapters.ids()?;
-        let mut bytes = 16 * 1024u32;
-        loop {
-            if bytes > 4 * 1024 * 1024 {
-                return Err(invalid("Adapter inventory exceeded its limit."));
-            }
-            let mut buf = vec![0u64; bytes.div_ceil(8) as usize];
-            let rows = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-            let code = unsafe {
-                GetAdaptersAddresses(
-                    AF_UNSPEC as u32,
-                    GAA_FLAG_SKIP_ANYCAST
-                        | GAA_FLAG_SKIP_MULTICAST
-                        | GAA_FLAG_SKIP_DNS_SERVER
-                        | GAA_FLAG_SKIP_UNICAST,
-                    ptr::null(),
-                    rows,
-                    &mut bytes,
-                )
-            };
-            if code == ERROR_BUFFER_OVERFLOW {
-                continue;
-            }
-            if code != 0 {
-                return Err(ApiError::io(
-                    "List uplink adapters",
-                    std::io::Error::from_raw_os_error(code as i32),
-                ));
-            }
-            let mut result = Vec::new();
-            let mut row = rows;
-            while !row.is_null() {
-                let adapter = unsafe { &*row };
-                let index = unsafe { adapter.Anonymous1.Anonymous.IfIndex };
-                let mut id = GUID::default();
-                let known = unsafe { ConvertInterfaceLuidToGuid(&adapter.Luid, &mut id) } == 0
-                    && owned.iter().any(|guid| {
-                        guid_luid(guid)
-                            .ok()
-                            .is_some_and(|luid| unsafe { luid.Value == adapter.Luid.Value })
-                    });
-                if !known
-                    && !self.adapter.as_ref().is_some_and(|a| a.index == index)
-                    && !self
-                        .keeper
-                        .as_ref()
-                        .is_some_and(|k| k.interface_index() == Some(index))
-                    && (include_loopback || adapter.IfType != 24)
-                {
-                    if let Ok(name) = alias(&adapter.Luid) {
-                        result.push(json!({"name":name,"active":adapter.OperStatus==1}));
-                    }
+        let adapters = Adapters::read(GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_UNICAST)?;
+        let mut result = Vec::new();
+        for view in adapters.iter() {
+            let adapter = view.row();
+            let index = view.index();
+            let known = owned.iter().any(|guid| {
+                guid_luid(guid).is_ok_and(|luid| luid_id(luid) == luid_id(adapter.Luid))
+            });
+            if !known
+                && !self.adapter.as_ref().is_some_and(|a| a.index == index)
+                && !self
+                    .keeper
+                    .as_ref()
+                    .is_some_and(|k| k.interface_index() == Some(index))
+                && (include_loopback || adapter.IfType != 24)
+            {
+                if let Ok(name) = alias(&adapter.Luid) {
+                    result.push(json!({"name":name,"active":adapter.OperStatus==1}));
                 }
-                row = adapter.Next;
             }
-            return Ok(json!(result));
         }
+        Ok(json!(result))
     }
     pub fn retain_adapter(
         &mut self,
@@ -2193,18 +2061,13 @@ impl Manager {
         }
         if client_ipv6 {
             let id = self.adapter.as_ref().unwrap().guid.clone();
-            let mut row = MIB_IPINTERFACE_ROW {
-                Family: AF_INET6,
-                InterfaceLuid: guid_luid(&id)?,
-                ..Default::default()
-            };
-            let code = unsafe { GetIpInterfaceEntry(&mut row) };
-            if code != 0 {
-                return Err(invalid(format!(
-                    "Read owned IPv6 TUN forwarding failed ({code})."
-                )));
-            }
+            let mut row = Interface::Luid(guid_luid(&id)?)
+                .ip(AF_INET6)
+                .map_err(|code| {
+                    invalid(format!("Read owned IPv6 TUN forwarding failed ({code})."))
+                })?;
             row.ForwardingEnabled = 1;
+            // SAFETY: The same retrieved IPv6 row remains live with only forwarding enabled.
             let code = unsafe { SetIpInterfaceEntry(&mut row) };
             if code != 0 {
                 return Err(invalid(format!(
@@ -2476,15 +2339,7 @@ mod tests {
     fn native_loopback_selection_resolves_to_the_software_loopback_interface() {
         use super::*;
         let name = loopback_interface().unwrap();
-        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut row = MIB_IF_ROW2::default();
-        // SAFETY: the name is NUL-terminated and row owns writable output storage.
-        assert_eq!(
-            unsafe { ConvertInterfaceAliasToLuid(name.as_ptr(), &mut row.InterfaceLuid) },
-            0
-        );
-        // SAFETY: the resolved LUID identifies the row to retrieve.
-        assert_eq!(unsafe { GetIfEntry2(&mut row) }, 0);
+        let row = Interface::Luid(alias_luid(&name).unwrap()).link().unwrap();
         assert_eq!(row.Type, IF_TYPE_SOFTWARE_LOOPBACK);
     }
 

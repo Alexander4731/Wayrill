@@ -78,7 +78,9 @@ pub fn launch(exe: &Path, args: &[&str], breakaway: bool) -> io::Result<()> {
         .collect();
     let mut line = command_line(exe, args);
     let startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
+        cb: size_of::<STARTUPINFOW>()
+            .try_into()
+            .expect("STARTUPINFOW size"),
         ..Default::default()
     };
     let mut process = PROCESS_INFORMATION::default();

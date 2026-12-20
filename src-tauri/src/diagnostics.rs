@@ -48,7 +48,7 @@ pub async fn diagnostics_read(
                 match wayrill_diagnostics::tail(
                     &path,
                     if retained == Some(true) {
-                        wayrill_diagnostics::FILE_BYTES as usize
+                        wayrill_diagnostics::FILE_BYTES
                     } else {
                         128 * 1024
                     },

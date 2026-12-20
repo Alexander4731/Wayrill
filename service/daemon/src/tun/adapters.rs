@@ -3,7 +3,7 @@
 //! ownership property and its Windows interface GUID.
 use super::{
     configuration::{self, CaptureRoute},
-    guid_luid, random_id, Adapter,
+    guid_luid, interface_error, random_id, Adapter, Interface,
 };
 use crate::{native, storage};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::c_void,
+    fs::File,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     ptr,
     sync::{Arc, Condvar, Mutex},
@@ -23,7 +25,6 @@ use windows_sys::{
         Devices::{DeviceAndDriverInstallation::*, Enumeration::Pnp::*, Properties::*},
         Foundation::*,
         NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
-        Storage::FileSystem::*,
         System::Registry::*,
     },
 };
@@ -235,37 +236,26 @@ impl Store {
     pub fn set(&self, value: Preferences) -> Result<()> {
         storage::write(&self.data.join("tun-adapters.json"), &value)
     }
-    fn lock(&self, kind: Kind) -> Result<native::Handle> {
-        let path = native::wide(
-            &self
-                .data
-                .join(format!("tun-adapter-{}.lock", kind.key()))
-                .to_string_lossy(),
-        );
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                ptr::null(),
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            let code = unsafe { GetLastError() };
-            if [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].contains(&code) {
-                let mut e=ApiError::new("TUN_ADAPTER_BUSY","This Wayrill adapter is still in use. Stop routing and finish sharing recovery first.");
-                e.retryable = true;
-                return Err(e);
-            }
-            return Err(ApiError::io(
-                "Acquire owned TUN lease",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
-        Ok(native::Handle(handle))
+    fn lock(&self, kind: Kind) -> Result<File> {
+        let path = self.data.join(format!("tun-adapter-{}.lock", kind.key()));
+        File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(path)
+            .map_err(|error| {
+                match error.raw_os_error().map(|code| code as u32) {
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => {
+                        let mut busy = ApiError::new("TUN_ADAPTER_BUSY",
+                            "This Wayrill adapter is still in use. Stop routing and finish sharing recovery first.");
+                        busy.retryable = true;
+                        busy
+                    }
+                    _ => ApiError::io("Acquire owned TUN lease", error)
+                }
+            })
     }
     pub fn ids(&self) -> Result<Vec<String>> {
         [Kind::Host, Kind::Ics]
@@ -460,7 +450,7 @@ impl Store {
         if let Some(mut record) = self.load(kind)? {
             if let Some((_, row)) = interface(&record)? {
                 if expected_luid
-                    .is_some_and(|luid| unsafe { luid.Value != row.InterfaceLuid.Value })
+                    .is_some_and(|luid| super::luid_id(luid) != super::luid_id(row.InterfaceLuid))
                 {
                     return Err(error(
                         "The capture interface no longer matches its ownership record.",
@@ -511,11 +501,13 @@ impl Store {
 // handles. Retention uses Microsoft's documented lifetime API.
 pub(super) struct Lease {
     device: SoftwareDevice,
-    lock: native::Handle,
+    lock: File,
     data: PathBuf,
     keep: bool,
     retired: bool,
 }
+// SAFETY: The lease exclusively owns its file and software-device handles. Both can be released on
+// another thread. The completion callback owns separate Arc storage.
 unsafe impl Send for Lease {}
 impl Lease {
     pub fn rename(&mut self, name: &str) -> Result<()> {
@@ -602,6 +594,23 @@ struct Completion {
     value: Mutex<Option<(i32, String)>>,
     ready: Condvar,
 }
+
+impl Completion {
+    fn wait(&self, until: Instant) -> Result<(i32, String)> {
+        let observer_failed = || error("TUN creation observer failed.");
+        let value = self.value.lock().map_err(|_| observer_failed())?;
+        self.ready
+            .wait_timeout_while(
+                value,
+                until.saturating_duration_since(Instant::now()),
+                |v| v.is_none(),
+            )
+            .map_err(|_| observer_failed())?
+            .0
+            .take()
+            .ok_or_else(|| error("Windows did not finish enumerating the owned TUN adapter."))
+    }
+}
 unsafe extern "system" fn created(
     _: HSWDEVICE,
     result: i32,
@@ -615,6 +624,7 @@ unsafe extern "system" fn created(
     let id = unsafe { native::read_wide(id, 200) };
     if let Ok(mut value) = completion.value.lock() {
         *value = Some((result, id));
+        drop(value);
         completion.ready.notify_one();
     };
 }
@@ -651,7 +661,7 @@ impl SoftwareDevice {
         let name = native::wide(&record.name);
         let token = native::wide(&record.token);
         let info = SW_DEVICE_CREATE_INFO {
-            cbSize: std::mem::size_of::<SW_DEVICE_CREATE_INFO>() as u32,
+            cbSize: crate::win_size::of::<SW_DEVICE_CREATE_INFO>(),
             pszInstanceId: id.as_ptr(),
             pszzHardwareIds: hardware.as_ptr(),
             CapabilityFlags: (SWDeviceCapabilitiesSilentInstall
@@ -660,10 +670,10 @@ impl SoftwareDevice {
             ..Default::default()
         };
         let properties = [
-            property(NAME_KEY, &name),
-            property(OWNER_KEY, &token),
-            property(FRIENDLY_KEY, &description),
-            property(DESCRIPTION_KEY, &description),
+            property(NAME_KEY, &name)?,
+            property(OWNER_KEY, &token)?,
+            property(FRIENDLY_KEY, &description)?,
+            property(DESCRIPTION_KEY, &description)?,
             DEVPROPERTY {
                 CompKey: DEVPROPCOMPKEY {
                     Key: CLASS_KEY,
@@ -681,12 +691,17 @@ impl SoftwareDevice {
         });
         let context = Arc::into_raw(completion.clone());
         let mut handle = ptr::null_mut();
+        // SAFETY: All property buffers and terminated device IDs remain live until SwDeviceCreate
+        // copies them. Success transfers one Arc reference to the one-shot callback.
         let result = unsafe {
             create_device(
                 native::wide("Wintun").as_ptr(),
                 parent.as_ptr(),
                 &info,
-                properties.len() as u32,
+                properties
+                    .len()
+                    .try_into()
+                    .expect("fixed device property list"),
                 properties.as_ptr(),
                 Some(created),
                 context.cast(),
@@ -694,32 +709,22 @@ impl SoftwareDevice {
             )
         };
         if result < 0 {
+            // SAFETY: A failed submission schedules no callback. Reclaim only the extra reference
+            // from Arc::into_raw.
             unsafe {
                 drop(Arc::from_raw(context));
             }
             hr(result, "Enumerate owned TUN")?;
         }
         let device = Self { handle, record };
-        let value = completion
-            .value
-            .lock()
-            .map_err(|_| error("TUN creation observer failed."))?;
-        let (value, _) = completion
-            .ready
-            .wait_timeout_while(
-                value,
-                until.saturating_duration_since(Instant::now()),
-                |v| v.is_none(),
-            )
-            .map_err(|_| error("TUN creation observer failed."))?;
-        let (result, id) = value
-            .as_ref()
-            .ok_or_else(|| error("Windows did not finish enumerating the owned TUN adapter."))?;
-        hr(*result, "Install owned TUN")?;
+        let (result, id) = completion.wait(until)?;
+        hr(result, "Install owned TUN")?;
         if !id.eq_ignore_ascii_case(&device.record.device_id()) {
             return Err(error("Windows returned an unexpected TUN device identity."));
         }
         hr(
+            // SAFETY: The device is live and enumeration has completed. The selected lifetime is a
+            // scalar SDK value.
             unsafe { set_lifetime(handle, SWDeviceLifetimeParentPresent) },
             "Retain owned TUN",
         )?;
@@ -733,7 +738,7 @@ impl SoftwareDevice {
     }
     fn set_name(&self, name: &str) -> Result<()> {
         let name = native::wide(name);
-        let prop = property(NAME_KEY, &name);
+        let prop = property(NAME_KEY, &name)?;
         // Uses the same SDK API-set import as creation on Windows 10.
         #[link(name = "Swdevice")]
         unsafe extern "system" {
@@ -741,6 +746,8 @@ impl SoftwareDevice {
             fn properties(h: HSWDEVICE, n: u32, p: *const DEVPROPERTY) -> i32;
         }
         hr(
+            // SAFETY: The device is open and the single property borrows the live terminated name
+            // for this call.
             unsafe { properties(self.handle, 1, &prop) },
             "Rename owned TUN property",
         )
@@ -752,10 +759,13 @@ impl SoftwareDevice {
         };
         ownership(dev, &self.record)?;
         hr(
+            // SAFETY: The verified device remains open until removal finishes and the handle is
+            // explicitly closed.
             unsafe { set_lifetime(self.handle, SWDeviceLifetimeHandle) },
             "Release retained TUN",
         )?;
         uninstall_device(dev, &self.record)?;
+        // SAFETY: The unique handle is closed once here and cleared before Drop.
         unsafe {
             close_device(self.handle);
         }
@@ -769,6 +779,8 @@ impl Drop for SoftwareDevice {
             if let Err(e) = self.set_enabled(false) {
                 crate::diagnostics::error!("Disable retained TUN: {}", e.message);
             }
+            // SAFETY: The non-null device handle still belongs to this object and was not closed
+            // during removal.
             unsafe {
                 close_device(self.handle);
             }
@@ -778,15 +790,18 @@ impl Drop for SoftwareDevice {
 // Follow the network class installer, like Wintun's own removal path. Direct
 // CM_Uninstall_DevNode bypasses class/co-installer network bookkeeping.
 fn uninstall_device(dev: u32, record: &Record) -> Result<()> {
+    // SAFETY: NET_CLASS is a static network class GUID. No parent window is required.
     let set = unsafe { SetupDiCreateDeviceInfoList(&NET_CLASS, ptr::null_mut()) };
     if set == INVALID_HANDLE_VALUE as isize {
         return Err(native::os_error("Open owned TUN removal set"));
     }
     let result = (|| {
         let mut info = SP_DEVINFO_DATA {
-            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            cbSize: crate::win_size::of::<SP_DEVINFO_DATA>(),
             ..Default::default()
         };
+        // SAFETY: The device set is live and the terminated instance ID and sized output remain
+        // valid for the call.
         if unsafe {
             SetupDiOpenDeviceInfoW(
                 set,
@@ -807,50 +822,55 @@ fn uninstall_device(dev: u32, record: &Record) -> Result<()> {
         ownership(info.DevInst, record)?;
         let parameters = SP_REMOVEDEVICE_PARAMS {
             ClassInstallHeader: SP_CLASSINSTALL_HEADER {
-                cbSize: std::mem::size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+                cbSize: crate::win_size::of::<SP_CLASSINSTALL_HEADER>(),
                 InstallFunction: DIF_REMOVE,
             },
             Scope: DI_REMOVEDEVICE_GLOBAL,
             HwProfile: 0,
         };
+        // SAFETY: The device belongs to this set. Pass a pointer derived from the
+        // complete removal structure, whose first field is the class header. Both
+        // synchronous calls finish before the set is destroyed.
         if unsafe {
             SetupDiSetClassInstallParamsW(
                 set,
                 &info,
-                &parameters.ClassInstallHeader,
-                std::mem::size_of::<SP_REMOVEDEVICE_PARAMS>() as u32,
-            )
-        } == 0
-            || unsafe { SetupDiCallClassInstaller(DIF_REMOVE, set, &info) } == 0
-        {
+                (&parameters as *const SP_REMOVEDEVICE_PARAMS).cast(),
+                crate::win_size::of::<SP_REMOVEDEVICE_PARAMS>(),
+            ) == 0
+                || SetupDiCallClassInstaller(DIF_REMOVE, set, &info) == 0
+        } {
             return Err(native::os_error(
                 "Remove owned TUN through Windows network installer",
             ));
         }
         Ok(())
     })();
+    // SAFETY: This call owns the successful setup set and all users have returned.
     unsafe {
         SetupDiDestroyDeviceInfoList(set);
     }
     result
 }
-fn property(key: DEVPROPKEY, value: &[u16]) -> DEVPROPERTY {
-    DEVPROPERTY {
+fn property(key: DEVPROPKEY, value: &[u16]) -> Result<DEVPROPERTY> {
+    Ok(DEVPROPERTY {
         CompKey: DEVPROPCOMPKEY {
             Key: key,
             Store: DEVPROP_STORE_SYSTEM,
             LocaleName: ptr::null(),
         },
         Type: DEVPROP_TYPE_STRING,
-        BufferSize: (value.len() * 2) as u32,
+        BufferSize: u32::try_from(std::mem::size_of_val(value))
+            .map_err(|_| error("TUN property is too large."))?,
         Buffer: value.as_ptr().cast_mut().cast(),
-    }
+    })
 }
 fn device(record: &Record) -> Result<Option<u32>> {
     device_with_flags(record, CM_LOCATE_DEVNODE_PHANTOM)
 }
 fn device_with_flags(record: &Record, flags: u32) -> Result<Option<u32>> {
     let mut dev = 0;
+    // SAFETY: The instance ID is terminated and dev receives a device instance number.
     let code =
         unsafe { CM_Locate_DevNodeW(&mut dev, native::wide(&record.device_id()).as_ptr(), flags) };
     match code {
@@ -861,8 +881,9 @@ fn device_with_flags(record: &Record, flags: u32) -> Result<Option<u32>> {
 }
 fn ownership(dev: u32, record: &Record) -> Result<()> {
     let mut value = [0u16; 128];
-    let mut size = std::mem::size_of_val(&value) as u32;
+    let mut size = crate::win_size::of_val(&value);
     let mut kind = 0;
+    // SAFETY: The property key and outputs remain live. size counts the bytes in the UTF-16 array.
     let code = unsafe {
         CM_Get_DevNode_PropertyW(
             dev,
@@ -904,6 +925,8 @@ fn observed_guid(record: &Record) -> Result<Option<String>> {
     };
     ownership(dev, record)?;
     let mut key = ptr::null_mut();
+    // SAFETY: The verified device instance is queried for its existing key and key is a writable
+    // output.
     let code = unsafe {
         CM_Open_DevNode_Key(
             dev,
@@ -918,7 +941,9 @@ fn observed_guid(record: &Record) -> Result<Option<String>> {
         return Err(error(format!("Read owned TUN identity failed ({code}).")));
     }
     let mut value = [0u16; 64];
-    let mut size = std::mem::size_of_val(&value) as u32;
+    let mut size = crate::win_size::of_val(&value);
+    // SAFETY: The key is open. The terminated value name and byte-sized UTF-16 buffer live through
+    // the query.
     let result = unsafe {
         RegGetValueW(
             key,
@@ -930,6 +955,7 @@ fn observed_guid(record: &Record) -> Result<Option<String>> {
             &mut size,
         )
     };
+    // SAFETY: The successful CM_Open_DevNode_Key call transferred this one registry handle.
     unsafe {
         RegCloseKey(key);
     }
@@ -957,17 +983,17 @@ fn interface(record: &Record) -> Result<Option<(u32, MIB_IF_ROW2)>> {
         return Ok(None);
     };
     let luid = guid_luid(&id)?;
-    let mut row = MIB_IF_ROW2 {
-        InterfaceLuid: luid,
-        ..Default::default()
-    };
-    os(unsafe { GetIfEntry2(&mut row) }, "Read owned TUN state")?;
+    let row = Interface::Luid(luid)
+        .link()
+        .map_err(|code| interface_error("Read owned TUN state", code))?;
     Ok(Some((dev, row)))
 }
 fn preserve_disabled(record: &Record) -> Result<()> {
     let Some(dev) = disabled_device(record)? else {
         return Ok(());
     };
+    // SAFETY: The disabled device was identified and verified above. The call takes only its
+    // instance number and flags.
     let code = unsafe { CM_Enable_DevNode(dev, 0) };
     if code != CR_SUCCESS {
         return Err(error(format!(
@@ -994,28 +1020,28 @@ fn disabled_device(record: &Record) -> Result<Option<u32>> {
     let Some(dev) = device_with_flags(record, CM_LOCATE_DEVNODE_NORMAL)? else {
         return Ok(None);
     };
-    let mut status = 0;
-    let mut problem = 0;
-    let code = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev, 0) };
-    if code != CR_SUCCESS {
-        return Err(error(format!(
-            "Read owned TUN device status failed ({code})."
-        )));
-    }
+    let (status, problem) = device_status(dev)?;
     Ok((status & DN_HAS_PROBLEM != 0 && problem == CM_PROB_DISABLED).then_some(dev))
 }
-fn driver_ready(dev: u32, record: &Record) -> Result<bool> {
+fn device_status(dev: u32) -> Result<(u32, u32)> {
     let mut status = 0;
     let mut problem = 0;
+    // SAFETY: The device instance is scalar and status and problem have separate writable DWORD
+    // slots.
     let code = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev, 0) };
     if code != CR_SUCCESS {
         return Err(error(format!("Read TUN driver readiness failed ({code}).")));
     }
+    Ok((status, problem))
+}
+fn driver_ready(dev: u32, record: &Record) -> Result<bool> {
+    let (status, _) = device_status(dev)?;
     if status & DN_HAS_PROBLEM != 0 || status & DN_STARTED == 0 {
         return Ok(false);
     }
     let class = GUID::from_u128(0xcac88484_7515_4c03_82e6_71a87abac361);
     let mut count = 0;
+    // SAFETY: The class GUID and terminated device ID are borrowed and count is writable.
     let code = unsafe {
         CM_Get_Device_Interface_List_SizeW(
             &mut count,
@@ -1038,17 +1064,14 @@ fn set_enabled(index: u32, enabled: bool) -> Result<()> {
         ..Default::default()
     };
     os(
+        // SAFETY: The initialized row provides the verified interface index and the requested admin
+        // status.
         unsafe { SetIfEntry(&row) },
         "Change owned TUN administrative state",
     )?;
-    let mut check = MIB_IF_ROW2 {
-        InterfaceIndex: index,
-        ..Default::default()
-    };
-    os(
-        unsafe { GetIfEntry2(&mut check) },
-        "Verify owned TUN administrative state",
-    )?;
+    let check = Interface::Index(index)
+        .link()
+        .map_err(|code| interface_error("Verify owned TUN administrative state", code))?;
     if check.AdminStatus != row.dwAdminStatus as i32 {
         return Err(error("Windows did not apply the TUN adapter state."));
     }

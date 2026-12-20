@@ -157,10 +157,11 @@ impl Reader {
             let object = objects[0]
                 .take()
                 .ok_or_else(|| Error::invalid("Missing NAT session row."))?;
-            let protocol = number(&object, w!("Protocol"))?;
-            if !matches!(protocol, 6 | 17) {
-                continue;
-            }
+            let protocol = match number(&object, w!("Protocol"))? {
+                6 => 6,
+                17 => 17,
+                _ => continue,
+            };
             let address = |name| -> Result<Address> {
                 let ip = text(&object, name)?
                     .parse::<IpAddr>()
@@ -175,7 +176,7 @@ impl Reader {
             };
             rows.push(Session {
                 external: Flow {
-                    protocol: protocol as u8,
+                    protocol,
                     local: address(w!("ExternalSourceAddress"))?,
                     local_port: port(&object, w!("ExternalSourcePort"))?,
                     remote: address(w!("ExternalDestinationAddress"))?,

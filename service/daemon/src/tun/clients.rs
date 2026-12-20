@@ -4,8 +4,7 @@ use super::{guid_luid, socket_address};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    net::{IpAddr, Ipv6Addr, SocketAddrV6, UdpSocket},
-    os::windows::io::FromRawSocket,
+    net::{IpAddr, Ipv6Addr, SocketAddrV6},
     time::{Duration, Instant},
 };
 use wayrill_protocol::{ApiError, Result};
@@ -52,16 +51,8 @@ fn gateway(id: &str) -> Ipv6Addr {
     Ipv6Addr::from(u128::from(prefix(id)) | 1)
 }
 fn interface(id: &str) -> Result<MIB_IPINTERFACE_ROW> {
-    let mut row = MIB_IPINTERFACE_ROW {
-        Family: AF_INET6,
-        InterfaceLuid: guid_luid(id)?,
-        ..Default::default()
-    };
-    let code = unsafe { GetIpInterfaceEntry(&mut row) };
-    if code != 0 {
-        return Err(failure(format!("The ICS private adapter's IPv6 interface is unavailable ({code}). Enable IPv6 on that adapter before sharing IPv6.")));
-    }
-    Ok(row)
+    super::Interface::Luid(guid_luid(id)?).ip(AF_INET6)
+        .map_err(|code| failure(format!("The ICS private adapter's IPv6 interface is unavailable ({code}). Enable IPv6 on that adapter before sharing IPv6.")))
 }
 fn flags(row: &MIB_IPINTERFACE_ROW) -> Flags {
     Flags {
@@ -74,6 +65,7 @@ fn set_flags(id: &str, value: Flags) -> Result<()> {
     if flags(&row) != value {
         row.ForwardingEnabled = u8::from(value.forwarding);
         row.AdvertisingEnabled = u8::from(value.advertising);
+        // SAFETY: A fresh IPv6 interface row is borrowed with only the two journaled flags changed.
         let code = unsafe { SetIpInterfaceEntry(&mut row) };
         if code != 0 {
             return Err(failure(format!(
@@ -89,26 +81,12 @@ fn set_flags(id: &str, value: Flags) -> Result<()> {
     Ok(())
 }
 fn addresses() -> Result<Vec<MIB_UNICASTIPADDRESS_ROW>> {
-    let mut table = std::ptr::null_mut();
-    let code = unsafe { GetUnicastIpAddressTable(AF_INET6, &mut table) };
-    if code != 0 {
-        return Err(failure(format!("Inspect IPv6 addresses failed ({code}).")));
-    }
-    // SAFETY: the successful query transferred this allocation to us.
-    let table = unsafe { crate::native::MibTable::from_raw(table) }
-        .ok_or_else(|| failure("Windows returned no IPv6 address table."))?;
-    let pointer = table.as_ptr();
-    // SAFETY: the owned snapshot contains NumEntries rows. A raw field address
-    // avoids borrowing the nominal one-element array before viewing its tail.
-    Ok(unsafe {
-        std::slice::from_raw_parts(
-            std::ptr::addr_of!((*pointer).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
-            (*pointer).NumEntries as usize,
-        )
-    }
-    .to_vec())
+    let table = crate::native::MibTable::addresses(AF_INET6)
+        .map_err(|code| failure(format!("Inspect IPv6 addresses failed ({code}).")))?;
+    Ok(table.rows().to_vec())
 }
 fn ip(row: &MIB_UNICASTIPADDRESS_ROW) -> Ipv6Addr {
+    // SAFETY: All callers select rows from the IPv6 table or query the explicit IPv6 gateway.
     unsafe { Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte) }
 }
 fn address(id: &str) -> Result<Option<MIB_UNICASTIPADDRESS_ROW>> {
@@ -117,6 +95,8 @@ fn address(id: &str) -> Result<Option<MIB_UNICASTIPADDRESS_ROW>> {
         Address: socket_address(IpAddr::V6(gateway(id))),
         ..Default::default()
     };
+    // SAFETY: The IPv6 gateway and interface LUID initialize the lookup key. The row is exclusively
+    // writable.
     let code = unsafe { GetUnicastIpAddressEntry(&mut row) };
     if code == ERROR_NOT_FOUND {
         return Ok(None);
@@ -206,6 +186,7 @@ impl Lease {
             return Err(failure("IPv6 activation has no durable checkpoint."));
         }
         let mut row = MIB_UNICASTIPADDRESS_ROW::default();
+        // SAFETY: The initializer receives one writable address row.
         unsafe {
             InitializeUnicastIpAddressEntry(&mut row);
         }
@@ -217,6 +198,8 @@ impl Lease {
         row.ValidLifetime = u32::MAX;
         row.PreferredLifetime = u32::MAX;
         row.SkipAsSource = 1;
+        // SAFETY: The initialized IPv6 row contains the owned LUID, address and prefix and outlives
+        // this call.
         let code = unsafe { CreateUnicastIpAddressEntry(&row) };
         if code != 0 {
             let reason = if code == ERROR_OBJECT_ALREADY_EXISTS {
@@ -267,6 +250,8 @@ impl Lease {
                         "The shared IPv6 gateway changed externally; it was preserved.",
                     ));
                 }
+                // SAFETY: The exact gateway and adapter were verified and row remains live during
+                // deletion.
                 let code = unsafe { DeleteUnicastIpAddressEntry(&row) };
                 if code != 0 {
                     return Err(failure(format!(
@@ -302,6 +287,7 @@ impl Lease {
         }
         if let Some(row) = address(id)? {
             if owned(&row) {
+                // SAFETY: Ownership was verified on this retrieved address row before deletion.
                 let code = unsafe { DeleteUnicastIpAddressEntry(&row) };
                 if code != 0 {
                     return Err(failure(format!(
@@ -325,8 +311,8 @@ impl Lease {
 /// Short, unsolicited RFC 4861/4862 RAs. No packet receiver or client parser,
 /// DHCP replacement, native IPv6 prefix delegation or NAT66.
 pub(super) struct Advertiser {
-    socket: UdpSocket,
-    target: SocketAddrV6,
+    socket: socket2::Socket,
+    target: socket2::SockAddr,
     prefix: Ipv6Addr,
     mtu: u32,
     original_mtu: u32,
@@ -360,51 +346,24 @@ impl Advertiser {
                     && a.DadState == IpDadStatePreferred
             })
             .ok_or_else(|| failure("The private IPv6 link-local gateway is unavailable."))?;
-        // Initialize Winsock through std even during cold journal recovery.
-        let _init = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
-            .map_err(|e| ApiError::io("Initialize IPv6 advertisements", e))?;
-        let raw = unsafe { socket(AF_INET6 as i32, SOCK_RAW, IPPROTO_ICMPV6) };
-        if raw == INVALID_SOCKET {
-            return Err(failure(format!(
-                "Open IPv6 router advertisements failed ({}).",
-                unsafe { WSAGetLastError() }
-            )));
-        }
-        let socket = unsafe { UdpSocket::from_raw_socket(raw as u64) };
-        for (option, value) in [
-            (IPV6_MULTICAST_IF, row.InterfaceIndex),
-            (IPV6_MULTICAST_HOPS, 255),
-        ] {
-            if unsafe { setsockopt(raw, IPPROTO_IPV6, option, (&value as *const u32).cast(), 4) }
-                != 0
-            {
-                return Err(failure(format!(
-                    "Scope IPv6 advertisements failed ({}).",
-                    unsafe { WSAGetLastError() }
-                )));
-            }
-        }
-        let mut addr = unsafe { socket_address(IpAddr::V6(ip(&source))).Ipv6 };
-        addr.Anonymous.sin6_scope_id = row.InterfaceIndex;
-        if unsafe {
-            bind(
-                raw,
-                (&addr as *const SOCKADDR_IN6).cast(),
-                std::mem::size_of::<SOCKADDR_IN6>() as i32,
-            )
-        } != 0
-        {
-            return Err(failure(format!(
-                "Bind IPv6 advertisements failed ({}).",
-                unsafe { WSAGetLastError() }
-            )));
-        }
+        use socket2::{Domain, Protocol, Socket, Type};
+        let index = row.InterfaceIndex;
+        let socket = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))
+            .map_err(|e| failure(format!("Open IPv6 router advertisements failed ({e}).")))?;
+        socket
+            .set_multicast_if_v6(index)
+            .and_then(|_| socket.set_multicast_hops_v6(255))
+            .map_err(|e| failure(format!("Scope IPv6 advertisements failed ({e}).")))?;
+        socket
+            .bind(&SocketAddrV6::new(ip(&source), 0, 0, index).into())
+            .map_err(|e| failure(format!("Bind IPv6 advertisements failed ({e}).")))?;
         socket
             .set_write_timeout(Some(Duration::from_millis(500)))
             .map_err(|e| ApiError::io("Bound IPv6 advertisements", e))?;
         Ok(Self {
             socket,
-            target: SocketAddrV6::new("ff02::1".parse().unwrap(), 0, 0, row.InterfaceIndex),
+            target: SocketAddrV6::new(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), 0, 0, index)
+                .into(),
             prefix: prefix(id),
             mtu: mtu.min(row.NlMtu).clamp(1280, 65535),
             original_mtu: row.NlMtu.clamp(1280, 65535),
@@ -423,7 +382,7 @@ impl Advertiser {
         );
         let n = self
             .socket
-            .send_to(&packet, self.target)
+            .send_to(&packet, &self.target)
             .map_err(|e| ApiError::io("Send private IPv6 router advertisement", e))?;
         if n != packet.len() {
             return Err(failure("Incomplete IPv6 router advertisement."));

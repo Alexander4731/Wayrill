@@ -97,7 +97,7 @@ fn process_counters(component: &str, pid: u32) -> Option<Value> {
             return None;
         }
         let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
-        memory.cb = std::mem::size_of_val(&memory) as u32;
+        memory.cb = crate::win_size::of_val(&memory);
         let mut handles = 0;
         let (mut created, mut exited, mut kernel, mut user) = (
             FILETIME::default(),
@@ -161,7 +161,7 @@ fn job_memory(job: &crate::native::Handle) -> Option<Value> {
             job.0,
             JobObjectExtendedLimitInformation,
             (&mut limits as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&limits) as u32,
+            crate::win_size::of_val(&limits),
             std::ptr::null_mut(),
         )
     } != 0

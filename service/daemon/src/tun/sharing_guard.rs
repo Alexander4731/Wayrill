@@ -71,9 +71,7 @@ fn load(data: &Path) -> Result<Option<Guard>> {
 fn capture_luid(id: &str) -> u64 {
     // A disposable TUN may have disappeared on failure. Zero permits no real
     // forwarding interface, so recovery remains blocked until its replacement.
-    super::guid_luid(id)
-        .map(|l| unsafe { l.Value })
-        .unwrap_or(0)
+    super::guid_luid(id).map(super::luid_id).unwrap_or(0)
 }
 pub(super) fn active(data: &Path) -> bool {
     path(data).is_file()
@@ -112,14 +110,14 @@ pub(super) fn arm(data: &Path, private: &str, capture: &str) -> Result<()> {
         release: None,
     };
     // Resolve first; a missing adapter cannot replace an intact barrier.
-    let private = unsafe { super::guid_luid(private)?.Value };
+    let private = super::luid_id(super::guid_luid(private)?);
     let capture = capture_luid(capture);
     storage::write(&path(data), &guard)?;
     replace(Some((private, capture, true)))
 }
 pub(super) fn set_paused(data: &Path, paused: bool) -> Result<()> {
     if let Some(guard) = load(data)? {
-        let private = unsafe { super::guid_luid(&guard.private)?.Value };
+        let private = super::luid_id(super::guid_luid(&guard.private)?);
         let capture = capture_luid(&guard.capture);
         replace(Some((private, capture, paused)))?;
     }
@@ -157,6 +155,8 @@ fn check(code: u32) -> Result<()> {
 struct Engine(HANDLE);
 impl Drop for Engine {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns the engine session. The transaction finishes before the handle
+        // is closed.
         unsafe {
             FwpmEngineClose0(self.0);
         }
@@ -177,10 +177,12 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
     let mut handle = null_mut();
     // All pointers below refer to live local storage through synchronous WFP
     // calls; WFP copies each condition. The transaction replaces both families.
+    // SAFETY: The local engine uses default authentication inputs and a writable handle output.
     unsafe {
         check(FwpmEngineOpen0(null(), 10, null(), null(), &mut handle))?;
     }
     let engine = Engine(handle);
+    // SAFETY: This live engine has no pending transaction. Commit or abort below ends this one.
     unsafe {
         check(FwpmTransactionBegin0(engine.0, 0))?;
     }
@@ -197,6 +199,8 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
                 },
                 ..Default::default()
             };
+            // SAFETY: The initialized provider and its terminated display name remain live until
+            // WFP copies them.
             let code = unsafe { FwpmProviderAdd0(engine.0, &provider, null_mut()) };
             if code != 0x80320009 {
                 check(code)?;
@@ -212,6 +216,8 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
                 },
                 ..Default::default()
             };
+            // SAFETY: The provider GUID and terminated name back the sublayer throughout this
+            // synchronous add.
             let code = unsafe { FwpmSubLayerAdd0(engine.0, &sublayer, null_mut()) };
             if code != 0x80320009 {
                 check(code)?;
@@ -219,6 +225,8 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
         }
         for (key, layer, ingress) in FILTERS {
             let mut old = null_mut();
+            // SAFETY: The key is a fixed GUID and old receives an allocation owned by Filter on
+            // success.
             let code = unsafe { FwpmFilterGetByKey0(engine.0, &key, &mut old) };
             if code != FWP_E_FILTER_NOT_FOUND as u32 {
                 check(code)?;
@@ -228,6 +236,7 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
                 );
                 // SAFETY: old owns the query result and its nested provider key.
                 let filter = unsafe { old.0.as_ref() };
+                // SAFETY: The optional GUID is part of the WFP allocation retained by old.
                 let provider = unsafe { filter.providerKey.as_ref() };
                 let owned = provider.is_some_and(|key| equal(*key, PROVIDER))
                     && equal(filter.subLayerKey, SUBLAYER)
@@ -238,6 +247,8 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
                         "Sharing protection filters changed outside Wayrill; they were preserved.",
                     ));
                 }
+                // SAFETY: The synchronous delete borrows the same key whose ownership was just
+                // verified in this transaction.
                 unsafe {
                     check(FwpmFilterDeleteByKey0(engine.0, &key))?;
                 }
@@ -281,14 +292,18 @@ fn replace(interfaces: Option<(u64, u64, bool)>) -> Result<()> {
                 filter.action.r#type = FWP_ACTION_BLOCK;
                 filter.weight.r#type = FWP_UINT8;
                 filter.weight.Anonymous.uint8 = 15;
+                // SAFETY: The count selects one or two initialized conditions. The referenced
+                // UINT64 values, name and provider GUID outlive the synchronous filter copy.
                 unsafe {
                     check(FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut()))?;
                 }
             }
         }
+        // SAFETY: The engine owns the transaction begun above and is still open.
         unsafe { check(FwpmTransactionCommit0(engine.0)) }
     })();
     if result.is_err() {
+        // SAFETY: The same live engine can abort the transaction if it is still pending.
         unsafe {
             FwpmTransactionAbort0(engine.0);
         }

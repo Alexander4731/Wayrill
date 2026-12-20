@@ -7,8 +7,8 @@ use wayrill_protocol::{ApiError, Result};
 fn console_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for unit in text.encode_utf16() {
-        if unit <= 0x7f {
-            out.push(unit as u8 as char);
+        if let Ok(ascii @ 0..=127) = u8::try_from(unit) {
+            out.push(char::from(ascii));
         } else {
             write!(&mut out, "\\u{unit:04x}").unwrap();
         }

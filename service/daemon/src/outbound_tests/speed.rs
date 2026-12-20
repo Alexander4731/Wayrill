@@ -92,7 +92,7 @@ async fn download(client: &Client, text: &str, window: Duration) -> Result<Measu
     Ok(Measurement {
         bytes_per_second: bytes as f64 / elapsed.as_secs_f64().max(0.001),
         bytes,
-        elapsed_ms: elapsed.as_millis().max(1) as u64,
+        elapsed_ms: wayrill_diagnostics::millis(elapsed).max(1),
     })
 }
 
@@ -224,7 +224,11 @@ mod tests {
     fn cancellation_interrupts_startup_and_small_pages_are_not_speed_results() {
         // A 64 KiB response passes the old total-byte minimum even if much of
         // it was already buffered when the measurement began.
-        let (port, peer) = server(vec![0; MIN_BYTES as usize], Duration::ZERO, Duration::ZERO);
+        let (port, peer) = server(
+            vec![0; usize::try_from(MIN_BYTES).unwrap()],
+            Duration::ZERO,
+            Duration::ZERO,
+        );
         assert!(test(
             port,
             "fixture",

@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(clippy::significant_drop_tightening)]
 
 #[path = "../../src/export.rs"]
 mod export;
+#[path = "../../../service/file_move.rs"]
+pub mod file_move;
 #[path = "../../../service/http_source_url.rs"]
 mod http_source_url;
 #[path = "../../src/installer_exit.rs"]
@@ -24,6 +27,10 @@ mod simulation;
 mod subscription_http;
 #[path = "../../src/vault.rs"]
 mod vault;
+#[path = "../../../service/win_size.rs"]
+mod win_size;
+#[path = "../../../service/winhttp.rs"]
+mod winhttp;
 
 use std::{
     path::PathBuf,
@@ -49,18 +56,6 @@ async fn task<T: Send + 'static>(
     })
     .await
     .map_err(|_| "The Pool storage task ended unexpectedly.")?
-}
-
-#[tauri::command]
-async fn export_json(
-    window: tauri::WebviewWindow,
-    name: String,
-    text: String,
-) -> Result<bool, String> {
-    let owner = window.hwnd().map_err(|_| "Cannot find the Pool window.")?.0 as usize;
-    tauri::async_runtime::spawn_blocking(move || export::save(owner, &name, &text))
-        .await
-        .map_err(|_| "Export task failed.")?
 }
 
 #[tauri::command]
@@ -174,7 +169,7 @@ fn main() {
             pool_windows_catalog,
             pool_describe_executable,
             picker::process_picker,
-            export_json,
+            export::export_json,
             pool_write,
             pool_folder,
             pool_inbox,

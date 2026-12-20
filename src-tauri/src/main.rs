@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(clippy::significant_drop_tightening)]
 
 use serde_json::Value;
 use std::sync::{
@@ -11,6 +12,8 @@ mod diagnostics;
 mod editor_memory;
 mod elevated_process;
 mod export;
+#[path = "../../service/file_move.rs"]
+pub mod file_move;
 #[path = "../../service/http_source_url.rs"]
 mod http_source_url;
 mod picker;
@@ -24,18 +27,8 @@ mod shutdown;
 mod startup;
 mod tray;
 mod vault;
-
-#[tauri::command]
-async fn export_json(
-    window: tauri::WebviewWindow,
-    name: String,
-    text: String,
-) -> Result<bool, String> {
-    let owner = window.hwnd().map_err(|_| "Cannot find the app window.")?.0 as usize;
-    tauri::async_runtime::spawn_blocking(move || export::save(owner, &name, &text))
-        .await
-        .map_err(|_| "Export task failed.")?
-}
+#[path = "../../service/win_size.rs"]
+mod win_size;
 
 use tauri::Manager;
 struct VaultLock {
@@ -213,6 +206,7 @@ fn service_events_start(app: tauri::AppHandle, worker: tauri::State<shutdown::Sh
                                     event_sequence.store(0, Ordering::SeqCst);
                                 }
                                 *last = next;
+                                drop(last);
                                 event_established.store(true, Ordering::SeqCst);
                                 wayrill_ipc::windows::refresh_environment();
                                 wayrill_ipc::windows::refresh_proxy_cache();
@@ -391,7 +385,7 @@ fn main() {
             protected_read,
             protected_write,
             protected_finish_restore,
-            export_json,
+            export::export_json,
             picker::process_picker,
             routing_source::routing_source_file,
             routing_source::routing_source_download,

@@ -11,7 +11,7 @@ pub(crate) fn performance() -> Option<PERFORMANCE_INFORMATION> {
     (unsafe {
         K32GetPerformanceInfo(
             &mut counters,
-            std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32,
+            crate::win_size::of::<PERFORMANCE_INFORMATION>(),
         )
     } != 0)
         .then_some(counters)

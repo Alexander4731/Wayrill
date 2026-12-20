@@ -34,7 +34,7 @@ static mut DLLS: VerifierDll = VerifierDll {
     thunks: ptr::null_mut(),
 };
 static mut PROVIDER: Provider = Provider {
-    size: mem::size_of::<Provider>() as u32,
+    size: crate::win_size::of::<Provider>(),
     dlls: &raw mut DLLS,
     load: changed,
     unload: changed,
@@ -67,9 +67,15 @@ const _: () = {
 fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
     // Resolve IANA names in the controller's adapter, outside the loader lock.
     // Startup reads only fixed-size native registry data; it loads no DLLs.
+    // SAFETY: The image path capacity counts UTF-16 units. Each registry query uses terminated
+    // names and the exact byte size of a writable buffer containing only integer fields.
     unsafe {
-        let mut image = vec![0; 32768];
-        let length = GetModuleFileNameW(ptr::null_mut(), image.as_mut_ptr(), image.len() as u32);
+        let mut image = crate::win_size::path_buffer();
+        let length = GetModuleFileNameW(
+            ptr::null_mut(),
+            image.as_mut_ptr(),
+            crate::win_size::PATH_CAPACITY,
+        );
         if length == 0 || length as usize >= image.len() {
             return None;
         }
@@ -78,7 +84,7 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
         ));
         let path = wide(&format!("Software\\Wayrill\\ApplicationTimezones\\{id}"));
         let mut data = [0u16; 384];
-        let mut size = mem::size_of_val(&data) as u32;
+        let mut size = crate::win_size::of_val(&data);
         if RegGetValueW(
             HKEY_CURRENT_USER,
             path.as_ptr(),
@@ -118,7 +124,7 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
             // All fields of the generated structure are integers or arrays of
             // integers. RegGetValueW can fill the aligned value directly.
             let mut value = DYNAMIC_TIME_ZONE_INFORMATION::default();
-            let expected_size = mem::size_of_val(&value) as u32;
+            let expected_size = crate::win_size::of_val(&value);
             let mut size = expected_size;
             if RegGetValueW(
                 HKEY_CURRENT_USER,
@@ -144,6 +150,7 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
             }
             return Some((value, revision, iana.into()));
         }
+        #[derive(Default)]
         #[repr(C)]
         struct Tzi {
             bias: i32,
@@ -152,8 +159,8 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
             standard: SYSTEMTIME,
             daylight: SYSTEMTIME,
         }
-        let mut tzi: Tzi = mem::zeroed();
-        let mut size = mem::size_of_val(&tzi) as u32;
+        let mut tzi = Tzi::default();
+        let mut size = crate::win_size::of_val(&tzi);
         if RegGetValueW(
             HKEY_LOCAL_MACHINE,
             wide(&format!(
@@ -170,12 +177,14 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
         {
             return None;
         }
-        let mut value: DYNAMIC_TIME_ZONE_INFORMATION = mem::zeroed();
-        value.Bias = tzi.bias;
-        value.StandardBias = tzi.standard_bias;
-        value.DaylightBias = tzi.daylight_bias;
-        value.StandardDate = tzi.standard;
-        value.DaylightDate = tzi.daylight;
+        let mut value = DYNAMIC_TIME_ZONE_INFORMATION {
+            Bias: tzi.bias,
+            StandardBias: tzi.standard_bias,
+            DaylightBias: tzi.daylight_bias,
+            StandardDate: tzi.standard,
+            DaylightDate: tzi.daylight,
+            ..Default::default()
+        };
         let encoded: Vec<u16> = key.encode_utf16().collect();
         if encoded.len() >= value.TimeZoneKeyName.len() {
             return None;
@@ -189,6 +198,9 @@ fn read_zone() -> Option<(DYNAMIC_TIME_ZONE_INFORMATION, u64, String)> {
 /// Invoked by the Windows loader with the Application Verifier provider ABI.
 #[no_mangle]
 pub unsafe extern "system" fn DllMain(_: HMODULE, reason: u32, reserved: *mut c_void) -> i32 {
+    // SAFETY: The loader serializes these accesses. Only the verifier notification supplies a
+    // writable provider slot. Its descriptor is static and environment strings live through the
+    // synchronous call.
     unsafe {
         if reason == 4 && !reserved.is_null() {
             VERIFIER = true;

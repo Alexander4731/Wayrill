@@ -33,21 +33,25 @@ fn error(code: &'static str, message: &str) -> RemoteError {
 }
 
 fn contain(child: &Child) -> Result<OwnedHandle> {
+    // SAFETY: Null attributes and name request an unnamed job with default security.
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw.is_null() {
         return Err(error("PROCESS", "Cannot contain the SSH helper."));
     }
     // Job handles can be moved between threads. Closing the sole owned handle
     // also terminates the console's WinSCP child, including on application exit.
+    // SAFETY: The newly created, non-null job handle is transferred exactly once.
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: The job and child own live handles. The information class, pointer and byte count
+    // describe the same initialized structure.
     if unsafe {
         SetInformationJobObject(
             raw,
             JobObjectExtendedLimitInformation,
             (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&info) as u32,
+            crate::win_size::of_val(&info),
         ) == 0
             || AssignProcessToJobObject(raw, child.as_raw_handle()) == 0
     } {

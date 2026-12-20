@@ -8,7 +8,7 @@ const LIMIT: usize = 200;
 #[derive(Deserialize)]
 pub(super) struct Catalog {
     #[serde(skip)]
-    pub version: u64,
+    version: u64,
     groups: Vec<Group>,
 }
 #[derive(Deserialize)]

@@ -3,23 +3,15 @@ use crate::remote::{RemoteError, Result};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
     },
 };
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    },
-    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
-    UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetSaveFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER, OFN_NOCHANGEDIR,
-        OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    },
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    CommDlgExtendedError, GetSaveFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
 const MAX_LIBRARY: usize = 8 * 1024 * 1024;
@@ -49,54 +41,11 @@ fn valid_library(text: &str) -> Result<()> {
     Ok(())
 }
 fn crypt(input: &[u8], protect: bool) -> Result<Vec<u8>> {
-    let source = CRYPT_INTEGER_BLOB {
-        cbData: input.len() as u32,
-        pbData: input.as_ptr().cast_mut(),
-    };
-    let mut output: CRYPT_INTEGER_BLOB = unsafe { std::mem::zeroed() };
-    let success = unsafe {
-        if protect {
-            CryptProtectData(
-                &source,
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptUnprotectData(
-                &source,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if success == 0 {
-        return Err(error(if protect {
-            "Windows could not protect the user library. The previous file was kept."
-        } else {
-            "Windows could not unlock the user library with this Windows account; the existing file was kept."
-        }));
-    }
-    let bytes = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
-    let result = bytes.to_vec();
-    // DPAPI owns this allocation; clear plaintext before releasing it.
-    for byte in bytes {
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
-    unsafe {
-        LocalFree(output.pbData.cast());
-    }
-    Ok(result)
-}
-fn wide(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+    crate::vault::dpapi::crypt(input, protect).map_err(|_| error(if protect {
+        "Windows could not protect the user library. The previous file was kept."
+    } else {
+        "Windows could not unlock the user library with this Windows account; the existing file was kept."
+    }))
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
@@ -117,17 +66,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if unsafe {
-            MoveFileExW(
-                wide(&temporary).as_ptr(),
-                wide(path).as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok::<(), std::io::Error>(())
+        crate::file_move::Publish::Replace.commit(&temporary, path)
     })();
     if result.is_err() && created {
         let _ = fs::remove_file(&temporary);
@@ -157,9 +96,7 @@ fn save_to(path: &Path, text: String) -> Result<()> {
     valid_library(&text)?;
     let mut plaintext = text.into_bytes();
     let encrypted = crypt(&plaintext, true);
-    for byte in &mut plaintext {
-        unsafe { std::ptr::write_volatile(byte, 0) };
-    }
+    crate::vault::dpapi::clear(&mut plaintext);
     let encrypted = encrypted?;
     fs::create_dir_all(
         path.parent()
@@ -198,24 +135,29 @@ pub fn export(filename: &str, text: &str, owner: usize) -> Result<bool> {
     }
     let _: serde_json::Value =
         serde_json::from_str(text).map_err(|_| error("Cannot export invalid JSON."))?;
-    let mut output = vec![0u16; 32768];
+    let mut output = crate::win_size::path_buffer();
     let initial: Vec<u16> = filename.encode_utf16().collect();
     output[..initial.len()].copy_from_slice(&initial);
     let filter: Vec<u16> = "JSON files (*.json)\0*.json\0\0".encode_utf16().collect();
     let extension: Vec<u16> = "json\0".encode_utf16().collect();
-    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    dialog.lStructSize = std::mem::size_of_val(&dialog) as u32;
-    dialog.hwndOwner = owner as _;
-    dialog.lpstrFile = output.as_mut_ptr();
-    dialog.nMaxFile = output.len() as u32;
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.lpstrDefExt = extension.as_ptr();
-    dialog.Flags = OFN_EXPLORER
-        | OFN_OVERWRITEPROMPT
-        | OFN_PATHMUSTEXIST
-        | OFN_NOCHANGEDIR
-        | OFN_DONTADDTORECENT;
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: crate::win_size::of::<OPENFILENAMEW>(),
+        hwndOwner: owner as _,
+        lpstrFile: output.as_mut_ptr(),
+        nMaxFile: crate::win_size::PATH_CAPACITY,
+        lpstrFilter: filter.as_ptr(),
+        lpstrDefExt: extension.as_ptr(),
+        Flags: OFN_EXPLORER
+            | OFN_OVERWRITEPROMPT
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    // SAFETY: The size and writable filename capacity match the dialog and buffer. All terminated
+    // strings and the double-NUL filter live through the modal call.
     if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
+        // SAFETY: This reads the calling thread’s error immediately after the failed dialog call.
         if unsafe { CommDlgExtendedError() } != 0 {
             return Err(error("The Save dialog could not be opened."));
         }

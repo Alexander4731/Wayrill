@@ -1,31 +1,13 @@
 use crate::{
-    native::wide,
     resources::{validate_url, MAX},
+    winhttp::Session,
 };
 use std::{
-    ptr,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use wayrill_protocol::{ApiError, Result};
-use windows_sys::Win32::Networking::WinHttp::*;
-struct Handle(*mut std::ffi::c_void);
-impl Handle {
-    fn checked(raw: *mut std::ffi::c_void) -> Result<Self> {
-        if raw.is_null() {
-            Err(failure("Windows could not open the resource connection."))
-        } else {
-            Ok(Self(raw))
-        }
-    }
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            WinHttpCloseHandle(self.0);
-        }
-    }
-}
+use windows_sys::Win32::Networking::WinHttp::WINHTTP_QUERY_LOCATION;
 fn failure(text: &str) -> ApiError {
     ApiError::new("RESOURCE_DOWNLOAD", text)
 }
@@ -38,135 +20,33 @@ fn redirect(current: &url::Url, text: &str) -> Result<url::Url> {
 pub fn fetch(text: &str, stop: &AtomicBool, proxy_port: Option<u16>) -> Result<Vec<u8>> {
     let mut url = validate_url(text)?;
     let deadline = Instant::now() + Duration::from_secs(180);
-    let proxy =
-        proxy_port.map(|port| wide(&format!("http=127.0.0.1:{port};https=127.0.0.1:{port}")));
-    let session = Handle::checked(unsafe {
-        WinHttpOpen(
-            wide(concat!("Wayrill/", env!("CARGO_PKG_VERSION"))).as_ptr(),
-            if proxy.is_some() {
-                WINHTTP_ACCESS_TYPE_NAMED_PROXY
-            } else {
-                WINHTTP_ACCESS_TYPE_NO_PROXY
-            },
-            proxy.as_ref().map_or(ptr::null(), |value| value.as_ptr()),
-            ptr::null(),
-            0,
-        )
-    })?;
-    if unsafe { WinHttpSetTimeouts(session.0, 10000, 10000, 10000, 10000) } == 0 {
-        return Err(failure("Cannot set resource download timeouts."));
-    }
+    let proxy = proxy_port.map(|port| format!("http=127.0.0.1:{port};https=127.0.0.1:{port}"));
+    let session = Session::open(
+        concat!("Wayrill/", env!("CARGO_PKG_VERSION")),
+        proxy.as_deref(),
+    )
+    .map_err(|_| failure("Windows could not open the resource connection."))?;
     for count in 0..=5 {
         if stop.load(Ordering::SeqCst) || Instant::now() > deadline {
             return Err(failure("Resource download canceled or timed out."));
         }
-        let connection = Handle::checked(unsafe {
-            WinHttpConnect(
-                session.0,
-                wide(url.host_str().unwrap()).as_ptr(),
-                url.port_or_known_default().unwrap(),
-                0,
+        let mut response = session
+            .get(
+                &url,
+                "Cache-Control: no-cache\r\nPragma: no-cache\r\n",
+                None,
             )
-        })?;
-        let path = format!(
-            "{}{}",
-            url.path(),
-            url.query().map(|q| format!("?{q}")).unwrap_or_default()
-        );
-        let request = Handle::checked(unsafe {
-            WinHttpOpenRequest(
-                connection.0,
-                wide("GET").as_ptr(),
-                wide(&path).as_ptr(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        })?;
-        // Resource URLs (including redirects) never carry ambient Windows
-        // credentials. Apply this to the request before any network I/O.
-        let disabled = WINHTTP_DISABLE_AUTHENTICATION;
-        if unsafe {
-            WinHttpSetOption(
-                request.0,
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                (&disabled as *const u32).cast(),
-                size_of::<u32>() as u32,
-            )
-        } == 0
-        {
-            return Err(failure(
-                "Cannot disable automatic Windows authentication for the resource URL.",
-            ));
-        }
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        if unsafe {
-            WinHttpSetOption(
-                request.0,
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                (&policy as *const u32).cast(),
-                4,
-            )
-        } == 0
-        {
-            return Err(failure("Cannot set resource redirect policy."));
-        }
-        let headers = wide("Cache-Control: no-cache\r\nPragma: no-cache\r\n");
-        if unsafe {
-            WinHttpSendRequest(
-                request.0,
-                headers.as_ptr(),
-                (headers.len() - 1) as u32,
-                ptr::null(),
-                0,
-                0,
-                0,
-            )
-        } == 0
-            || unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0
-        {
-            return Err(failure(
-                "Resource download failed. Check connectivity and certificate validity.",
-            ));
-        }
-        let mut status = 0u32;
-        let mut length = 4;
-        if unsafe {
-            WinHttpQueryHeaders(
-                request.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                ptr::null(),
-                (&mut status as *mut u32).cast(),
-                &mut length,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(failure("Cannot read resource response status."));
-        }
+            .map_err(|_| {
+                failure("Resource download failed. Check connectivity and certificate validity.")
+            })?;
+        let status = response.status;
         if [301, 302, 303, 307, 308].contains(&status) {
             if count == 5 {
                 return Err(failure("Too many resource redirects."));
             }
-            let mut location = vec![0u16; 8193];
-            let mut bytes = (location.len() * 2) as u32;
-            if unsafe {
-                WinHttpQueryHeaders(
-                    request.0,
-                    WINHTTP_QUERY_LOCATION,
-                    ptr::null(),
-                    location.as_mut_ptr().cast(),
-                    &mut bytes,
-                    ptr::null_mut(),
-                )
-            } == 0
-            {
-                return Err(failure("Missing or oversized resource redirect."));
-            }
-            let location =
-                String::from_utf16(&location[..(bytes as usize / 2).min(location.len())])
-                    .map_err(|_| failure("Invalid resource redirect."))?;
+            let location = response
+                .header(WINHTTP_QUERY_LOCATION, &mut vec![0; 8193])
+                .ok_or_else(|| failure("Missing or invalid resource redirect."))?;
             url = redirect(&url, location.trim_end_matches('\0'))?;
             continue;
         }
@@ -179,25 +59,16 @@ pub fn fetch(text: &str, stop: &AtomicBool, proxy_port: Option<u16>) -> Result<V
             if stop.load(Ordering::SeqCst) || Instant::now() > deadline {
                 return Err(failure("Resource download canceled or timed out."));
             }
-            let mut read = 0;
-            if unsafe {
-                WinHttpReadData(
-                    request.0,
-                    chunk.as_mut_ptr().cast(),
-                    chunk.len() as u32,
-                    &mut read,
-                )
-            } == 0
-            {
-                return Err(failure("Resource download was interrupted."));
-            }
+            let read = response
+                .read(&mut chunk)
+                .map_err(|_| failure("Resource download was interrupted."))?;
             if read == 0 {
                 break;
             }
-            if bytes.len() + read as usize > MAX {
+            if bytes.len() + read > MAX {
                 return Err(failure("Resource file exceeds 128 MiB."));
             }
-            bytes.extend_from_slice(&chunk[..read as usize]);
+            bytes.extend_from_slice(&chunk[..read]);
         }
         return Ok(bytes);
     }

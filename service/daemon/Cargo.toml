@@ -55,6 +55,8 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 unicode-segmentation = "1.13"
 prost = "0.14"
 ipnet = "2"
+getrandom = "0.4.4"
+socket2 = { version = "0.6.5", features = ["all"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 tonic-prost = "0.14"
 reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "native-tls", "socks"] }

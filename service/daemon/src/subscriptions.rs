@@ -12,10 +12,11 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
+pub(super) use wayrill_diagnostics::timestamp_ms as now;
 use wayrill_protocol::{params, ApiError, Result};
 pub(crate) use worker::helper as prepare_probe;
 
@@ -23,12 +24,6 @@ const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 const CHUNK: usize = 512 * 1024;
 fn staged_document(kind: &str) -> bool {
     matches!(kind, "source" | "outbound-tests")
-}
-pub(super) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 fn invalid(message: &str) -> ApiError {
     ApiError::new("SUBSCRIPTION_STATE", message)
@@ -266,6 +261,9 @@ struct State {
     source: Option<(String, String, Instant)>,
     outbound_test_source: Option<(String, String, Instant)>,
     library: Arc<Library>,
+    // Cloning the pair under the state lock binds every search to one version.
+    // Concurrent readers share the parse, without serializing their searches.
+    timezone_catalog: Arc<OnceLock<Result<timezone_choices::Catalog>>>,
     error: Option<ApiError>,
     statuses: BTreeMap<String, Status>,
     prepared_uploads: BTreeMap<String, Upload>,
@@ -282,7 +280,6 @@ struct State {
 #[derive(Clone)]
 pub struct Manager {
     state: Arc<Mutex<State>>,
-    timezone_catalog: Arc<Mutex<Option<timezone_choices::Catalog>>>,
     pub(crate) gate: crate::operation_gate::Gate,
     path: PathBuf,
     events: Arc<Events>,
@@ -370,6 +367,7 @@ impl Manager {
                 source: None,
                 outbound_test_source: None,
                 library: Arc::new(library),
+                timezone_catalog: Arc::default(),
                 error,
                 statuses: BTreeMap::new(),
                 prepared_uploads: BTreeMap::new(),
@@ -383,7 +381,6 @@ impl Manager {
                 pool_last_check: None,
                 pool_preview: None,
             })),
-            timezone_catalog: Arc::new(Mutex::new(None)),
             gate: crate::operation_gate::Gate::default(),
             path,
             events,
@@ -412,7 +409,12 @@ impl Manager {
         // the user disconnected. Wait for a readable, correctly owned vault.
         if let Ok(Some(library)) = Self::read_library(&owner, &self.path) {
             let mut state = self.state.lock().unwrap();
+            // Another reader may have recovered and published newer data during I/O.
+            if state.error.is_none() {
+                return;
+            }
             state.library = Arc::new(library);
+            state.timezone_catalog = Arc::default();
             state.error = None;
             self.notify(&state, "subscriptions.changed");
         }
@@ -432,29 +434,20 @@ impl Manager {
     pub(crate) fn timezone_choices(&self, input: Value) -> Result<Value> {
         let query: wayrill_protocol::companion::TimezoneChoices = params(input)?;
         query.validate()?;
-        let library = {
+        let (library, catalog) = {
             let state = self.state.lock().unwrap();
             if let Some(error) = &state.error {
                 return Err(error.clone());
             }
-            state.library.clone()
+            (state.library.clone(), state.timezone_catalog.clone())
         };
-        let mut cached = self.timezone_catalog.lock().unwrap();
-        if let Some(catalog) = cached
+        catalog
+            .get_or_init(|| {
+                timezone_choices::Catalog::parse(library.stash.as_deref(), library.version)
+            })
             .as_ref()
-            .filter(|catalog| catalog.version == library.version)
-        {
-            return Ok(catalog.search(&query));
-        }
-        let catalog = timezone_choices::Catalog::parse(library.stash.as_deref(), library.version)?;
-        let result = catalog.search(&query);
-        if cached
-            .as_ref()
-            .is_none_or(|previous| previous.version < catalog.version)
-        {
-            *cached = Some(catalog);
-        }
-        Ok(result)
+            .map(|catalog| catalog.search(&query))
+            .map_err(Clone::clone)
     }
     pub(crate) fn timezone_probe(
         &self,
@@ -985,13 +978,18 @@ impl Manager {
             }
         }
         vault::write(&self.path, &library)?;
+        let ids: BTreeSet<_> = library.catalog.iter().map(|g| g.id.clone()).collect();
         let mut state = self.state.lock().unwrap();
-        state.library = Arc::new(library);
-        let ids: BTreeSet<_> = state.library.catalog.iter().map(|g| g.id.clone()).collect();
+        let old_catalog = (state.library.version != library.version)
+            .then(|| std::mem::take(&mut state.timezone_catalog));
+        let old_library = std::mem::replace(&mut state.library, Arc::new(library));
         state
             .statuses
             .retain(|id, _| ids.contains(id) || id == "runtime");
         self.notify(&state, "subscriptions.changed");
+        // A large Stash can take longer to destroy than to publish.
+        drop(state);
+        drop((old_library, old_catalog));
         Ok(())
     }
     pub(crate) fn take_source(&self, token: &str) -> Result<String> {
@@ -1422,6 +1420,21 @@ mod tests {
             Events::new(),
         )
     }
+    #[test]
+    fn timezone_search_tracks_stash_replacements_while_old_readers_finish() {
+        let manager = manager();
+        let mut library = Library::empty("test-owner".into());
+        let old = manager.state.lock().unwrap().timezone_catalog.clone();
+        library.version = 1;
+        library.stash = Some(json!({"groups":[{"id":"g","name":"New","entries":[]}]}).to_string());
+        manager.commit(library).unwrap();
+        std::fs::remove_file(&manager.path).unwrap();
+        old.get_or_init(|| timezone_choices::Catalog::parse(None, 0));
+        let current = manager.timezone_choices(json!({})).unwrap();
+        assert_eq!(current["version"], 1);
+        assert_eq!(current["groups"][0]["name"], "New");
+    }
+
     #[test]
     fn an_unacknowledged_upload_start_can_be_aborted_without_holding_the_slot() {
         let manager = manager();

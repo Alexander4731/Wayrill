@@ -72,7 +72,7 @@ impl Events {
             .unwrap_or_default();
         Arc::new(Self {
             instance_id: format!("{}-{}", std::process::id(), started_at.as_nanos()),
-            started_at_ms: started_at.as_millis() as u64,
+            started_at_ms: wayrill_diagnostics::millis(started_at),
             routing: crate::routing_log::Log::default(),
             receipts: crate::operation_receipts::Receipts::default(),
             runtime_exit: tokio::sync::Notify::new(),
@@ -84,7 +84,7 @@ impl Events {
     /// Available without the kernel lock, including during slow native work.
     pub fn activity(&self) -> Value {
         let activity = self.activity.lock().unwrap();
-        serde_json::json!({"instanceId":self.instance_id,"lifecycle":activity.0,"nativeActivity":activity.1,"idleMs":activity.2.elapsed().as_millis() as u64})
+        serde_json::json!({"instanceId":self.instance_id,"lifecycle":activity.0,"nativeActivity":activity.1,"idleMs":wayrill_diagnostics::millis(activity.2.elapsed())})
     }
     pub fn publish(&self, kind: &str, payload: Value) {
         self.record(kind, payload, None);
@@ -101,6 +101,8 @@ impl Events {
     }
     fn record(&self, kind: &str, payload: Value, runtime: Option<Option<Value>>) {
         crate::diagnostics::event(kind, &payload);
+        // Both publishers queue delivery under the sequence lock so subscribers
+        // cannot receive a newer snapshot before an earlier event.
         let mut state = self.state.lock().unwrap();
         if kind == "runtime.activity"
             || (payload.get("core").is_some() && payload.get("lifecycle").is_some())
@@ -165,10 +167,7 @@ impl Events {
             api_version: API_VERSION,
             instance_id: self.instance_id.clone(),
             sequence,
-            timestamp_ms: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
+            timestamp_ms: wayrill_diagnostics::timestamp_ms(),
             kind: kind.into(),
             payload,
         })

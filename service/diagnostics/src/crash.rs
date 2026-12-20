@@ -31,7 +31,7 @@ pub fn save_crash(component: &str, details: Value, trace: &str) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let header = json!({
-        "timeMs":time.as_millis() as u64, "version":env!("CARGO_PKG_VERSION"),
+        "timeMs":super::millis(time), "version":env!("CARGO_PKG_VERSION"),
         "source":logger.stem, "pid":std::process::id(), "component":component,
         "details":details,
     });

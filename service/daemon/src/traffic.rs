@@ -9,12 +9,10 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
+pub use wayrill_diagnostics::timestamp_ms;
 use wayrill_protocol::{ApiError, Result};
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 const MIN_RATE_INTERVAL: Duration = Duration::from_secs(1);
@@ -145,21 +143,12 @@ impl Bridge {
         let address = listener
             .local_addr()
             .map_err(|e| ApiError::io("Read statistics socket", e))?;
-        let mut random = [0u8; 32];
-        if unsafe {
-            BCryptGenRandom(
-                std::ptr::null_mut(),
-                random.as_mut_ptr(),
-                random.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        } != 0
-        {
-            return Err(ApiError::new(
+        let random = crate::native::random_bytes::<32>().ok_or_else(|| {
+            ApiError::new(
                 "STATISTICS_UNAVAILABLE",
                 "Cannot generate the statistics bridge credential.",
-            ));
-        }
+            )
+        })?;
         let password = random
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -290,18 +279,14 @@ impl MetricsEndpoint {
         if pair != [5, 2] {
             return Err(invalid());
         }
-        let mut auth = vec![1, 7];
-        auth.extend_from_slice(b"wayrill");
-        auth.push(self.password.len() as u8);
-        auth.extend_from_slice(self.password.as_bytes());
+        let auth = crate::sockets::socks_auth("wayrill", &self.password)?;
         write_all(&mut stream, deadline, &auth)?;
         read_exact(&mut stream, deadline, &mut pair)?;
         if pair != [1, 0] {
             return Err(invalid());
         }
-        let host = METRICS_HOST.as_bytes();
-        let mut request = vec![5, 1, 0, 3, host.len() as u8];
-        request.extend_from_slice(host);
+        let mut request = vec![5, 1, 0];
+        crate::sockets::socks_domain(&mut request, METRICS_HOST)?;
         request.extend_from_slice(&80u16.to_be_bytes());
         write_all(&mut stream, deadline, &request)?;
         let mut header = [0; 4];
@@ -947,10 +932,10 @@ impl Traffic {
         self.history.push_back(Point {
             sample_id: self.sample_id,
             timestamp_ms: timestamp,
-            elapsed_ms: now.saturating_duration_since(self.started).as_millis() as u64,
+            elapsed_ms: wayrill_diagnostics::millis(now.saturating_duration_since(self.started)),
             interval_ms: interval
                 .filter(|_| upload_valid || download_valid)
-                .map(|d| d.as_millis() as u64),
+                .map(wayrill_diagnostics::millis),
             upload_per_second: seconds
                 .filter(|_| upload_valid)
                 .map(|s| delta.up as f64 / s),
@@ -1055,7 +1040,7 @@ impl Traffic {
             .map(|(scope, tag, row)| row.json(scope, tag, live));
         let mut snapshot = json!({
             "state":self.state,"generation":self.generation,"revision":self.revision,"counterEpoch":self.counter_epoch,
-            "sampleIntervalMs":SAMPLE_INTERVAL.as_millis() as u64,"sampleId":self.sample_id,"lastSample":point,
+            "sampleIntervalMs":wayrill_diagnostics::millis(SAMPLE_INTERVAL),"sampleId":self.sample_id,"lastSample":point,
             "uploadBytes":self.session.up.to_string(),"downloadBytes":self.session.down.to_string(),
             "accumulatedUploadBytes":self.accumulated.up.to_string(),"accumulatedDownloadBytes":self.accumulated.down.to_string(),
             "accumulatedSinceMs":self.accumulated_since_ms,
@@ -1141,13 +1126,6 @@ impl Traffic {
         json!({"generation":self.generation,"revision":self.revision,"counterEpoch":self.counter_epoch,"points":self.history})
     }
 }
-pub fn timestamp_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

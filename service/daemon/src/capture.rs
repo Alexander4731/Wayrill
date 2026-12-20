@@ -6,10 +6,7 @@ use std::{
     collections::HashSet,
     fs::File,
     io::{BufRead, BufReader, Write},
-    os::windows::{
-        io::{AsRawHandle, FromRawHandle},
-        process::CommandExt,
-    },
+    os::windows::{io::AsRawHandle, process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -400,6 +397,7 @@ impl Worker {
                 entry["sha256"].as_str().unwrap(),
             )?;
         }
+        let job = crate::native::limited_job(1, 512 * 1024 * 1024)?;
         let mut child = Command::new(root.join("wayrill-attribution.exe"))
             .current_dir(root)
             .creation_flags(0x08000000)
@@ -408,27 +406,12 @@ impl Worker {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| ApiError::io("Start attribution worker", e))?;
-        let job = unsafe { Handle(CreateJobObjectW(std::ptr::null(), std::ptr::null())) };
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-            | JOB_OBJECT_LIMIT_JOB_MEMORY;
-        limits.BasicLimitInformation.ActiveProcessLimit = 1;
-        limits.JobMemoryLimit = 512 * 1024 * 1024;
-        if job.0.is_null()
-            || unsafe {
-                SetInformationJobObject(
-                    job.0,
-                    JobObjectExtendedLimitInformation,
-                    &limits as *const _ as _,
-                    std::mem::size_of_val(&limits) as u32,
-                )
-            } == 0
-            || unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0
-        {
+        // SAFETY: Both the configured job and the newly spawned child own live handles.
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+            let error = crate::native::os_error("Contain attribution worker");
             let _ = child.kill();
             let _ = child.wait();
-            return Err(crate::native::os_error("Contain attribution worker"));
+            return Err(error);
         }
         crate::diagnostics::output(child.stderr.take().unwrap(), "attribution").inspect_err(
             |_| {
@@ -513,22 +496,16 @@ impl Worker {
     pub(crate) fn timezone_pipes(&mut self) -> Result<(File, File)> {
         use windows_sys::Win32::{
             Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS},
-            System::{Pipes::CreatePipe, Threading::GetCurrentProcess},
+            System::Threading::GetCurrentProcess,
         };
-        fn pipe() -> Result<(File, File)> {
-            let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
-            // Default security attributes create non-inheritable handles.
-            if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) } == 0 {
-                return Err(crate::native::os_error("Create timezone pipe"));
-            }
-            Ok(unsafe { (File::from_raw_handle(read), File::from_raw_handle(write)) })
-        }
-        let (child_read, parent_write) = pipe()?;
-        let (parent_read, child_write) = pipe()?;
+        let (child_read, parent_write) = crate::native::file_pipe()?;
+        let (parent_read, child_write) = crate::native::file_pipe()?;
         let duplicate = |file: &File| -> Result<usize> {
             let mut handle = std::ptr::null_mut();
             // Duplicate each end directly into this child only. A failed
             // handoff is handled by terminating the newly spawned child.
+            // SAFETY: File and child are borrowed for the call and handle receives an independent,
+            // child-local copy.
             if unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -810,6 +787,7 @@ impl Drop for Worker {
                 .flatten()
                 .and_then(|status| status.code()),
         );
+        // SAFETY: Worker owns this job and retains its handle through termination.
         if unsafe { TerminateJobObject(self.job.0, 0) } == 0 {
             let _ = self.child.kill();
         }

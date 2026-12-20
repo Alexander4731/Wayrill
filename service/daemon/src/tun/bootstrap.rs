@@ -4,9 +4,11 @@ use super::invalid;
 use crate::native::{self, Handle};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::IpAddr,
     ptr,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use wayrill_protocol::{ApiError, Result};
@@ -79,6 +81,7 @@ struct Winsock;
 impl Winsock {
     fn start() -> Result<Self> {
         let mut data = WSADATA::default();
+        // SAFETY: Winsock receives a writable WSADATA for the requested 2.2 ABI.
         let code = unsafe { WSAStartup(0x202, &mut data) };
         if code != 0 {
             return Err(ApiError::io(
@@ -91,73 +94,89 @@ impl Winsock {
 }
 impl Drop for Winsock {
     fn drop(&mut self) {
+        // SAFETY: The guard balances exactly one successful startup after all its queries drop.
         unsafe {
             WSACleanup();
         }
     }
 }
 
-// Boxed storage is stable for the entire pending operation, including cleanup.
-struct Query {
+// Winsock may keep these addresses until it signals the event. The query
+// itself can move as the pending list grows or shrinks.
+struct QueryIo {
     name: Vec<u16>,
     hints: ADDRINFOEXW,
-    overlapped: OVERLAPPED,
+    overlapped: Cell<OVERLAPPED>,
     event: Handle,
+    result: Cell<*mut ADDRINFOEXW>,
+}
+struct Query {
+    io: Rc<QueryIo>,
     cancel: HANDLE,
-    result: *mut ADDRINFOEXW,
     pending: bool,
 }
 impl Query {
-    fn start(name: &str) -> Result<Box<Self>> {
+    fn start(name: &str) -> Result<Self> {
+        // SAFETY: Null security and name request a new unnamed manual-reset event owned by Handle.
         let event = Handle(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) });
         if event.0.is_null() {
             return Err(native::os_error("Create TUN bootstrap event"));
         }
-        let mut query = Box::new(Self {
+        let io = Rc::new(QueryIo {
             name: native::wide(name),
-            hints: ADDRINFOEXW::default(),
-            overlapped: OVERLAPPED {
-                hEvent: event.0,
+            hints: ADDRINFOEXW {
+                ai_family: AF_UNSPEC as i32,
+                ai_socktype: SOCK_STREAM,
                 ..Default::default()
             },
+            overlapped: Cell::new(OVERLAPPED {
+                hEvent: event.0,
+                ..Default::default()
+            }),
             event,
-            cancel: ptr::null_mut(),
-            result: ptr::null_mut(),
-            pending: false,
+            result: Cell::new(ptr::null_mut()),
         });
-        query.hints.ai_family = AF_UNSPEC as i32;
-        query.hints.ai_socktype = SOCK_STREAM;
+        let mut cancel = ptr::null_mut();
+        // SAFETY: The allocation keeps all asynchronous buffers stable, and only this
+        // thread touches the Rc. The token is returned during the call. We read the
+        // cells only after completion and drain pending work on drop.
         let code = unsafe {
             GetAddrInfoExW(
-                query.name.as_ptr(),
+                io.name.as_ptr(),
                 ptr::null(),
                 NS_DNS,
                 ptr::null(),
-                &query.hints,
-                &mut query.result,
+                &io.hints,
+                io.result.as_ptr(),
                 ptr::null(),
-                &query.overlapped,
+                io.overlapped.as_ptr(),
                 None,
-                &mut query.cancel,
+                &mut cancel,
             )
         };
-        query.pending = code == WSA_IO_PENDING;
+        let query = Self {
+            io,
+            cancel,
+            pending: code == WSA_IO_PENDING,
+        };
         if code != 0 && !query.pending {
             return Err(unavailable(format!("Cannot resolve server '{name}' before TUN activation ({code}). Supply its bootstrap IP in DNS hosts.")));
         }
         Ok(query)
     }
-    fn ready(&mut self) -> Result<bool> {
+    fn ready(&mut self, name: &str) -> Result<bool> {
         if !self.pending {
             return Ok(true);
         }
-        match unsafe { WaitForSingleObject(self.event.0, 0) } {
+        // SAFETY: The query owns the event until completion, including this nonblocking wait.
+        match unsafe { WaitForSingleObject(self.io.event.0, 0) } {
             WAIT_TIMEOUT => Ok(false),
             WAIT_OBJECT_0 => {
                 self.pending = false;
-                let code = unsafe { GetAddrInfoExOverlappedResult(&self.overlapped) };
+                // SAFETY: The event signalled completion for this exact OVERLAPPED.
+                let code = unsafe { GetAddrInfoExOverlappedResult(self.io.overlapped.as_ptr()) };
                 if code != 0 {
-                    return Err(unavailable(format!("Cannot resolve server '{}' before TUN activation ({code}). Supply its bootstrap IP in DNS hosts.", String::from_utf16_lossy(&self.name[..self.name.len()-1]))));
+                    return Err(unavailable(format!("Cannot resolve server '{name}' before TUN activation ({code}). Supply its bootstrap IP in DNS hosts.")));
                 }
                 Ok(true)
             }
@@ -166,28 +185,21 @@ impl Query {
     }
     fn ips(&self) -> Vec<String> {
         let mut ips = BTreeSet::new();
-        let mut row = self.result;
+        if self.pending {
+            return Vec::new();
+        }
+        let mut row = self.io.result.get();
         while !row.is_null() {
-            // Windows provides the linked list; it is read only after completion.
+            // SAFETY: The completed result owns the linked rows and their address
+            // buffers. FreeAddrInfoExW runs only after this traversal.
             unsafe {
                 let address = &*row;
-                if !address.ai_addr.is_null() {
-                    if address.ai_family == AF_INET as i32
-                        && address.ai_addrlen >= std::mem::size_of::<SOCKADDR_IN>()
-                    {
-                        ips.insert(IpAddr::V4(Ipv4Addr::from(
-                            (*address.ai_addr.cast::<SOCKADDR_IN>())
-                                .sin_addr
-                                .S_un
-                                .S_addr
-                                .to_ne_bytes(),
-                        )));
-                    } else if address.ai_family == AF_INET6 as i32
-                        && address.ai_addrlen >= std::mem::size_of::<SOCKADDR_IN6>()
-                    {
-                        ips.insert(IpAddr::V6(Ipv6Addr::from(
-                            (*address.ai_addr.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte,
-                        )));
+                if let Ok(len) = i32::try_from(address.ai_addrlen) {
+                    if let Some(ip) = super::inventory::socket_ip(SOCKET_ADDRESS {
+                        lpSockaddr: address.ai_addr,
+                        iSockaddrLength: len,
+                    }) {
+                        ips.insert(ip);
                     }
                 }
                 row = address.ai_next;
@@ -198,15 +210,23 @@ impl Query {
 }
 impl Drop for Query {
     fn drop(&mut self) {
+        // SAFETY: The pending query owns the cancellation token and event. A completed non-null
+        // list is released exactly once by its matching Winsock API.
         unsafe {
             if self.pending {
                 GetAddrInfoExCancel(&self.cancel);
                 // Cancellation completes asynchronously. Keep all buffers and
                 // the event alive until Windows has stopped using them.
-                WaitForSingleObject(self.event.0, INFINITE);
+                if WaitForSingleObject(self.io.event.0, INFINITE) != WAIT_OBJECT_0 {
+                    // A failed wait cannot prove Windows stopped writing. Retain
+                    // the allocation and event rather than risk a use-after-free.
+                    std::mem::forget(Rc::clone(&self.io));
+                    return;
+                }
             }
-            if !self.result.is_null() {
-                FreeAddrInfoExW(self.result);
+            let result = self.io.result.get();
+            if !result.is_null() {
+                FreeAddrInfoExW(result);
             }
         }
     }
@@ -237,7 +257,8 @@ fn resolve(names: BTreeSet<String>, budget: Duration) -> Result<BTreeMap<String,
         let before = pending.len();
         let mut index = 0;
         while index < pending.len() {
-            if pending[index].1.ready()? {
+            let (name, query) = &mut pending[index];
+            if query.ready(name)? {
                 let (name, query) = pending.swap_remove(index);
                 let ips = query.ips();
                 if ips.is_empty() {
@@ -254,14 +275,16 @@ fn resolve(names: BTreeSet<String>, budget: Duration) -> Result<BTreeMap<String,
             continue;
         }
         if !pending.is_empty() {
-            let events: Vec<_> = pending.iter().map(|(_, query)| query.event.0).collect();
-            let wait = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u32::MAX as u128) as u32;
-            if unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, wait) }
-                == WAIT_FAILED
-            {
+            let events: Vec<_> = pending.iter().map(|(_, query)| query.io.event.0).collect();
+            let count = u32::try_from(events.len()).expect("bounded concurrent DNS queries");
+            // DWORD::MAX means INFINITE. Recheck even a distant deadline.
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait = u32::try_from(remaining.as_millis())
+                .unwrap_or(u32::MAX)
+                .clamp(1, u32::MAX - 1);
+            // SAFETY: The nonempty batch has at most CONCURRENT distinct handles. Their queries and
+            // the array live through the wait.
+            if unsafe { WaitForMultipleObjects(count, events.as_ptr(), 0, wait) } == WAIT_FAILED {
                 return Err(native::os_error("Wait for TUN bootstrap queries"));
             }
         }

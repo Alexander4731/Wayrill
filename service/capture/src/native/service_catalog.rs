@@ -41,7 +41,7 @@ pub fn read() -> Result<Vec<ServiceInfo>> {
                 SERVICE_WIN32,
                 SERVICE_STATE_ALL,
                 buffer.as_mut_ptr(),
-                PAGE_BYTES as u32,
+                PAGE_BYTES,
                 &mut needed,
                 &mut returned,
                 resume,
@@ -62,19 +62,19 @@ pub fn read() -> Result<Vec<ServiceInfo>> {
 
 // EnumServicesStatusExW accepts at most 256 KiB. ERROR_MORE_DATA returns a
 // populated page and a continuation token, not a request to restart/grow it.
-const PAGE_BYTES: usize = 256 * 1024;
+const PAGE_BYTES: u32 = 256 * 1024;
 fn read_pages(
     mut query: impl FnMut(&mut NativeBuffer, &mut u32) -> Result<(u32, bool)>,
 ) -> Result<Vec<ServiceInfo>> {
-    let mut buffer = NativeBuffer::new(PAGE_BYTES);
+    let mut buffer = NativeBuffer::new(PAGE_BYTES as usize);
     let mut result = Vec::new();
     let mut resume = 0;
     let mut total = 0;
     loop {
         let before = resume;
         let (returned, more) = query(&mut buffer, &mut resume)?;
-        let row_size = std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>();
-        if returned as usize > PAGE_BYTES / row_size || total + returned as usize > 65536 {
+        let row_size = super::struct_size::<ENUM_SERVICE_STATUS_PROCESSW>();
+        if returned > PAGE_BYTES / row_size || total + returned as usize > 65536 {
             return Err(Error::invalid("Invalid Windows service inventory length."));
         }
         total += returned as usize;
@@ -179,7 +179,7 @@ mod tests {
             );
             *resume += 1;
             Ok((
-                (PAGE_BYTES / std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>()) as u32,
+                PAGE_BYTES / crate::native::struct_size::<ENUM_SERVICE_STATUS_PROCESSW>(),
                 true,
             ))
         })

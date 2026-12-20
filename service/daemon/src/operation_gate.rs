@@ -21,16 +21,16 @@ struct Inner {
     state: Mutex<State>,
     wake: Condvar,
 }
-pub(crate) struct Foreground(Gate);
+pub(crate) struct Foreground(Arc<Inner>);
 pub(crate) struct Background {
-    gate: Gate,
+    inner: Arc<Inner>,
     pub(crate) stop: Arc<AtomicBool>,
 }
 impl Gate {
     pub(crate) fn foreground(&self, shutdown: &AtomicBool) -> Result<Foreground> {
         let mut state = self.0.state.lock().unwrap();
         state.foreground += 1;
-        let reservation = Foreground(self.clone());
+        let reservation = Foreground(self.0.clone());
         if let Some(stop) = &state.background {
             stop.store(true, Ordering::Release);
         }
@@ -59,22 +59,21 @@ impl Gate {
         let stop = Arc::new(AtomicBool::new(false));
         state.background = Some(stop.clone());
         Some(Background {
-            gate: self.clone(),
+            inner: self.0.clone(),
             stop,
         })
     }
 }
 impl Drop for Foreground {
     fn drop(&mut self) {
-        let mut state = self.0 .0.state.lock().unwrap();
-        state.foreground -= 1;
-        self.0 .0.wake.notify_all();
+        self.0.state.lock().unwrap().foreground -= 1;
+        self.0.wake.notify_all();
     }
 }
 impl Drop for Background {
     fn drop(&mut self) {
-        self.gate.0.state.lock().unwrap().background = None;
-        self.gate.0.wake.notify_all();
+        self.inner.state.lock().unwrap().background = None;
+        self.inner.wake.notify_all();
     }
 }
 

@@ -23,7 +23,7 @@ use windows_sys::Win32::{
         SystemInformation::GetWindowsDirectoryW,
         Threading::{
             GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
         },
     },
 };
@@ -105,7 +105,7 @@ fn times(handle: &OwnedHandle) -> Result<(i64, i64)> {
 fn sequence_number(handle: &OwnedHandle) -> u64 {
     let mut sequence = 0u64;
     let mut written = 0;
-    let size = std::mem::size_of_val(&sequence) as u32;
+    let size = super::struct_size::<u64>();
     // SAFETY: the live query handle and fixed-size ULONG64 output are valid for
     // the call. Unsupported classes and failed queries leave the sequence unknown.
     let status = unsafe {
@@ -123,10 +123,12 @@ fn sequence_number(handle: &OwnedHandle) -> u64 {
         0
     }
 }
+const PATH_CAPACITY: u32 = 32768;
+
 fn image_path(handle: &OwnedHandle, buffer: &mut Vec<u16>) -> Option<String> {
     // Reuse one bounded native-query allocation across the process inventory.
-    buffer.resize(32768, 0);
-    let mut length = buffer.len() as u32;
+    buffer.resize(PATH_CAPACITY as usize, 0);
+    let mut length = PATH_CAPACITY;
     // SAFETY: the owned process handle stays alive and the writable array has
     // exactly the capacity communicated to QueryFullProcessImageNameW.
     if unsafe {
@@ -165,25 +167,37 @@ pub fn family_from_full_name(full_name: &str) -> Option<String> {
     }
     Some(read_wide(&family))
 }
+
+enum ProcessAccess {
+    Identity,
+    TrackExit,
+}
+
+fn open_process(pid: u32, access: ProcessAccess) -> Result<OwnedHandle> {
+    let rights = match access {
+        ProcessAccess::Identity => PROCESS_QUERY_LIMITED_INFORMATION,
+        ProcessAccess::TrackExit => PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: OpenProcess takes a numeric PID and returns a new, non-inheritable
+    // handle. Adopt it once and report a failed open before querying identity.
+    owned_handle(unsafe { OpenProcess(rights, 0, pid) })
+}
+
 pub fn read_key(pid: u32) -> Option<ProcessKey> {
-    // SAFETY: OpenProcess accepts a numeric PID and returns a new owned handle.
-    let handle =
-        owned_handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).ok()?;
+    let handle = open_process(pid, ProcessAccess::Identity).ok()?;
     Some(ProcessKey {
         pid,
         started: times(&handle).ok()?.0,
     })
 }
 pub fn process_name(pid: u32) -> Option<String> {
-    // SAFETY: query-only handle on the numeric observed process ID.
-    let handle =
-        owned_handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).ok()?;
+    let handle = open_process(pid, ProcessAccess::Identity).ok()?;
     image_path(&handle, &mut Vec::new()).map(|path| text::stem(&path).to_owned())
 }
 pub fn windows_directory() -> Result<String> {
-    let mut buffer = vec![0; 32768];
+    let mut buffer = vec![0; PATH_CAPACITY as usize];
     // SAFETY: writable array has the exact capacity passed to Windows.
-    let length = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    let length = unsafe { GetWindowsDirectoryW(buffer.as_mut_ptr(), PATH_CAPACITY) };
     if length == 0 || length as usize >= buffer.len() {
         return Err(win32());
     }
@@ -215,13 +229,12 @@ pub fn normalize_image(image: &str) -> Option<String> {
     if !text::starts_with(&image, "\\Device\\") {
         return None;
     }
-    let mut target = vec![0u16; 32768];
+    let mut target = vec![0u16; PATH_CAPACITY as usize];
     for letter in b'A'..=b'Z' {
         let name = [u16::from(letter), u16::from(b':'), 0];
         // SAFETY: name is a two-character drive plus NUL; output is writable for
         // the stated WCHAR count and is not retained by QueryDosDeviceW.
-        if unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), target.len() as u32) } == 0
-        {
+        if unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), PATH_CAPACITY) } == 0 {
             continue;
         }
         let target = read_wide(&target);
@@ -242,11 +255,7 @@ impl ProcessSnapshot {
         let handle = match self.processes.get(&pid) {
             Some(tracked) => &tracked.handle,
             None => {
-                // SAFETY: fixed query-only/SYNCHRONIZE rights on a process ID.
-                opened = owned_handle(unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid)
-                })
-                .ok()?;
+                opened = open_process(pid, ProcessAccess::TrackExit).ok()?;
                 &opened
             }
         };
@@ -317,7 +326,7 @@ impl ProcessSnapshot {
         // immediately; no foreign handles are closed or changed.
         let snapshot = owned_handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
         let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            dwSize: super::struct_size::<PROCESSENTRY32W>(),
             ..Default::default()
         };
         // SAFETY: entry has the documented dwSize and lives through each call.
@@ -331,11 +340,7 @@ impl ProcessSnapshot {
             }
             present.insert(pid);
             if pid > 4 && !self.processes.contains_key(&pid) {
-                // SAFETY: fixed query-only/SYNCHRONIZE rights on the observed PID.
-                let handle = owned_handle(unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid)
-                });
-                if let Ok(handle) = handle {
+                if let Ok(handle) = open_process(pid, ProcessAccess::TrackExit) {
                     if let Ok((started, _)) = times(&handle) {
                         if started <= snapshot_time {
                             let path = image_path(&handle, &mut self.image_buffer);
@@ -390,11 +395,7 @@ mod tests {
     #[test]
     fn incomplete_live_metadata_is_retried_without_reopening_the_process() {
         let pid = std::process::id();
-        // SAFETY: query/synchronize rights on our own process; immediately owned.
-        let handle = owned_handle(unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | 0x100000, 0, pid)
-        })
-        .unwrap();
+        let handle = open_process(pid, ProcessAccess::TrackExit).unwrap();
         let started = times(&handle).unwrap().0;
         let mut snapshot = ProcessSnapshot::default();
         snapshot.processes.insert(

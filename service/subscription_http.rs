@@ -2,7 +2,6 @@
 pub use crate::http_source_url::validate_http_source as validate_url;
 use std::{
     collections::BTreeMap,
-    ptr,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::Networking::WinHttp::*;
@@ -37,28 +36,8 @@ pub fn validate_headers(headers: &BTreeMap<String, String>, agent: &str) -> Resu
     }
     Ok(())
 }
-struct Handle(*mut std::ffi::c_void);
-impl Handle {
-    fn checked(raw: *mut std::ffi::c_void) -> Result<Self, String> {
-        if raw.is_null() {
-            Err("Windows could not open the subscription connection.".into())
-        } else {
-            Ok(Self(raw))
-        }
-    }
-}
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe {
-            WinHttpCloseHandle(self.0);
-        }
-    }
-}
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
-}
-fn download_error() -> String {
-    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
+fn download_error(error: std::io::Error) -> String {
+    let code = error.raw_os_error().unwrap_or(0) as u32;
     match code {
         ERROR_WINHTTP_TIMEOUT => "Subscription request timed out.".into(),
         ERROR_WINHTTP_NAME_NOT_RESOLVED => "Cannot resolve the subscription server.".into(),
@@ -77,23 +56,8 @@ pub struct Fetched {
     pub etag: Option<String>,
 }
 
-fn response_etag(request: &Handle) -> Option<String> {
-    let mut buf = [0u16; 256];
-    let mut size = std::mem::size_of_val(&buf) as u32;
-    if unsafe {
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_ETAG,
-            ptr::null(),
-            buf.as_mut_ptr().cast(),
-            &mut size,
-            ptr::null_mut(),
-        )
-    } == 0
-    {
-        return None;
-    }
-    let tag = String::from_utf16(buf.get(..size as usize / 2)?).ok()?;
+fn response_etag(response: &crate::winhttp::Response<'_>) -> Option<String> {
+    let tag = response.header(WINHTTP_QUERY_ETAG, &mut [0; 256])?;
     let opaque = tag.strip_prefix('"')?.strip_suffix('"')?;
     opaque
         .bytes()
@@ -111,132 +75,27 @@ pub fn fetch_with_policy(
 ) -> Result<Fetched, String> {
     let url = validate_url(text, allow_http)?;
     validate_headers(headers, agent)?;
-    let proxy = proxy_port.map(|p| wide(&format!("127.0.0.1:{p}")));
-    let session = Handle::checked(unsafe {
-        WinHttpOpen(
-            wide(if agent.is_empty() {
-                concat!("Wayrill/", env!("CARGO_PKG_VERSION"))
-            } else {
-                agent
-            })
-            .as_ptr(),
-            if proxy.is_some() {
-                WINHTTP_ACCESS_TYPE_NAMED_PROXY
-            } else {
-                WINHTTP_ACCESS_TYPE_NO_PROXY
-            },
-            proxy.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            ptr::null(),
-            0,
-        )
-    })?;
-    if unsafe { WinHttpSetTimeouts(session.0, 10000, 10000, 10000, 10000) } == 0 {
-        return Err("Cannot set subscription timeouts.".into());
-    }
-    let connection = Handle::checked(unsafe {
-        WinHttpConnect(
-            session.0,
-            wide(url.host_str().unwrap()).as_ptr(),
-            url.port_or_known_default().unwrap(),
-            0,
-        )
-    })?;
-    let path = format!(
-        "{}{}",
-        url.path(),
-        url.query().map(|q| format!("?{q}")).unwrap_or_default()
-    );
-    let request = Handle::checked(unsafe {
-        WinHttpOpenRequest(
-            connection.0,
-            wide("GET").as_ptr(),
-            wide(&path).as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            if url.scheme() == "https" {
-                WINHTTP_FLAG_SECURE
-            } else {
-                0
-            },
-        )
-    })?;
-    // WinHTTP otherwise returns compressed bytes unchanged. Negotiate gzip;
-    // the read loop below limits the decompressed body.
-    let decompression = WINHTTP_DECOMPRESSION_FLAG_GZIP;
-    if unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_DECOMPRESSION,
-            (&decompression as *const u32).cast(),
-            std::mem::size_of_val(&decompression) as u32,
-        )
-    } == 0
-    {
-        return Err("Cannot enable subscription response decompression.".into());
-    }
-    // Refuse redirects rather than send subscription authorization to another origin.
-    let redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    if unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            (&redirects as *const u32).cast(),
-            4,
-        )
-    } == 0
-    {
-        return Err("Cannot set subscription redirect policy.".into());
-    }
-    if pool {
-        let policy = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-        if unsafe {
-            WinHttpSetOption(
-                request.0,
-                WINHTTP_OPTION_AUTOLOGON_POLICY,
-                (&policy as *const u32).cast(),
-                4,
-            )
-        } == 0
-        {
-            return Err("Cannot disable automatic Windows authentication for the Pool URL.".into());
-        }
-    }
+    use crate::winhttp::{Session, Subscription};
+    let proxy = proxy_port.map(|p| format!("127.0.0.1:{p}"));
+    let agent = if agent.is_empty() {
+        concat!("Wayrill/", env!("CARGO_PKG_VERSION"))
+    } else {
+        agent
+    };
+    let session = Session::open(agent, proxy.as_deref()).map_err(download_error)?;
+    let policy = if pool {
+        Subscription::Pool
+    } else {
+        Subscription::Regular
+    };
     let header_text = headers
         .iter()
         .map(|(k, v)| format!("{k}: {v}\r\n"))
         .collect::<String>();
-    let header_wide = wide(&header_text);
-    if unsafe {
-        WinHttpSendRequest(
-            request.0,
-            header_wide.as_ptr(),
-            (header_wide.len() - 1) as u32,
-            ptr::null(),
-            0,
-            0,
-            0,
-        )
-    } == 0
-        || unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) } == 0
-    {
-        return Err(download_error());
-    }
-    let mut status = 0u32;
-    let mut length = 4u32;
-    if unsafe {
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            ptr::null(),
-            (&mut status as *mut u32).cast(),
-            &mut length,
-            ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err("Cannot read subscription response status.".into());
-    }
+    let mut response = session
+        .get(&url, &header_text, Some(policy))
+        .map_err(download_error)?;
+    let status = response.status;
     if pool && status == 304 && headers.contains_key("If-None-Match") {
         return Ok(Fetched {
             text: None,
@@ -258,18 +117,7 @@ pub fn fetch_with_policy(
         if Instant::now() > deadline {
             return Err("Subscription download timed out.".into());
         }
-        let mut read = 0u32;
-        if unsafe {
-            WinHttpReadData(
-                request.0,
-                chunk.as_mut_ptr().cast(),
-                chunk.len() as u32,
-                &mut read,
-            )
-        } == 0
-        {
-            return Err(download_error());
-        }
+        let read = response.read(&mut chunk).map_err(download_error)?;
         if read == 0 {
             break;
         }
@@ -278,13 +126,13 @@ pub fn fetch_with_policy(
         } else {
             MAX
         };
-        if bytes.len() + read as usize > limit {
+        if bytes.len() + read > limit {
             return Err("Subscription exceeds 32 MiB.".into());
         }
-        bytes.extend_from_slice(&chunk[..read as usize]);
+        bytes.extend_from_slice(&chunk[..read]);
     }
     Ok(Fetched {
-        etag: pool.then(|| response_etag(&request)).flatten(),
+        etag: pool.then(|| response_etag(&response)).flatten(),
         text: Some(String::from_utf8(bytes).map_err(|_| "Subscription is not UTF-8 text.")?),
     })
 }

@@ -120,6 +120,8 @@ pub fn helper() -> Result<Value> {
     if request.scope == Scope::Machine {
         // Machine settings are never sent through the unprivileged owner helper.
         let mut token = ptr::null_mut();
+        // SAFETY: The process pseudo-handle is valid and token is a writable handle slot. Success
+        // transfers ownership to Handle.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(os_error("Read proxy helper identity"));
         }
@@ -132,6 +134,7 @@ pub fn helper() -> Result<Value> {
         }
     }
     if request.operation == "refresh" {
+        // SAFETY: These session-wide WinINet notifications take no input buffer.
         unsafe {
             for option in [
                 INTERNET_OPTION_SETTINGS_CHANGED,
@@ -192,7 +195,8 @@ const POLICY_PATH: &str =
 const POLICY_NAME: &str = "ProxySettingsPerUser";
 fn read_policy() -> Result<Option<u32>> {
     let mut policy = 0u32;
-    let mut bytes = std::mem::size_of_val(&policy) as u32;
+    let mut bytes = crate::win_size::of_val(&policy);
+    // SAFETY: Both names are terminated and the DWORD-only query is bounded by the size of policy.
     let code = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -221,6 +225,7 @@ fn active_scope() -> Result<Scope> {
 struct PolicyKey(HKEY);
 impl Drop for PolicyKey {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns one opened registry key, released only by its destructor.
         unsafe {
             RegCloseKey(self.0);
         }
@@ -236,6 +241,7 @@ fn replace_policy(expected: Option<u32>, next: Option<u32>) -> Result<()> {
         ));
     }
     let mut key = ptr::null_mut();
+    // SAFETY: The fixed subkey name is terminated and key receives the opened handle.
     let code = unsafe {
         RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -262,6 +268,8 @@ fn replace_policy(expected: Option<u32>, next: Option<u32>) -> Result<()> {
             "Windows proxy scope changed; refresh before switching.",
         ));
     }
+    // SAFETY: The policy key remains open. The setter borrows exactly one DWORD and both calls get
+    // a terminated name.
     let code = unsafe {
         match next {
             Some(value) => RegSetValueExW(
@@ -270,7 +278,7 @@ fn replace_policy(expected: Option<u32>, next: Option<u32>) -> Result<()> {
                 0,
                 REG_DWORD,
                 (&value as *const u32).cast(),
-                std::mem::size_of_val(&value) as u32,
+                crate::win_size::of_val(&value),
             ),
             None => RegDeleteValueW(key.0, wide(POLICY_NAME).as_ptr()),
         }
@@ -286,30 +294,34 @@ fn replace_policy(expected: Option<u32>, next: Option<u32>) -> Result<()> {
 fn ensure_scope(expected: Scope) -> Result<()> {
     check_scope(active_scope()?, expected)
 }
+fn lan_options(flags: u32) -> [INTERNET_PER_CONN_OPTIONW; 4] {
+    [
+        flags,
+        INTERNET_PER_CONN_PROXY_SERVER,
+        INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_AUTOCONFIG_URL,
+    ]
+    .map(|id| INTERNET_PER_CONN_OPTIONW {
+        dwOption: id,
+        ..Default::default()
+    })
+}
+
 fn query(scope: Scope) -> Result<ProxySettings> {
     ensure_scope(scope)?;
+    // Read the configured UI flags. Discovery results can differ.
+    let mut options = lan_options(INTERNET_PER_CONN_FLAGS_UI);
+    // SAFETY: The four options stay live through the query. Their IDs select
+    // a DWORD followed by three strings, each released once with GlobalFree.
     unsafe {
-        let mut options: [INTERNET_PER_CONN_OPTIONW; 4] = std::mem::zeroed();
-        for (i, id) in [
-            // Read the configured UI flags; discovery results can differ.
-            INTERNET_PER_CONN_FLAGS_UI,
-            INTERNET_PER_CONN_PROXY_SERVER,
-            INTERNET_PER_CONN_PROXY_BYPASS,
-            INTERNET_PER_CONN_AUTOCONFIG_URL,
-        ]
-        .iter()
-        .enumerate()
-        {
-            options[i].dwOption = *id;
-        }
         let mut list = INTERNET_PER_CONN_OPTION_LISTW {
-            dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            dwSize: crate::win_size::of::<INTERNET_PER_CONN_OPTION_LISTW>(),
             pszConnection: ptr::null_mut(),
             dwOptionCount: 4,
             dwOptionError: 0,
             pOptions: options.as_mut_ptr(),
         };
-        let mut bytes = std::mem::size_of_val(&list) as u32;
+        let mut bytes = crate::win_size::of_val(&list);
         if InternetQueryOptionW(
             ptr::null_mut(),
             INTERNET_OPTION_PER_CONNECTION_OPTION,
@@ -341,28 +353,20 @@ fn set(settings: &ProxySettings) -> Result<()> {
             .map(|url| url.to_string())
             .unwrap_or_else(|_| settings.auto_config_url.clone())
     };
+    // SAFETY: The list describes four live options. The IDs select the written
+    // union members and all three terminated buffers outlive InternetSetOptionW.
+    // The subsequent notifications take no data.
     unsafe {
         let mut server = wide(&settings.server);
         let mut bypass = wide(&settings.bypass);
         let mut auto = wide(&auto_config_url);
-        let mut options: [INTERNET_PER_CONN_OPTIONW; 4] = std::mem::zeroed();
-        for (i, id) in [
-            INTERNET_PER_CONN_FLAGS,
-            INTERNET_PER_CONN_PROXY_SERVER,
-            INTERNET_PER_CONN_PROXY_BYPASS,
-            INTERNET_PER_CONN_AUTOCONFIG_URL,
-        ]
-        .iter()
-        .enumerate()
-        {
-            options[i].dwOption = *id;
-        }
+        let mut options = lan_options(INTERNET_PER_CONN_FLAGS);
         options[0].Value.dwValue = settings.flags;
         options[1].Value.pszValue = server.as_mut_ptr();
         options[2].Value.pszValue = bypass.as_mut_ptr();
         options[3].Value.pszValue = auto.as_mut_ptr();
         let mut list = INTERNET_PER_CONN_OPTION_LISTW {
-            dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+            dwSize: crate::win_size::of::<INTERNET_PER_CONN_OPTION_LISTW>(),
             pszConnection: ptr::null_mut(),
             dwOptionCount: 4,
             dwOptionError: 0,
@@ -372,7 +376,7 @@ fn set(settings: &ProxySettings) -> Result<()> {
             ptr::null_mut(),
             INTERNET_OPTION_PER_CONNECTION_OPTION,
             (&mut list as *mut INTERNET_PER_CONN_OPTION_LISTW).cast(),
-            std::mem::size_of_val(&list) as u32,
+            crate::win_size::of_val(&list),
         ) == 0
         {
             return Err(os_error("Set Windows LAN proxy settings"));
@@ -412,6 +416,8 @@ fn run_helper_checked(
             // Fixed self-executable/operation, privilege-stripped token, bounded
             // pipes, eight-second deadline and the existing one-process job.
             let mut token = ptr::null_mut();
+            // SAFETY: The process pseudo-handle is valid and token is a writable handle slot.
+            // Success transfers ownership to Handle.
             if unsafe {
                 OpenProcessToken(
                     GetCurrentProcess(),

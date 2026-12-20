@@ -21,13 +21,14 @@ impl Prefix {
             16 => (u128::from_be_bytes(bytes.try_into().unwrap()), 128),
             _ => return Err(invalid("Invalid GeoIP address.")),
         };
-        if bits > width as u64 {
-            return Err(invalid("Invalid GeoIP prefix."));
-        }
+        let bits = u32::try_from(bits)
+            .ok()
+            .filter(|&bits| bits <= width)
+            .ok_or_else(|| invalid("Invalid GeoIP prefix."))?;
         Ok(Self {
             address,
             width,
-            bits: bits as u32,
+            bits,
         })
     }
     pub(super) fn parse(text: &str) -> Result<Self> {
@@ -74,7 +75,7 @@ impl Prefix {
     }
     fn display(self) -> String {
         let address = if self.width == 32 {
-            Ipv4Addr::from(self.address as u32).to_string()
+            Ipv4Addr::from(u32::try_from(self.address).expect("IPv4 prefix")).to_string()
         } else {
             Ipv6Addr::from(self.address).to_string()
         };

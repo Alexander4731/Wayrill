@@ -23,40 +23,14 @@ struct Link {
 }
 
 pub(super) fn ip(address: &SOCKADDR_INET) -> Option<IpAddr> {
+    // SAFETY: Both union variants start with the address family. Read only the address selected by
+    // that field.
     unsafe {
         match address.si_family {
             AF_INET => Some(IpAddr::V4(Ipv4Addr::from(
                 address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes(),
             ))),
             AF_INET6 => Some(IpAddr::V6(Ipv6Addr::from(address.Ipv6.sin6_addr.u.Byte))),
-            _ => None,
-        }
-    }
-}
-fn socket_ip(address: SOCKET_ADDRESS) -> Option<IpAddr> {
-    if address.lpSockaddr.is_null() {
-        return None;
-    }
-    // Windows owns this buffer; validate the family-specific size before read.
-    unsafe {
-        match (*address.lpSockaddr).sa_family {
-            AF_INET if address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN>() => {
-                Some(IpAddr::V4(Ipv4Addr::from(
-                    (*address.lpSockaddr.cast::<SOCKADDR_IN>())
-                        .sin_addr
-                        .S_un
-                        .S_addr
-                        .to_ne_bytes(),
-                )))
-            }
-            AF_INET6 if address.iSockaddrLength as usize >= std::mem::size_of::<SOCKADDR_IN6>() => {
-                Some(IpAddr::V6(Ipv6Addr::from(
-                    (*address.lpSockaddr.cast::<SOCKADDR_IN6>())
-                        .sin6_addr
-                        .u
-                        .Byte,
-                )))
-            }
             _ => None,
         }
     }
@@ -77,6 +51,7 @@ fn guid_text(guid: GUID) -> String {
 }
 fn id(luid: NET_LUID_LH) -> Result<String> {
     let mut guid = GUID::default();
+    // SAFETY: The LUID input and GUID output are live, disjoint values.
     let code = unsafe { ConvertInterfaceLuidToGuid(&luid, &mut guid) };
     if code != 0 {
         return Err(unavailable_uplink("The selected uplink disappeared."));
@@ -84,11 +59,7 @@ fn id(luid: NET_LUID_LH) -> Result<String> {
     Ok(guid_text(guid))
 }
 fn luid(name: &str) -> Result<NET_LUID_LH> {
-    let mut value = NET_LUID_LH::default();
-    if unsafe { ConvertInterfaceAliasToLuid(native::wide(name).as_ptr(), &mut value) } != 0 {
-        return Err(unavailable_uplink(format!("Waiting for uplink '{name}'.")));
-    }
-    Ok(value)
+    alias_luid(name).map_err(|_| unavailable_uplink(format!("Waiting for uplink '{name}'.")))
 }
 
 pub(super) fn require_ready(name: &str) -> Result<()> {
@@ -101,154 +72,69 @@ pub(super) fn snapshot(name: &str) -> Result<Value> {
 
 fn link(value: NET_LUID_LH) -> Result<Link> {
     let name = usable_uplink(value)?;
-    let mut bytes = 16 * 1024;
-    let mut result = None;
-    loop {
-        if bytes > 4 * 1024 * 1024 {
-            return Err(invalid("Uplink inventory exceeded its limit."));
-        }
-        let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
-        let rows = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        let code = unsafe {
-            GetAdaptersAddresses(
-                AF_UNSPEC as u32,
-                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
-                ptr::null(),
-                rows,
-                &mut bytes,
-            )
+    let adapters = Adapters::read(0)?;
+    let view = adapters
+        .iter()
+        .find(|a| luid_id(a.row().Luid) == luid_id(value))
+        .ok_or_else(|| unavailable_uplink("Waiting for uplink addresses."))?;
+    let adapter = view.row();
+    let mut addresses = BTreeSet::new();
+    for (ip, prefix) in view.preferred() {
+        let link_local = match ip {
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_unicast_link_local(),
         };
-        if code == ERROR_BUFFER_OVERFLOW {
-            continue;
+        if !ip.is_unspecified() && !ip.is_loopback() && !link_local {
+            addresses.insert(format!("{ip}/{prefix}"));
         }
-        if code != 0 {
-            return Err(ApiError::io(
-                "Read uplink addresses",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
-        let mut row = rows;
-        while !row.is_null() {
-            let adapter = unsafe { &*row };
-            if unsafe { adapter.Luid.Value == value.Value } {
-                let mut addresses = BTreeSet::new();
-                let mut address = adapter.FirstUnicastAddress;
-                while !address.is_null() {
-                    let unicast = unsafe { &*address };
-                    if unicast.DadState == IpDadStatePreferred {
-                        if let Some(ip) = socket_ip(unicast.Address).filter(|ip| match ip {
-                            IpAddr::V4(ip) => {
-                                !ip.is_unspecified() && !ip.is_loopback() && !ip.is_link_local()
-                            }
-                            IpAddr::V6(ip) => {
-                                !ip.is_unspecified()
-                                    && !ip.is_loopback()
-                                    && !ip.is_unicast_link_local()
-                            }
-                        }) {
-                            addresses.insert(format!("{ip}/{}", unicast.OnLinkPrefixLength));
-                        }
-                    }
-                    address = unicast.Next;
-                }
-                let mut dns = BTreeSet::new();
-                let mut server = adapter.FirstDnsServerAddress;
-                while !server.is_null() {
-                    let server_row = unsafe { &*server };
-                    if let Some(ip) = socket_ip(server_row.Address) {
-                        dns.insert(ip.to_string());
-                    }
-                    server = server_row.Next;
-                }
-                let dns_suffix = if adapter.DnsSuffix.is_null() {
-                    String::new()
-                } else {
-                    let mut length = 0;
-                    unsafe {
-                        while length < 4096 && *adapter.DnsSuffix.add(length) != 0 {
-                            length += 1;
-                        }
-                    }
-                    unsafe {
-                        String::from_utf16_lossy(std::slice::from_raw_parts(
-                            adapter.DnsSuffix,
-                            length,
-                        ))
-                    }
-                };
-                let mut metrics = [0; 2];
-                let mut ip_mtu = [0; 2];
-                for (i, family) in [AF_INET, AF_INET6].into_iter().enumerate() {
-                    let mut row = MIB_IPINTERFACE_ROW {
-                        Family: family,
-                        InterfaceLuid: value,
-                        ..Default::default()
-                    };
-                    let code = unsafe { GetIpInterfaceEntry(&mut row) };
-                    if code == ERROR_NOT_FOUND {
-                        continue;
-                    }
-                    if code != 0 {
-                        return Err(ApiError::io(
-                            "Read uplink IP settings",
-                            std::io::Error::from_raw_os_error(code as i32),
-                        ));
-                    }
-                    metrics[i] = row.Metric;
-                    ip_mtu[i] = row.NlMtu;
-                }
-                let mut index = 0;
-                if unsafe { ConvertInterfaceLuidToIndex(&value, &mut index) } != 0 {
-                    return Err(unavailable_uplink("The uplink index changed."));
-                }
-                result = Some(Link {
-                    metrics,
-                    ip_mtu,
-                    network_id: guid_text(adapter.NetworkGuid),
-                    dns_suffix,
-                    id: id(value)?,
-                    name: name.clone(),
-                    index,
-                    mtu: adapter.Mtu,
-                    addresses,
-                    dns,
-                    defaults: BTreeSet::new(),
-                });
-                break;
-            }
-            row = adapter.Next;
-        }
-        break;
     }
-    let mut result = result.ok_or_else(|| unavailable_uplink("Waiting for uplink addresses."))?;
+    let dns = view.dns().flatten().map(|ip| ip.to_string()).collect();
+    let dns_suffix = view.suffix();
+    let mut metrics = [0; 2];
+    let mut ip_mtu = [0; 2];
+    for (i, family) in [AF_INET, AF_INET6].into_iter().enumerate() {
+        let row = match Interface::Luid(value).ip(family) {
+            Ok(row) => row,
+            Err(ERROR_NOT_FOUND) => continue,
+            Err(code) => return Err(interface_error("Read uplink IP settings", code)),
+        };
+        metrics[i] = row.Metric;
+        ip_mtu[i] = row.NlMtu;
+    }
+    let mut index = 0;
+    // SAFETY: The selected LUID is initialized and the index is a writable scalar.
+    if unsafe { ConvertInterfaceLuidToIndex(&value, &mut index) } != 0 {
+        return Err(unavailable_uplink("The uplink index changed."));
+    }
+    let mut result = Link {
+        metrics,
+        ip_mtu,
+        network_id: guid_text(adapter.NetworkGuid),
+        dns_suffix,
+        id: id(value)?,
+        name,
+        index,
+        mtu: adapter.Mtu,
+        addresses,
+        dns,
+        defaults: BTreeSet::new(),
+    };
     if result.addresses.is_empty() {
         return Err(unavailable_uplink(format!(
             "Waiting for an IP address on '{}'.",
             result.name
         )));
     }
-    let mut table = ptr::null_mut();
-    let code = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) };
-    if code != 0 {
-        return Err(ApiError::io(
+    let table = native::MibTable::routes(AF_UNSPEC).map_err(|code| {
+        ApiError::io(
             "Read uplink routes",
             std::io::Error::from_raw_os_error(code as i32),
-        ));
-    }
-    // SAFETY: the successful query transferred this allocation to us.
-    let table = unsafe { crate::native::MibTable::from_raw(table) }
-        .ok_or_else(|| unavailable_uplink("Windows returned no uplink route table."))?;
-    let pointer = table.as_ptr();
-    // SAFETY: the owned snapshot contains NumEntries initialized route rows.
-    unsafe {
-        for row in std::slice::from_raw_parts(
-            ptr::addr_of!((*pointer).Table).cast::<MIB_IPFORWARD_ROW2>(),
-            (*pointer).NumEntries as usize,
-        ) {
-            if row.InterfaceLuid.Value == value.Value && row.DestinationPrefix.PrefixLength == 0 {
-                if let Some(next) = ip(&row.NextHop) {
-                    result.defaults.insert(format!("{next}/{}", row.Metric));
-                }
+        )
+    })?;
+    for row in table.rows() {
+        if luid_id(row.InterfaceLuid) == luid_id(value) && row.DestinationPrefix.PrefixLength == 0 {
+            if let Some(next) = ip(&row.NextHop) {
+                result.defaults.insert(format!("{next}/{}", row.Metric));
             }
         }
     }
@@ -469,7 +355,7 @@ impl Monitor {
         if let Some(notifications) = &self.notifications {
             for (slot, link) in notifications.context.luids.iter().zip(&links) {
                 slot.store(
-                    guid_luid(&link.id).map(|v| unsafe { v.Value }).unwrap_or(0),
+                    guid_luid(&link.id).map(luid_id).unwrap_or(0),
                     std::sync::atomic::Ordering::Release,
                 );
             }
@@ -513,21 +399,25 @@ struct NotificationContext {
 }
 struct Notifications {
     handle: HANDLE,
-    context: Box<NotificationContext>,
+    context: Arc<NotificationContext>,
 }
+// SAFETY: The registration can be cancelled on a non-callback thread. The shared context has stable
+// storage and only atomic fields.
 unsafe impl Send for Notifications {}
 impl Notifications {
     fn new() -> Result<Self> {
-        let context = Box::new(NotificationContext {
+        let context = Arc::new(NotificationContext {
             luids: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             lost: std::sync::atomic::AtomicBool::new(false),
         });
         let mut handle = ptr::null_mut();
+        // SAFETY: The callback borrows a stable Arc allocation. Drop drains callbacks before
+        // release or retains a reference if Windows cannot cancel.
         let code = unsafe {
             NotifyIpInterfaceChange(
                 AF_UNSPEC,
                 Some(interface_changed),
-                (&*context as *const NotificationContext).cast(),
+                Arc::as_ptr(&context).cast(),
                 0,
                 &mut handle,
             )
@@ -546,15 +436,11 @@ impl Drop for Notifications {
         for luid in &self.context.luids {
             luid.store(0, std::sync::atomic::Ordering::Release);
         }
+        // SAFETY: This handle belongs to this registration and teardown never runs inside its
+        // callback.
         if unsafe { CancelMibChangeNotify2(self.handle) } != 0 {
-            let context = std::mem::replace(
-                &mut self.context,
-                Box::new(NotificationContext {
-                    luids: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
-                    lost: std::sync::atomic::AtomicBool::new(false),
-                }),
-            );
-            let _ = Box::into_raw(context); // Native callbacks may still reference it.
+            // Callbacks may still arrive. Keep the now-inert context alive.
+            std::mem::forget(Arc::clone(&self.context));
             crate::diagnostics::error!(
                 "TUN uplink watch could not be canceled; its inert context was retained."
             );
@@ -569,9 +455,15 @@ unsafe extern "system" fn interface_changed(
     if context.is_null() || row.is_null() {
         return;
     }
-    let context = unsafe { &*context.cast::<NotificationContext>() };
-    let luid = unsafe { (*row).InterfaceLuid };
-    let key = unsafe { luid.Value };
+    // SAFETY: The registration keeps the context alive through cancellation.
+    // Windows supplies the interface LUID for the duration of this callback.
+    let (context, luid) = unsafe {
+        (
+            &*context.cast::<NotificationContext>(),
+            (*row).InterfaceLuid,
+        )
+    };
+    let key = luid_id(luid);
     if key == 0
         || !context
             .luids
@@ -580,11 +472,10 @@ unsafe extern "system" fn interface_changed(
     {
         return;
     }
-    let mut link = MIB_IF_ROW2 {
-        InterfaceLuid: luid,
-        ..Default::default()
-    };
-    if unsafe { GetIfEntry2(&mut link) } != 0 || link.OperStatus != 1 {
+    if !Interface::Luid(luid)
+        .link()
+        .is_ok_and(|link| link.OperStatus == 1)
+    {
         context
             .lost
             .store(true, std::sync::atomic::Ordering::Release);

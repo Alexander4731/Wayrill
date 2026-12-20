@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app_data;
+#[path = "../../../service/file_move.rs"]
+pub mod file_move;
 #[path = "../../../src-tauri/src/installer_exit.rs"]
 mod installer_exit;
 mod nginx;
@@ -11,6 +13,8 @@ mod user_library;
 #[path = "../../../src-tauri/src/vault.rs"]
 #[allow(dead_code)]
 mod vault;
+#[path = "../../../service/win_size.rs"]
+mod win_size;
 mod winscp;
 use std::sync::Arc;
 use tauri::{Manager, State};

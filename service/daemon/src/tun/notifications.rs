@@ -10,7 +10,7 @@ use windows_sys::Win32::{
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static ROUTES: AtomicU64 = AtomicU64::new(0);
 
-unsafe extern "system" fn route_changed(
+extern "system" fn route_changed(
     _: *const std::ffi::c_void,
     _: *const MIB_IPFORWARD_ROW2,
     _: MIB_NOTIFICATION_TYPE,
@@ -18,14 +18,14 @@ unsafe extern "system" fn route_changed(
     ROUTES.fetch_add(1, Ordering::Relaxed);
 }
 
-unsafe extern "system" fn interface_changed(
+extern "system" fn interface_changed(
     _: *const std::ffi::c_void,
     _: *const MIB_IPINTERFACE_ROW,
     _: MIB_NOTIFICATION_TYPE,
 ) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
-unsafe extern "system" fn address_changed(
+extern "system" fn address_changed(
     _: *const std::ffi::c_void,
     _: *const MIB_UNICASTIPADDRESS_ROW,
     _: MIB_NOTIFICATION_TYPE,
@@ -38,12 +38,14 @@ pub(super) struct Changes {
     counter: &'static AtomicU64,
     seen: u64,
 }
-// Registrations can be canceled from any non-callback thread. The callback's
+// SAFETY: Registrations can be canceled from any non-callback thread. The callback’s
 // only state is a static atomic, which outlives every manager/registration.
 unsafe impl Send for Changes {}
 impl Changes {
     pub fn new() -> Result<Self> {
         let mut changes = Self::empty(&GENERATION);
+        // SAFETY: Both callbacks access only static counters and ignore the null contexts.
+        // Registration writes to distinct owned handle slots.
         let codes = unsafe {
             [
                 NotifyIpInterfaceChange(
@@ -111,8 +113,8 @@ impl Drop for Changes {
     fn drop(&mut self) {
         for handle in self.handles {
             if !handle.is_null() {
-                // Never called by a notification callback, and no callback
-                // needs manager locks. Cancellation cannot deadlock teardown.
+                // SAFETY: This is an owned registration and teardown never runs on the
+                // callback thread. Callbacks acquire no manager locks.
                 let code = unsafe { CancelMibChangeNotify2(handle) };
                 if code != 0 {
                     crate::diagnostics::error!("Cancel network notification failed ({code}).");
@@ -130,13 +132,9 @@ mod tests {
         for _ in 0..8 {
             let mut changes = Changes::new().unwrap();
             assert!(changes.handles.iter().all(|handle| !handle.is_null()));
-            unsafe {
-                interface_changed(std::ptr::null(), std::ptr::null(), MibParameterNotification);
-            }
+            interface_changed(std::ptr::null(), std::ptr::null(), MibParameterNotification);
             assert!(changes.take());
-            unsafe {
-                address_changed(std::ptr::null(), std::ptr::null(), MibDeleteInstance);
-            }
+            address_changed(std::ptr::null(), std::ptr::null(), MibDeleteInstance);
             assert!(changes.take());
         }
     }

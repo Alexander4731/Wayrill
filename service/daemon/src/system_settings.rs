@@ -202,7 +202,7 @@ pub fn port(config: &Value, tag: &str, socks: bool) -> Result<u16> {
                 && (!socks || matches!(input["protocol"].as_str(), Some("socks" | "mixed")))
         })
         .and_then(|input| input["port"].as_u64())
-        .map(|port| port as u16)
+        .and_then(|port| u16::try_from(port).ok())
         .ok_or_else(|| invalid("Choose a plain, unauthenticated running loopback proxy input."))
 }
 // Windows proxy bypass lists use semicolons; NO_PROXY retains its own grammar.

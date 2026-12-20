@@ -37,7 +37,7 @@ function Get-DesktopBuildKey([ValidateSet('Aquifer','Pool')][string]$Component) 
     $inputs = @("tools/Build-$Component.ps1",'src-tauri/src')
     if ($Component -eq 'Aquifer') {
         $crate = 'aquifer/src-tauri'
-        $inputs += @('aquifer/dist',"$crate/resources","$crate/icons","$crate/.cargo","$crate/Cargo.lock",
+        $inputs += @('aquifer/dist',"$crate/resources","$crate/icons","$crate/.cargo","$crate/Cargo.lock",'service/win_size.rs','service/dpapi.rs','service/file_move.rs',
             'tools/tauri.prebuilt.json','node_modules/@tauri-apps/cli/package.json')
     } else {
         $crate = 'src-tauri/pool'

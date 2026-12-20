@@ -13,7 +13,21 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const FILE_BYTES: u64 = 1024 * 1024;
+pub const FILE_BYTES: usize = 1024 * 1024;
+
+/// Wire timestamps and intervals are unsigned milliseconds. Never wrap a
+/// far-future deadline back to the start of the epoch.
+pub fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+pub fn timestamp_ms() -> u64 {
+    millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
+}
 pub const COPIES: usize = 4;
 const MESSAGE_BYTES: usize = 4096;
 static LOGGER: OnceLock<Logger> = OnceLock::new();
@@ -120,7 +134,7 @@ impl Writer {
         if self.rotation.is_none() && self.file.is_none() {
             self.reopen()?;
         }
-        if self.rotation.is_none() && self.bytes + bytes.len() as u64 > FILE_BYTES {
+        if self.rotation.is_none() && self.bytes + bytes.len() as u64 > FILE_BYTES as u64 {
             self.flush()?;
             self.file = None;
             self.rotation = Some(COPIES - 1);
@@ -267,9 +281,10 @@ pub fn sanitize(text: &str) -> String {
 }
 fn record(component: &str, level: &str, message: &str) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(&json!({
-        "timeMs":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+        "timeMs":timestamp_ms(),
         "pid":std::process::id(), "component":component, "level":level, "message":sanitize(message)
-    })).unwrap_or_default();
+    }))
+    .unwrap_or_default();
     bytes.push(b'\n');
     bytes
 }
@@ -346,7 +361,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir(&directory).unwrap();
-        let mut full = vec![b'x'; FILE_BYTES as usize];
+        let mut full = vec![b'x'; FILE_BYTES];
         *full.last_mut().unwrap() = b'\n';
         fs::write(directory.join("service.jsonl"), &full).unwrap();
         for (copy, text) in [(1, "one\n"), (2, "two\n"), (3, "three\n")] {
@@ -439,7 +454,7 @@ mod tests {
         }
         writer.flush().unwrap();
         for file in fs::read_dir(&directory).unwrap() {
-            assert!(file.unwrap().metadata().unwrap().len() <= FILE_BYTES);
+            assert!(file.unwrap().metadata().unwrap().len() <= FILE_BYTES as u64);
         }
         assert_eq!(
             fs::read_dir(&directory)

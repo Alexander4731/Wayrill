@@ -27,6 +27,10 @@ impl Icons {
         .clone()
     }
 }
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "Pixel indices are floored and clipped to the glyph. RGBA channels are quantized after blending."
+)]
 fn badge(base: &Image<'_>, shade: Shade) -> Image<'static> {
     let width = base.width();
     let height = base.height();

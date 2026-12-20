@@ -24,23 +24,35 @@ struct Stop {
     sharing: SharingExit,
 }
 
-pub(super) struct MutationLock(Handle);
+// Windows mutex ownership belongs to the acquiring thread, even though
+// the underlying kernel handle is transferable.
+pub(super) struct MutationLock {
+    handle: Handle,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 impl Drop for MutationLock {
     fn drop(&mut self) {
+        // SAFETY: Only a successful wait constructs this non-Send guard. Drop runs on the owning
+        // thread.
         unsafe {
-            ReleaseMutex(self.0 .0);
+            ReleaseMutex(self.handle.0);
         }
     }
 }
 fn named_lock(name: &str, timeout: u32) -> Result<Option<MutationLock>> {
     let sd = native::SecurityDescriptor::pipe("S-1-5-18")?;
     let attrs = sd.attributes();
+    // SAFETY: The security descriptor and terminated mutex name remain live during creation.
     let handle = Handle(unsafe { CreateMutexW(&attrs, 0, native::wide(name).as_ptr()) });
     if handle.0.is_null() {
         return Err(native::os_error("Create sharing transaction lock"));
     }
+    // SAFETY: The guard owns the mutex handle throughout the wait.
     match unsafe { WaitForSingleObject(handle.0, timeout) } {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(MutationLock(handle))),
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(MutationLock {
+            handle,
+            _thread: std::marker::PhantomData,
+        })),
         WAIT_TIMEOUT => Ok(None),
         _ => Err(ApiError::new(
             "ICS_BUSY",
@@ -506,20 +518,10 @@ impl Runtime {
         let host_luid = start
             .host_index
             .map(|index| {
-                let mut row = windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2 {
-                    InterfaceIndex: index,
-                    ..Default::default()
-                };
-                let code = unsafe {
-                    windows_sys::Win32::NetworkManagement::IpHelper::GetIfEntry2(&mut row)
-                };
-                if code != 0 {
-                    return Err(ApiError::io(
-                        "Identify owned host TUN",
-                        std::io::Error::from_raw_os_error(code as i32),
-                    ));
-                }
-                Ok(row.InterfaceLuid)
+                super::Interface::Index(index)
+                    .link()
+                    .map(|row| row.InterfaceLuid)
+                    .map_err(|code| super::interface_error("Identify owned host TUN", code))
             })
             .transpose()?;
         let uplink = self.sharing.selection(&start.options)?;
@@ -649,8 +651,9 @@ impl Runtime {
         }
         let mtu = params["mtu"]
             .as_u64()
+            .and_then(|mtu| u32::try_from(mtu).ok())
             .filter(|m| (1280..=65535).contains(m))
-            .ok_or_else(|| failure("Invalid IPv6 MTU."))? as u32;
+            .ok_or_else(|| failure("Invalid IPv6 MTU."))?;
         let index = self
             .host_index
             .ok_or_else(|| failure("Host TUN is required for shared IPv6."))?;
@@ -766,40 +769,26 @@ impl Runtime {
             return Ok(true);
         };
         // Stable LUID, never an interface index that Windows can reuse.
-        let mut row = windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2 {
-            InterfaceLuid: luid,
-            ..Default::default()
-        };
-        let code =
-            unsafe { windows_sys::Win32::NetworkManagement::IpHelper::GetIfEntry2(&mut row) };
-        if code == 0 && row.AdminStatus == 2 {
-            return Ok(true);
-        }
-        if code != 0 && ![ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND].contains(&code) {
-            return Err(ApiError::io(
-                "Verify host TUN administrative state",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
+        let interface = super::Interface::Luid(luid);
+        match interface.link() {
+            Ok(row) if row.AdminStatus == 2 => return Ok(true),
+            Ok(_) | Err(ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND) => {}
+            Err(code) => {
+                return Err(super::interface_error(
+                    "Verify host TUN administrative state",
+                    code,
+                ))
+            }
         }
         for family in [
             windows_sys::Win32::Networking::WinSock::AF_INET,
             windows_sys::Win32::Networking::WinSock::AF_INET6,
         ] {
-            let mut row = windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPINTERFACE_ROW {
-                Family: family,
-                InterfaceLuid: luid,
-                ..Default::default()
-            };
-            match unsafe {
-                windows_sys::Win32::NetworkManagement::IpHelper::GetIpInterfaceEntry(&mut row)
-            } {
-                0 => return Ok(false),
-                ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND => {}
-                code => {
-                    return Err(ApiError::io(
-                        "Verify host capture release",
-                        std::io::Error::from_raw_os_error(code as i32),
-                    ))
+            match interface.ip(family) {
+                Ok(_) => return Ok(false),
+                Err(ERROR_FILE_NOT_FOUND | ERROR_NOT_FOUND) => {}
+                Err(code) => {
+                    return Err(super::interface_error("Verify host capture release", code))
                 }
             }
         }
@@ -845,6 +834,8 @@ fn validate_settings(settings: &Value) -> Result<()> {
 
 pub(crate) fn run() -> Result<()> {
     let mut token = std::ptr::null_mut();
+    // SAFETY: The process pseudo-handle is valid and token is a writable handle slot. Success
+    // transfers ownership to Handle.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(native::os_error("Identify recovery component"));
     }

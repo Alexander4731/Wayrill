@@ -44,7 +44,7 @@ impl Properties {
             name: [0; 1024],
         };
         value.name[..name.len()].copy_from_slice(name);
-        value.native.Wnode.BufferSize = std::mem::size_of::<Self>() as u32;
+        value.native.Wnode.BufferSize = super::struct_size::<Self>();
         value.native.Wnode.ClientContext = 1; // Raw query-performance-counter timestamps.
         value.native.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         value.native.BufferSize = 64;
@@ -56,7 +56,8 @@ impl Properties {
         value.native.LogFileMode =
             EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_INDEPENDENT_SESSION_MODE;
         value.native.FlushTimer = 1;
-        value.native.LoggerNameOffset = std::mem::offset_of!(Properties, name) as u32;
+        value.native.LoggerNameOffset = u32::try_from(std::mem::offset_of!(Properties, name))
+            .expect("fixed ETW properties layout");
         value
     }
 }
@@ -74,9 +75,11 @@ fn name() -> Result<Vec<u16>> {
             LOCALE_NAME_INVARIANT,
             LCMAP_UPPERCASE,
             source.as_ptr(),
-            source.len() as i32,
+            i32::try_from(source.len())
+                .map_err(|_| Error::invalid("Installation path is too long."))?,
             upper.as_mut_ptr(),
-            upper.len() as i32,
+            i32::try_from(upper.len())
+                .map_err(|_| Error::invalid("Installation path is too long."))?,
             std::ptr::null(),
             std::ptr::null(),
             0,
@@ -376,7 +379,7 @@ impl ProcessEvents {
                     };
                     let mut descriptor = EVENT_FILTER_DESCRIPTOR {
                         Ptr: (&filter as *const Filter) as u64,
-                        Size: std::mem::size_of::<Filter>() as u32,
+                        Size: super::struct_size::<Filter>(),
                         Type: EVENT_FILTER_TYPE_EVENT_ID,
                     };
                     let parameters = ENABLE_TRACE_PARAMETERS {

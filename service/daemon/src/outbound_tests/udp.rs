@@ -24,7 +24,8 @@ enum Kind {
 }
 pub(super) struct Endpoint {
     kind: Kind,
-    host: url::Host<String>,
+    address: Vec<u8>,
+    literal: Option<IpAddr>,
     port: u16,
 }
 impl Endpoint {
@@ -54,20 +55,32 @@ impl Endpoint {
                 "Use stun://host:port or dns://host:port, without credentials, a path or query.",
             ));
         }
+        let port = url.port().unwrap_or(default_port);
+        let mut address = Vec::new();
+        let literal = match host {
+            url::Host::Ipv4(ip) => {
+                address.push(1);
+                address.extend_from_slice(&ip.octets());
+                Some(IpAddr::V4(ip))
+            }
+            url::Host::Ipv6(ip) => {
+                address.push(4);
+                address.extend_from_slice(&ip.octets());
+                Some(IpAddr::V6(ip))
+            }
+            url::Host::Domain(host) => {
+                crate::sockets::socks_domain(&mut address, &host)
+                    .map_err(|_| invalid("Invalid UDP destination length."))?;
+                None
+            }
+        };
+        address.extend_from_slice(&port.to_be_bytes());
         Ok(Self {
             kind,
-            host,
-            port: url.port().unwrap_or(default_port),
+            address,
+            literal,
+            port,
         })
-    }
-    fn address(&self) -> Vec<u8> {
-        let mut bytes = match &self.host {
-            url::Host::Ipv4(ip) => [&[1][..], &ip.octets()].concat(),
-            url::Host::Ipv6(ip) => [&[4][..], &ip.octets()].concat(),
-            url::Host::Domain(host) => [&[3, host.len() as u8][..], host.as_bytes()].concat(),
-        };
-        bytes.extend_from_slice(&self.port.to_be_bytes());
-        bytes
     }
 }
 
@@ -136,10 +149,8 @@ async fn associate(port: u16, password: &str) -> Result<(TcpStream, UdpSocket)> 
     if reply != [5, 2] {
         return Err(invalid("The private UDP relay refused authentication."));
     }
-    let mut auth = vec![1, 12];
-    auth.extend_from_slice(b"wayrill-test");
-    auth.push(password.len() as u8);
-    auth.extend_from_slice(password.as_bytes());
+    let auth = crate::sockets::socks_auth("wayrill-test", password)
+        .map_err(|_| invalid("Invalid UDP relay credential length."))?;
     write(&mut control, &auth).await?;
     read(&mut control, &mut reply).await?;
     if reply != [1, 0] {
@@ -206,7 +217,7 @@ async fn write(control: &mut TcpStream, bytes: &[u8]) -> Result<()> {
 async fn probe(socket: &UdpSocket, endpoint: &Endpoint, nonce: &[u8; 12]) -> Result<()> {
     let packet = [
         &[0, 0, 0][..],
-        &endpoint.address(),
+        &endpoint.address,
         &request(endpoint.kind, nonce),
     ]
     .concat();
@@ -256,12 +267,7 @@ fn valid_reply(packet: &[u8], endpoint: &Endpoint, nonce: &[u8; 12]) -> bool {
     if port != endpoint.port {
         return false;
     }
-    let literal = match endpoint.host {
-        url::Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
-        url::Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
-        _ => None,
-    };
-    if literal.is_some() && literal != ip {
+    if endpoint.literal.is_some() && endpoint.literal != ip {
         return false;
     }
     let data = &packet[3 + end..];

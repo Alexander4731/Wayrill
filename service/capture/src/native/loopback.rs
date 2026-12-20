@@ -257,8 +257,13 @@ fn write(current: &BTreeMap<String, u32>) -> Result<()> {
     }
     // SAFETY: every SID and the entry vector remain initialized and live until
     // this synchronous call returns; unknown entries/attributes were preserved.
-    let error =
-        unsafe { NetworkIsolationSetAppContainerConfig(entries.len() as u32, entries.as_ptr()) };
+    let error = unsafe {
+        NetworkIsolationSetAppContainerConfig(
+            u32::try_from(entries.len())
+                .map_err(|_| Error::invalid("Too many Loopback exemptions."))?,
+            entries.as_ptr(),
+        )
+    };
     if error != 0 {
         return Err(from_win32(error));
     }

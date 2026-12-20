@@ -4,35 +4,56 @@ use std::{
     collections::BTreeMap,
     mem::size_of,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket},
-    os::windows::io::AsRawSocket,
 };
 use wayrill_protocol::{ApiError, ListenerEndpoint, ListenerNetwork, Result};
 use windows_sys::Win32::{
     Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED},
     NetworkManagement::IpHelper::*,
-    Networking::WinSock::{
-        getsockopt, setsockopt, WSAGetLastError, AF_INET, AF_INET6, SOCKET_ERROR, SOL_SOCKET,
-        SO_RCVBUF, SO_SNDBUF,
-    },
+    Networking::WinSock::{AF_INET, AF_INET6},
 };
+
+// SOCKS5 domain names and RFC 1929 credentials carry one length octet.
+fn socks_length(value: &str) -> std::io::Result<u8> {
+    u8::try_from(value.len())
+        .ok()
+        .filter(|&n| n != 0)
+        .ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
+}
+pub(crate) fn socks_auth(user: &str, password: &str) -> std::io::Result<Vec<u8>> {
+    let user_len = socks_length(user)?;
+    let password_len = socks_length(password)?;
+    let mut frame = Vec::with_capacity(3 + user.len() + password.len());
+    frame.extend_from_slice(&[1, user_len]);
+    frame.extend_from_slice(user.as_bytes());
+    frame.push(password_len);
+    frame.extend_from_slice(password.as_bytes());
+    Ok(frame)
+}
+
+pub(crate) fn socks_domain(frame: &mut Vec<u8>, host: &str) -> std::io::Result<()> {
+    frame.extend_from_slice(&[3, socks_length(host)?]);
+    frame.extend_from_slice(host.as_bytes());
+    Ok(())
+}
 
 /// Probe isolated sockets before retiring routing. Windows may reject or clamp
 /// a size; Xray's config syntax test alone cannot detect either outcome.
 pub fn validate_udp_buffers(config: &serde_json::Value) -> Result<()> {
-    let mut requests = BTreeMap::<(bool, i32, i32), bool>::new();
-    fn add(
-        requests: &mut BTreeMap<(bool, i32, i32), bool>,
-        network: &str,
-        option: i32,
-        value: i32,
-    ) {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Buffer {
+        Send,
+        Receive,
+    }
+    type Requests = BTreeMap<(bool, Buffer, i32), bool>;
+    let mut requests = Requests::new();
+    fn add(requests: &mut Requests, network: &str, option: Buffer, value: i32) {
         for (ipv6, family) in [(false, "udp4"), (true, "udp6")] {
             if family.starts_with(network) {
                 *requests.entry((ipv6, option, value)).or_default() |= network == "udp6";
             }
         }
     }
-    fn collect(value: &serde_json::Value, requests: &mut BTreeMap<(bool, i32, i32), bool>) {
+    fn collect(value: &serde_json::Value, requests: &mut Requests) {
         if let Some(object) = value.as_object() {
             if let Some(options) = object.get("customSockopt").and_then(|v| v.as_array()) {
                 for option in options {
@@ -44,8 +65,8 @@ pub fn validate_udp_buffers(config: &serde_json::Value) -> Result<()> {
                         continue;
                     }
                     let number = match text("opt") {
-                        "4098" => SO_RCVBUF,
-                        "4097" => SO_SNDBUF,
+                        "4098" => Buffer::Receive,
+                        "4097" => Buffer::Send,
                         _ => continue,
                     };
                     if let Ok(size) = text("value").parse::<i32>() {
@@ -64,8 +85,8 @@ pub fn validate_udp_buffers(config: &serde_json::Value) -> Result<()> {
     }
     collect(config, &mut requests);
     for (key, option) in [
-        ("WAYRILL_UDP_LISTENER_RECEIVE_BYTES", SO_RCVBUF),
-        ("WAYRILL_UDP_LISTENER_SEND_BYTES", SO_SNDBUF),
+        ("WAYRILL_UDP_LISTENER_RECEIVE_BYTES", Buffer::Receive),
+        ("WAYRILL_UDP_LISTENER_SEND_BYTES", Buffer::Send),
     ] {
         if let Some(size) = config["env"][key]
             .as_str()
@@ -92,44 +113,27 @@ pub fn validate_udp_buffers(config: &serde_json::Value) -> Result<()> {
             }
             Err(error) => return Err(ApiError::io("Check Windows UDP buffer support", error)),
         };
-        for (family, option, requested) in requests.keys() {
-            if *family != ipv6 {
+        let socket = socket2::SockRef::from(&socket);
+        for &(family, option, requested) in requests.keys() {
+            if family != ipv6 {
                 continue;
             }
-            let mut accepted = 0i32;
-            let mut bytes = size_of::<i32>() as i32;
-            // Winsock borrows these exact-sized integers only for each call.
-            let result = unsafe {
-                if setsockopt(
-                    socket.as_raw_socket() as usize,
-                    SOL_SOCKET,
-                    *option,
-                    (requested as *const i32).cast(),
-                    bytes,
-                ) == SOCKET_ERROR
-                    || getsockopt(
-                        socket.as_raw_socket() as usize,
-                        SOL_SOCKET,
-                        *option,
-                        (&mut accepted as *mut i32).cast(),
-                        &mut bytes,
-                    ) == SOCKET_ERROR
-                {
-                    Err(std::io::Error::from_raw_os_error(WSAGetLastError()))
-                } else {
-                    Ok(())
-                }
-            };
-            let name = if *option == SO_RCVBUF {
-                "receive"
-            } else {
-                "send"
+            let name = match option {
+                Buffer::Receive => "receive",
+                Buffer::Send => "send",
             };
             let family = if ipv6 { "IPv6" } else { "IPv4" };
-            if let Err(error) = result {
-                return Err(ApiError::new("SOCKET_BUFFER_UNSUPPORTED", format!("Windows rejected the {family} UDP {name} buffer of {requested} bytes: {error}")));
-            }
-            if accepted < *requested {
+            let requested = usize::try_from(requested).map_err(|_| {
+                ApiError::new(
+                    "SOCKET_BUFFER_UNSUPPORTED",
+                    format!("Invalid {family} UDP {name} buffer size: {requested}."),
+                )
+            })?;
+            let accepted = match option {
+                Buffer::Receive => socket.set_recv_buffer_size(requested).and_then(|_| socket.recv_buffer_size()),
+                Buffer::Send => socket.set_send_buffer_size(requested).and_then(|_| socket.send_buffer_size()),
+            }.map_err(|error| ApiError::new("SOCKET_BUFFER_UNSUPPORTED", format!("Windows rejected the {family} UDP {name} buffer of {requested} bytes: {error}")))?;
+            if accepted < requested {
                 return Err(ApiError::new("SOCKET_BUFFER_UNSUPPORTED", format!("Windows accepted only {accepted} bytes for the {family} UDP {name} buffer; {requested} bytes were requested.")));
             }
         }
@@ -169,154 +173,206 @@ pub struct OwnedEndpoint {
     pub endpoint: ListenerEndpoint,
     pub pid: u32,
 }
-type TableCall =
-    unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32, i32, u32, i32, u32) -> u32;
 
-fn rows<T: Copy>(family: u32, class: i32, call: TableCall) -> Result<Vec<T>> {
-    let mut size = 0u32;
-    for _ in 0..4 {
-        if size > 8 * 1024 * 1024 {
+// Windows returns a DWORD count followed by native rows. Read just the fields
+// we use, without casting the buffer to structs or copying the whole table.
+#[derive(Clone, Copy)]
+struct OwnerTable {
+    network: ListenerNetwork,
+    family: u16,
+    words: usize,
+    address: usize,
+    port: usize,
+    pid: usize,
+}
+
+macro_rules! owner_table {
+    ($network:ident, $family:ident, $table:ty, $row:ty, $address:ident) => {{
+        use std::mem::offset_of;
+        assert!(offset_of!($table, table) == 4);
+        assert!(size_of::<$row>().is_multiple_of(4));
+        assert!(offset_of!($row, $address).is_multiple_of(4));
+        assert!(offset_of!($row, dwLocalPort).is_multiple_of(4));
+        assert!(offset_of!($row, dwOwningPid).is_multiple_of(4));
+        OwnerTable {
+            network: ListenerNetwork::$network,
+            family: $family,
+            words: size_of::<$row>() / 4,
+            address: offset_of!($row, $address) / 4,
+            port: offset_of!($row, dwLocalPort) / 4,
+            pid: offset_of!($row, dwOwningPid) / 4,
+        }
+    }};
+}
+
+const TCP4: OwnerTable = owner_table!(
+    Tcp,
+    AF_INET,
+    MIB_TCPTABLE_OWNER_PID,
+    MIB_TCPROW_OWNER_PID,
+    dwLocalAddr
+);
+const TCP6: OwnerTable = owner_table!(
+    Tcp,
+    AF_INET6,
+    MIB_TCP6TABLE_OWNER_PID,
+    MIB_TCP6ROW_OWNER_PID,
+    ucLocalAddr
+);
+const UDP4: OwnerTable = owner_table!(
+    Udp,
+    AF_INET,
+    MIB_UDPTABLE_OWNER_PID,
+    MIB_UDPROW_OWNER_PID,
+    dwLocalAddr
+);
+const UDP6: OwnerTable = owner_table!(
+    Udp,
+    AF_INET6,
+    MIB_UDP6TABLE_OWNER_PID,
+    MIB_UDP6ROW_OWNER_PID,
+    ucLocalAddr
+);
+
+impl OwnerTable {
+    fn query(
+        self,
+        buffer: &mut Vec<u32>,
+    ) -> Result<impl Iterator<Item = OwnedEndpoint> + Clone + '_> {
+        // Reuse the previous query's allocation and skip a sizing call when it fits.
+        let mut size = u32::try_from(std::mem::size_of_val(buffer.as_slice())).unwrap_or(u32::MAX);
+        for _ in 0..4 {
+            if size > 8 * 1024 * 1024 {
+                return Err(ApiError::new(
+                    "SOCKET_TABLE_FAILED",
+                    "Windows socket table exceeds 8 MiB.",
+                ));
+            }
+            buffer.resize((size as usize).div_ceil(4), 0);
+            let data = if size == 0 {
+                std::ptr::null_mut()
+            } else {
+                buffer.as_mut_ptr().cast()
+            };
+            let family = u32::from(self.family);
+            // SAFETY: A null sizing query or at least size writable DWORD-aligned
+            // bytes. Neither synchronous query retains the buffer or size pointer.
+            let code = unsafe {
+                match self.network {
+                    ListenerNetwork::Tcp => GetExtendedTcpTable(
+                        data,
+                        &mut size,
+                        0,
+                        family,
+                        TCP_TABLE_OWNER_PID_LISTENER,
+                        0,
+                    ),
+                    ListenerNetwork::Udp => {
+                        GetExtendedUdpTable(data, &mut size, 0, family, UDP_TABLE_OWNER_PID, 0)
+                    }
+                }
+            };
+            match code {
+                0 => return self.decode(buffer, size as usize),
+                ERROR_NOT_SUPPORTED => return self.decode(&[0], 4),
+                ERROR_INSUFFICIENT_BUFFER => continue,
+                code => {
+                    return Err(ApiError::io(
+                        "Read Windows listener table",
+                        std::io::Error::from_raw_os_error(code as i32),
+                    ))
+                }
+            }
+        }
+        Err(ApiError::new(
+            "SOCKET_TABLE_FAILED",
+            "Windows listener table kept changing.",
+        ))
+    }
+
+    fn decode(
+        self,
+        buffer: &[u32],
+        bytes: usize,
+    ) -> Result<impl Iterator<Item = OwnedEndpoint> + Clone + '_> {
+        if bytes < 4 || bytes > std::mem::size_of_val(buffer) {
             return Err(ApiError::new(
                 "SOCKET_TABLE_FAILED",
-                "Windows socket table exceeds 8 MiB.",
+                "Truncated listener table.",
             ));
         }
-        let mut buffer = vec![0u8; size as usize];
-        let code = unsafe {
-            call(
-                if buffer.is_empty() {
-                    std::ptr::null_mut()
+        if buffer[0] as usize > (bytes - 4) / (4 * self.words) {
+            return Err(ApiError::new(
+                "SOCKET_TABLE_FAILED",
+                "Truncated listener rows.",
+            ));
+        }
+        Ok(buffer[1..]
+            .chunks_exact(self.words)
+            .take(buffer[0] as usize)
+            .map(move |row| {
+                let ip = if self.family == AF_INET {
+                    IpAddr::V4(Ipv4Addr::from(row[self.address].to_ne_bytes()))
                 } else {
-                    buffer.as_mut_ptr().cast()
-                },
-                &mut size,
-                0,
-                family,
-                class,
-                0,
-            )
-        };
-        if code == ERROR_NOT_SUPPORTED {
-            return Ok(Vec::new());
-        }
-        if code == ERROR_INSUFFICIENT_BUFFER {
-            continue;
-        }
-        if code != 0 {
-            return Err(ApiError::io(
-                "Read Windows listener table",
-                std::io::Error::from_raw_os_error(code as i32),
-            ));
-        }
-        return decode_rows(&buffer);
+                    let mut octets = [0u8; 16];
+                    for (chunk, word) in octets
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(&row[self.address..])
+                    {
+                        *chunk = word.to_ne_bytes();
+                    }
+                    IpAddr::V6(Ipv6Addr::from(octets))
+                };
+                // Only the low word is defined, in network byte order.
+                let [hi, lo, _, _] = row[self.port].to_ne_bytes();
+                OwnedEndpoint {
+                    endpoint: ListenerEndpoint {
+                        address: SocketAddr::new(ip, u16::from_be_bytes([hi, lo])),
+                        network: self.network,
+                    },
+                    pid: row[self.pid],
+                }
+            }))
     }
-    Err(ApiError::new(
-        "SOCKET_TABLE_FAILED",
-        "Windows listener table kept changing.",
-    ))
-}
-fn decode_rows<T: Copy>(buffer: &[u8]) -> Result<Vec<T>> {
-    let count = buffer
-        .get(..4)
-        .map(|bytes| u32::from_ne_bytes(bytes.try_into().unwrap()) as usize)
-        .ok_or_else(|| ApiError::new("SOCKET_TABLE_FAILED", "Truncated listener table."))?;
-    if size_of::<T>() == 0 || count > (buffer.len() - 4) / size_of::<T>() {
-        return Err(ApiError::new(
-            "SOCKET_TABLE_FAILED",
-            "Truncated listener rows.",
-        ));
-    }
-    // All four Windows owner-table row layouts have DWORD alignment and start
-    // after the DWORD count. read_unaligned avoids assuming Vec<u8> alignment.
-    Ok((0..count)
-        .map(|index| unsafe {
-            buffer
-                .as_ptr()
-                .add(4 + index * size_of::<T>())
-                .cast::<T>()
-                .read_unaligned()
-        })
-        .collect())
-}
-fn endpoint(ip: IpAddr, port: u32, pid: u32, network: ListenerNetwork) -> OwnedEndpoint {
-    OwnedEndpoint {
-        endpoint: ListenerEndpoint {
-            address: SocketAddr::new(ip, u16::from_be(port as u16)),
-            network,
-        },
-        pid,
-    }
-}
-pub fn listeners() -> Result<Vec<OwnedEndpoint>> {
-    let mut result = Vec::new();
-    for row in tcp4_listeners()? {
-        result.push(endpoint(
-            Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(),
-            row.dwLocalPort,
-            row.dwOwningPid,
-            ListenerNetwork::Tcp,
-        ));
-    }
-    for row in rows::<MIB_TCP6ROW_OWNER_PID>(
-        AF_INET6 as u32,
-        TCP_TABLE_OWNER_PID_LISTENER,
-        GetExtendedTcpTable,
-    )? {
-        result.push(endpoint(
-            Ipv6Addr::from(row.ucLocalAddr).into(),
-            row.dwLocalPort,
-            row.dwOwningPid,
-            ListenerNetwork::Tcp,
-        ));
-    }
-    for row in
-        rows::<MIB_UDPROW_OWNER_PID>(AF_INET as u32, UDP_TABLE_OWNER_PID, GetExtendedUdpTable)?
-    {
-        result.push(endpoint(
-            Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(),
-            row.dwLocalPort,
-            row.dwOwningPid,
-            ListenerNetwork::Udp,
-        ));
-    }
-    for row in
-        rows::<MIB_UDP6ROW_OWNER_PID>(AF_INET6 as u32, UDP_TABLE_OWNER_PID, GetExtendedUdpTable)?
-    {
-        result.push(endpoint(
-            Ipv6Addr::from(row.ucLocalAddr).into(),
-            row.dwLocalPort,
-            row.dwOwningPid,
-            ListenerNetwork::Udp,
-        ));
-    }
-    Ok(result)
 }
 
-fn tcp4_listeners() -> Result<Vec<MIB_TCPROW_OWNER_PID>> {
-    rows(
-        AF_INET as u32,
-        TCP_TABLE_OWNER_PID_LISTENER,
-        GetExtendedTcpTable,
-    )
+pub fn listeners() -> Result<Vec<OwnedEndpoint>> {
+    let mut result = Vec::new();
+    let mut buffer = Vec::new();
+    for table in [TCP4, TCP6, UDP4, UDP6] {
+        result.extend(table.query(&mut buffer)?);
+    }
+    Ok(result)
 }
 
 pub(crate) fn owns_loopback_tcp_listeners(
     pid: u32,
     ports: impl IntoIterator<Item = u16>,
 ) -> Result<bool> {
-    let listeners = tcp4_listeners()?;
-    let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+    let mut buffer = Vec::new();
+    let listeners = TCP4.query(&mut buffer)?;
     Ok(ports.into_iter().all(|port| {
-        listeners.iter().any(|row| {
-            row.dwOwningPid == pid
-                && row.dwLocalAddr == loopback
-                && u16::from_be(row.dwLocalPort as u16) == port
-        })
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        listeners
+            .clone()
+            .any(|row| row.pid == pid && row.endpoint.address == address)
     }))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn socks_fields_are_counted_in_octets_and_never_wrap() {
+        let password = "é".repeat(127);
+        let frame = super::socks_auth("u", &format!("{password}!")).unwrap();
+        assert_eq!(&frame[..4], &[1, 1, b'u', 255]);
+        assert_eq!(frame.len(), 259);
+        assert!(super::socks_auth("u", &format!("{password}é")).is_err());
+        assert!(super::socks_auth("", &password).is_err());
+    }
+
     #[test]
     fn verifies_windows_udp_buffers_without_probing_other_platforms_or_tcp() {
         let config = serde_json::json!({"env":{"WAYRILL_UDP_LISTENER_RECEIVE_BYTES":"65536"},"outbounds":[{"streamSettings":{"sockopt":{"customSockopt":[
@@ -365,27 +421,39 @@ mod tests {
     use super::*;
     #[test]
     fn finds_real_tcp_and_udp_owners() {
-        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let result = listeners().unwrap();
-        for (address, network) in [
-            (tcp.local_addr().unwrap(), ListenerNetwork::Tcp),
-            (udp.local_addr().unwrap(), ListenerNetwork::Udp),
+        for ip in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
         ] {
-            assert!(result.iter().any(|row| row.pid == std::process::id()
-                && row.endpoint.address == address
-                && row.endpoint.network == network));
-            assert!(!result
-                .iter()
-                .any(|row| row.pid == 0 && row.endpoint.address == address));
+            let tcp = TcpListener::bind((ip, 0)).unwrap();
+            let udp = UdpSocket::bind((ip, 0)).unwrap();
+            let result = listeners().unwrap();
+            for (address, network) in [
+                (tcp.local_addr().unwrap(), ListenerNetwork::Tcp),
+                (udp.local_addr().unwrap(), ListenerNetwork::Udp),
+            ] {
+                assert!(result.iter().any(|row| row.pid == std::process::id()
+                    && row.endpoint.address == address
+                    && row.endpoint.network == network));
+                assert!(!result.iter().any(|row| row.pid == 0
+                    && row.endpoint.address == address
+                    && row.endpoint.network == network));
+            }
         }
     }
     #[test]
     fn rejects_truncated_native_tables() {
-        assert!(decode_rows::<MIB_UDP6ROW_OWNER_PID>(&[]).is_err());
-        assert!(decode_rows::<MIB_UDP6ROW_OWNER_PID>(&[1, 0, 0, 0]).is_err());
-        assert!(decode_rows::<MIB_UDP6ROW_OWNER_PID>(&[0, 0, 0, 0])
-            .unwrap()
-            .is_empty());
+        for table in [TCP4, TCP6, UDP4, UDP6] {
+            let mut buffer = vec![0; 1 + table.words];
+            let bytes = buffer.len() * 4;
+            buffer[0] = 1;
+            assert!(table.decode(&buffer, bytes - 1).is_err());
+            assert!(table.decode(&buffer, bytes + 1).is_err());
+            assert_eq!(table.decode(&buffer, bytes).unwrap().count(), 1);
+            buffer[0] = u32::MAX;
+            assert!(table.decode(&buffer, bytes).is_err());
+            assert!(table.decode(&[], 0).is_err());
+            assert_eq!(table.decode(&[0], 4).unwrap().count(), 0);
+        }
     }
 }

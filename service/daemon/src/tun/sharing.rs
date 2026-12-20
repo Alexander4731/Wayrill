@@ -2358,9 +2358,9 @@ mod tests {
         let pair = saved_pair();
         let mut manager = idle_manager();
         manager.remembered = Some(pair.clone());
-        for remaining in [0, 1] {
+        for (remaining, role) in [0u32, 1].into_iter().enumerate() {
             let mut partial = inactive(&pair);
-            partial.connections[remaining].role = Some(remaining as u32);
+            partial.connections[remaining].role = Some(role);
             assert!(pair.available(&partial).is_ok());
             let inspected = manager.inspection(&partial);
             assert_eq!(inspected["supported"], true);
@@ -2376,7 +2376,7 @@ mod tests {
             );
             assert_eq!(manager.inspection(&partial)["supported"], false);
             partial = inactive(&pair);
-            partial.connections[remaining].role = Some(remaining as u32);
+            partial.connections[remaining].role = Some(role);
             partial.connections[1].dhcp = true;
             partial.connections[1].ipv4.clear();
             assert_eq!(
@@ -2385,7 +2385,7 @@ mod tests {
                 "DHCP reset is valid only after releasing the private role"
             );
             partial = inactive(&pair);
-            partial.connections[remaining].role = Some(1 - remaining as u32);
+            partial.connections[remaining].role = Some(1 - role);
             assert_eq!(pair.available(&partial).unwrap_err().code, "ICS_CONFLICT");
         }
         assert_eq!(

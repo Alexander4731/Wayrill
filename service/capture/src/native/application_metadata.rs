@@ -35,13 +35,13 @@ pub fn version_strings(path: &Path) -> BTreeMap<&'static str, String> {
         {
             return None;
         }
-        let start = (value as usize).checked_sub(buffer.as_ptr() as usize)?;
-        let bytes = (len as usize).checked_mul(width)?;
-        if start.checked_add(bytes)? > size as usize || start % width != 0 {
+        // Use the reported resource size, excluding any alignment padding.
+        let data = bytemuck::must_cast_slice::<u32, u8>(&buffer).get(..size as usize)?;
+        let start = value.addr().checked_sub(data.as_ptr().addr())?;
+        if !start.is_multiple_of(width) {
             return None;
         }
-        // SAFETY: the entire returned slice is within the initialized buffer.
-        Some(unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>().add(start), bytes) })
+        data.get(start..)?.get(..(len as usize).checked_mul(width)?)
     };
     let Some(translations) = query("\\VarFileInfo\\Translation", 1) else {
         return result;
@@ -75,13 +75,13 @@ pub fn version_strings(path: &Path) -> BTreeMap<&'static str, String> {
 pub fn verified_signer(path: &Path) -> Option<String> {
     let path = wide(&path.to_string_lossy());
     let mut file = WINTRUST_FILE_INFO {
-        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        cbStruct: super::struct_size::<WINTRUST_FILE_INFO>(),
         pcwszFilePath: path.as_ptr(),
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let mut data = WINTRUST_DATA {
-        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        cbStruct: super::struct_size::<WINTRUST_DATA>(),
         dwUIChoice: WTD_UI_NONE,
         dwUnionChoice: WTD_CHOICE_FILE,
         Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
@@ -114,9 +114,9 @@ pub fn verified_signer(path: &Path) -> Option<String> {
                     0,
                     ptr::null(),
                     name.as_mut_ptr(),
-                    name.len() as u32,
+                    name.len().try_into().ok()?,
                 );
-                (1 < len && len < name.len() as u32).then(|| read_wide(&name))
+                (1 < len && (len as usize) < name.len()).then(|| read_wide(&name))
             })
             .flatten();
         data.dwStateAction = WTD_STATEACTION_CLOSE;

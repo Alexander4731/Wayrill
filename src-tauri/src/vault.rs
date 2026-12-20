@@ -4,16 +4,11 @@ use std::{
     io::{self, Read, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
-use windows_sys::Win32::{
-    Foundation::{LocalFree, ERROR_BUSY, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION},
-    Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    },
-    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
-};
+use windows_sys::Win32::Foundation::{ERROR_BUSY, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+#[path = "../../service/dpapi.rs"]
+pub(crate) mod dpapi;
 // Share read access, but deny another writer before it can load stale drafts.
 // Windows releases the lease on process exit; the file is intentionally retained.
 pub fn lock_workspace(base: &Path) -> std::io::Result<File> {
@@ -54,49 +49,9 @@ fn crypt(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     if bytes.len() > MAX_WORKSPACE + 65536 {
         return Err("Protected data is too large.".into());
     }
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: bytes.len() as u32,
-        pbData: bytes.as_ptr() as *mut u8,
-    };
-    let mut output: CRYPT_INTEGER_BLOB = unsafe { std::mem::zeroed() };
-    let ok = unsafe {
-        if encrypt {
-            CryptProtectData(
-                &input,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                ptr::null_mut(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if ok == 0 {
-        return Err(
-            "Windows could not protect or unlock this user's data. The saved file was preserved."
-                .into(),
-        );
-    }
-    let result = if output.cbData == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() }
-    };
-    unsafe {
-        LocalFree(output.pbData.cast());
-    }
-    Ok(result)
+    dpapi::crypt(bytes, encrypt).map_err(|_| {
+        "Windows could not protect or unlock this user's data. The saved file was preserved.".into()
+    })
 }
 #[derive(Debug, serde::Serialize)]
 pub struct ReadError {
@@ -147,17 +102,19 @@ pub fn read_document(path: &Path, limit: usize) -> Result<Option<String>, ReadEr
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(ReadError::from_io(error)),
     };
-    let max_bytes = limit + 65536;
+    let too_large = || ReadError::invalid("Protected storage exceeds its limit.");
+    let max_bytes = limit.checked_add(65536).ok_or_else(too_large)?;
     let metadata = file.metadata().map_err(ReadError::from_io)?;
-    if metadata.len() > max_bytes as u64 {
-        return Err(ReadError::invalid("Protected storage exceeds its limit."));
-    }
-    let mut encrypted = Vec::with_capacity(metadata.len() as usize);
-    file.take((max_bytes + 1) as u64)
+    let length = usize::try_from(metadata.len())
+        .ok()
+        .filter(|&len| len <= max_bytes)
+        .ok_or_else(too_large)?;
+    let mut encrypted = Vec::with_capacity(length);
+    file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut encrypted)
         .map_err(ReadError::from_io)?;
     if encrypted.len() > max_bytes {
-        return Err(ReadError::invalid("Protected storage exceeds its limit."));
+        return Err(too_large());
     }
     let clear = crypt(&encrypted, false).map_err(ReadError::invalid)?;
     if clear.len() > limit {
@@ -201,20 +158,9 @@ pub fn write_document(path: &Path, text: &str, limit: usize) -> Result<(), Strin
         .and_then(|_| file.sync_all())
         .map_err(|_| "Cannot flush protected storage.")?;
     drop(file);
-    let wide = |p: &Path| {
-        p.as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
-    if unsafe {
-        MoveFileExW(
-            wide(&temporary).as_ptr(),
-            wide(path).as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
+    if crate::file_move::Publish::Replace
+        .commit(&temporary, path)
+        .is_err()
     {
         return Err("Cannot commit protected storage. Previous data was preserved.".into());
     }

@@ -691,7 +691,7 @@ mod tests {
         }
         fn write(&self, kind: &str, code: &str) {
             fn wire(field: u8, bytes: &[u8]) -> Vec<u8> {
-                let mut v = vec![field * 8 + 2, bytes.len() as u8];
+                let mut v = vec![field * 8 + 2, u8::try_from(bytes.len()).unwrap()];
                 v.extend(bytes);
                 v
             }

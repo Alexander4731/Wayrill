@@ -51,12 +51,14 @@ pub struct Add {
     path: Option<String>,
     package: Option<String>,
 }
-#[derive(Default)]
+// Each inventory is published as a unit. Readers can join policies and
+// serialize even a large application list without holding the worker lock.
+#[derive(Clone, Default)]
 struct Runtime {
-    browsers: Vec<Value>,
-    processes: Vec<Value>,
-    packages: Vec<Value>,
-    statuses: BTreeMap<String, Value>,
+    browsers: Arc<Vec<Value>>,
+    processes: Arc<Vec<Value>>,
+    packages: Arc<Vec<Value>>,
+    statuses: Arc<BTreeMap<String, Value>>,
     error: Option<String>,
     startup_error: Option<String>,
     catalog_requested: bool,
@@ -123,14 +125,17 @@ impl Manager {
         {
             state.catalog_requested = true;
         }
+        let snapshot = state.clone();
+        drop(state);
         self.state.1.notify_one();
-        Ok(self.snapshot(&state, &records))
+        Ok(Self::snapshot(&snapshot, &records))
     }
-    fn snapshot(&self, state: &Runtime, records: &Records) -> Value {
+    fn snapshot(state: &Runtime, records: &Records) -> Value {
         let mut rows = BTreeMap::new();
-        for browser in &state.browsers {
+        for browser in state.browsers.iter() {
             if let Some(path) = browser["path"].as_str() {
-                rows.insert(identity(path), json!({"id":identity(path),"path":path,"name":browser["name"],"revision":0,"policy":{"mode":"off","zone":""}}));
+                let id = identity(path);
+                rows.insert(id.clone(), json!({"id":id,"path":path,"name":browser["name"],"revision":0,"policy":{"mode":"off","zone":""}}));
             }
         }
         for (id, record) in records {
@@ -153,7 +158,7 @@ impl Manager {
                     json!({"phase":"preparing","message":"Preparing startup timezone settings…"})
                 } else { json!({"phase":"waiting"}) });
         }
-        json!({"browsers":rows.into_values().collect::<Vec<_>>(),"processes":state.processes,"packages":state.packages,"error":state.error,"startupError":state.startup_error})
+        json!({"browsers":rows.into_values().collect::<Vec<_>>(),"processes":state.processes.as_slice(),"packages":state.packages.as_slice(),"error":state.error,"startupError":state.startup_error})
     }
     pub fn refresh(&self) -> Result<Value> {
         self.state
@@ -362,6 +367,8 @@ fn validate_browser(browser: &Browser, owner: &str) -> Result<String> {
             "Cannot verify the Companion's browser process.",
         )
     };
+    // SAFETY: The query handle stays open while reading process times, image and token. The path
+    // capacity counts UTF-16 units and each output buffer is independent.
     unsafe {
         let process = Handle(OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -371,17 +378,14 @@ fn validate_browser(browser: &Browser, owner: &str) -> Result<String> {
         if process.0.is_null() {
             return Err(failure());
         }
-        let mut born: FILETIME = std::mem::zeroed();
-        let mut ended = std::mem::zeroed();
-        let mut kernel = std::mem::zeroed();
-        let mut user = std::mem::zeroed();
+        let [mut born, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
         if GetProcessTimes(process.0, &mut born, &mut ended, &mut kernel, &mut user) == 0
             || (((born.dwHighDateTime as u64) << 32) | born.dwLowDateTime as u64) != browser.created
         {
             return Err(failure());
         }
-        let mut image = vec![0; 32768];
-        let mut length = image.len() as u32;
+        let mut image = crate::win_size::path_buffer();
+        let mut length = crate::win_size::PATH_CAPACITY;
         if QueryFullProcessImageNameW(process.0, 0, image.as_mut_ptr(), &mut length) == 0 {
             return Err(failure());
         }
@@ -714,20 +718,14 @@ mod tests {
         )]);
         storage::write(&path, &records).unwrap();
         let manager = Manager::new(path.clone(), "test-owner");
-        manager
-            .state
-            .0
-            .lock()
-            .unwrap()
-            .browsers
-            .push(json!({"path":browser,"name":"Chrome"}));
-        manager
-            .state
-            .0
-            .lock()
-            .unwrap()
-            .statuses
-            .insert(id.clone(), json!({"phase":"applied","revision":1}));
+        {
+            let mut state = manager.state.0.lock().unwrap();
+            state.browsers = Arc::new(vec![json!({"path":browser,"name":"Chrome"})]);
+            state.statuses = Arc::new(BTreeMap::from([(
+                id.clone(),
+                json!({"phase":"applied","revision":1}),
+            )]));
+        }
         let edit = |revision| Edit {
             probe_job: None,
             id: id.clone(),

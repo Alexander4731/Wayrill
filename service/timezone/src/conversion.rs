@@ -1,17 +1,6 @@
 //! Preserve explicit zone arguments; replace only the process-default zone.
 use super::*;
 
-macro_rules! pair {
-    ($slot:ident, $kernel:ident, $base:ident, ($($arg:ident: $ty:ty),*) -> $ret:ty, $body:ident) => {
-        static $slot: HookPair = hook_pair();
-        unsafe extern "system" fn $kernel($($arg: $ty),*) -> $ret {
-            unsafe { $body($($arg),*, $slot[0].load(Ordering::Acquire)) }
-        }
-        unsafe extern "system" fn $base($($arg: $ty),*) -> $ret {
-            unsafe { $body($($arg),*, $slot[1].load(Ordering::Acquire)) }
-        }
-    };
-}
 pair!(TO_LOCAL, to_local, to_local_base, (zone: *const TIME_ZONE_INFORMATION, input: *const SYSTEMTIME, output: *mut SYSTEMTIME) -> i32, legacy);
 pair!(TO_UTC, to_utc, to_utc_base, (zone: *const TIME_ZONE_INFORMATION, input: *const SYSTEMTIME, output: *mut SYSTEMTIME) -> i32, legacy);
 pair!(TO_LOCAL_EX, to_local_ex, to_local_ex_base, (zone: *const DYNAMIC_TIME_ZONE_INFORMATION, input: *const SYSTEMTIME, output: *mut SYSTEMTIME) -> i32, dynamic);
@@ -32,6 +21,8 @@ unsafe fn legacy(
         .then(selected)
         .flatten()
         .map(legacy_information);
+    // SAFETY: The legacy conversion ABI matches this slot. The optional substituted zone lives
+    // through the call and both SYSTEMTIME pointers come from the caller.
     unsafe {
         mem::transmute::<*mut c_void, Convert<TIME_ZONE_INFORMATION>>(original)(
             value.as_ref().map_or(zone, ptr::from_ref),
@@ -47,6 +38,8 @@ unsafe fn dynamic(
     original: *mut c_void,
 ) -> i32 {
     let value = zone.is_null().then(selected).flatten();
+    // SAFETY: The dynamic conversion slot has this ABI. A substituted local zone is borrowed only
+    // for the call and the time pointers are forwarded unchanged.
     unsafe {
         mem::transmute::<*mut c_void, Convert<DYNAMIC_TIME_ZONE_INFORMATION>>(original)(
             value.as_ref().map_or(zone, ptr::from_ref),
@@ -67,6 +60,8 @@ unsafe fn for_year(
         *mut TIME_ZONE_INFORMATION,
     ) -> i32;
     let value = zone.is_null().then(selected).flatten();
+    // SAFETY: The year query slot matches Query. The explicit or local dynamic zone stays live
+    // through this synchronous call.
     unsafe {
         mem::transmute::<*mut c_void, Query>(original)(
             year,
@@ -76,10 +71,19 @@ unsafe fn for_year(
     }
 }
 unsafe fn local_file(input: *const FILETIME, output: *mut FILETIME, original: *mut c_void) -> i32 {
+    // SAFETY: Forward both caller FILETIME pointers with the matching local-time conversion slot.
     unsafe { file(input, output, original, false) }
 }
 unsafe fn utc_file(input: *const FILETIME, output: *mut FILETIME, original: *mut c_void) -> i32 {
+    // SAFETY: Forward both caller FILETIME pointers with the matching UTC conversion slot.
     unsafe { file(input, output, original, true) }
+}
+fn filetime(ticks: u64) -> FILETIME {
+    let [a, b, c, d, e, f, g, h] = ticks.to_le_bytes();
+    FILETIME {
+        dwLowDateTime: u32::from_le_bytes([a, b, c, d]),
+        dwHighDateTime: u32::from_le_bytes([e, f, g, h]),
+    }
 }
 fn shifted(input: FILETIME, bias: i64, to_utc: bool) -> Option<FILETIME> {
     let ticks = ((input.dwHighDateTime as u64) << 32) | input.dwLowDateTime as u64;
@@ -87,10 +91,7 @@ fn shifted(input: FILETIME, bias: i64, to_utc: bool) -> Option<FILETIME> {
     let ticks = ticks
         .checked_add_signed(change)
         .filter(|t| *t <= i64::MAX as u64)?;
-    Some(FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    })
+    Some(filetime(ticks))
 }
 unsafe fn file(
     input: *const FILETIME,
@@ -99,6 +100,8 @@ unsafe fn file(
     to_utc: bool,
 ) -> i32 {
     let Some(zone) = selected() else {
+        // SAFETY: Both native file-time functions have this ABI and receive the original caller
+        // pointers.
         return unsafe {
             mem::transmute::<
                 *mut c_void,
@@ -115,19 +118,21 @@ unsafe fn file(
     };
     if !input.is_null() && !output.is_null() {
         if let Some(value) = shifted(
+            // SAFETY: The checked native input is readable for one FILETIME, copied before any
+            // output write.
             unsafe { input.read() },
             zone.Bias as i64 + extra as i64,
             to_utc,
         ) {
+            // SAFETY: The caller supplies one writable FILETIME. The input copy is already
+            // complete.
             unsafe {
                 output.write(value);
             }
             return 1;
         }
     }
-    unsafe {
-        SetLastError(ERROR_INVALID_PARAMETER);
-    }
+    invalid_parameter();
     0
 }
 
@@ -187,10 +192,6 @@ mod tests {
     use super::*;
     #[test]
     fn file_bias_converts_in_both_directions_and_rejects_out_of_range_results() {
-        let filetime = |ticks: u64| FILETIME {
-            dwLowDateTime: ticks as u32,
-            dwHighDateTime: (ticks >> 32) as u32,
-        };
         let ticks = |value: FILETIME| {
             (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
         };

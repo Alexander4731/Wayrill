@@ -163,12 +163,16 @@ impl Image {
         // The PE export name table is lexically sorted. Two bounded searches avoid
         // reading thousands of unrelated symbols from large Electron executables.
         for &expected in expected {
+            let limit = u32::try_from(expected.len())
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(invalid)?;
             let (mut low, mut high) = (0, count as usize);
             let mut found = false;
             while low < high {
                 let mid = low + (high - low) / 2;
                 let rva = u32::from_le_bytes(rvas[mid * 4..mid * 4 + 4].try_into().unwrap());
-                let name = self.prefix(rva, expected.len() as u32 + 1)?;
+                let name = self.prefix(rva, limit)?;
                 let end = name.iter().position(|v| *v == 0).unwrap_or(name.len());
                 match name[..end].cmp(expected) {
                     std::cmp::Ordering::Less => low = mid + 1,

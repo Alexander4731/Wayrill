@@ -243,8 +243,10 @@ impl Index {
                             check_stopped(stop)?;
                         }
                         group.records.push((
-                            (record.as_ptr() as usize - data.as_ptr() as usize) as u32,
-                            record.len() as u32,
+                            u32::try_from(record.as_ptr() as usize - data.as_ptr() as usize)
+                                .map_err(|_| invalid("Resource record offset is too large."))?,
+                            u32::try_from(record.len())
+                                .map_err(|_| invalid("Resource record is too large."))?,
                         ));
                         if q.kind == "geosite" {
                             group.attributes.extend(attributes(record)?)
@@ -540,22 +542,30 @@ impl Browser {
             stamp: key,
             phase: Phase::Queued,
         });
+        drop(queue);
         wake.notify_one();
         Ok(reply)
     }
 
     pub fn read(&self, job: &str, generation: impl FnOnce(&str) -> u64) -> Result<Value> {
-        let mut queue = self.queue.0.lock().unwrap();
-        let i = queue.tracked(job).ok_or_else(|| {
+        let expired = || {
             ApiError::new(
                 "RESOURCE_BROWSE_EXPIRED",
                 "This resource lookup is no longer available.",
             )
-        })?;
-        let page = &queue.pages[i];
-        let latest = stamp(&self.root, &page.query, generation(&page.query.file));
+        };
+        let query = {
+            let queue = self.queue.0.lock().unwrap();
+            let i = queue.tracked(job).ok_or_else(expired)?;
+            queue.pages[i].query.clone()
+        };
+        // A lookup can finish or be cancelled during the filesystem check.
+        // Resolve its ticket again rather than reusing an old queue index.
+        let latest = stamp(&self.root, &query, generation(&query.file));
+        let mut queue = self.queue.0.lock().unwrap();
+        let i = queue.tracked(job).ok_or_else(expired)?;
         match latest {
-            Ok(stamp) if stamp == page.stamp => queue.reply(i),
+            Ok(stamp) if stamp == queue.pages[i].stamp => queue.reply(i),
             other => {
                 queue.retire(i);
                 Err(other.err().unwrap_or_else(changed))
@@ -608,7 +618,7 @@ mod tests {
         let mut result = vec![(n << 3) | 2];
         let mut size = data.len();
         loop {
-            let b = (size & 127) as u8;
+            let b = size.to_le_bytes()[0] & 127;
             size >>= 7;
             result.push(if size > 0 { b | 128 } else { b });
             if size == 0 {
@@ -698,6 +708,28 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn cancellation_during_a_generation_check_cannot_return_the_next_page() {
+        let browser = Browser::new(PathBuf::new());
+        let mut query = query("geoip");
+        query.track = true;
+        query.cidr = "192.0.2.0/24".into();
+        for job in ["old", "next"] {
+            browser.queue.0.lock().unwrap().pages.push_back(Page {
+                job: job.into(),
+                stamp: stamp(Path::new(""), &query, 0).unwrap(),
+                query: query.clone(),
+                phase: Phase::Complete(Ok(json!({"id":job}))),
+            });
+        }
+        let result = browser.read("old", |_| {
+            browser.queue.0.try_lock().unwrap().retire(0);
+            0
+        });
+        assert_eq!(result.unwrap_err().code, "RESOURCE_BROWSE_EXPIRED");
+        assert_eq!(browser.read("next", |_| 0).unwrap()["id"], "next");
+    }
+
     fn index(kind: &str) -> Index {
         let data = dataset(kind);
         let root = std::env::temp_dir().join(format!(

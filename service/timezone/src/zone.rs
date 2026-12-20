@@ -23,8 +23,9 @@ pub fn systemtime_bytes(value: SYSTEMTIME) -> [u8; 16] {
 }
 pub fn resolve(zone: &str) -> Result<DYNAMIC_TIME_ZONE_INFORMATION, u32> {
     let key: Vec<u16> = windows_key(zone)?.encode_utf16().collect();
+    // SAFETY: The enumerator writes one complete zone into the live, correctly typed output.
     unsafe {
-        let mut value: DYNAMIC_TIME_ZONE_INFORMATION = mem::zeroed();
+        let mut value = DYNAMIC_TIME_ZONE_INFORMATION::default();
         let mut index = 0;
         while EnumDynamicTimeZoneInformation(index, &mut value) == ERROR_SUCCESS {
             let end = value
@@ -46,6 +47,9 @@ pub fn windows_key(zone: &str) -> Result<String, u32> {
     if id.len() > 128 || zone.contains('\0') {
         return Err(ERROR_INVALID_PARAMETER);
     }
+    // SAFETY: The terminated ICU library name is resolved only in System32. The C export takes the
+    // terminated input, a 128-unit UTF-16 output and a writable status. FreeLibrary follows its
+    // last use.
     unsafe {
         let library: Vec<u16> = "icu.dll".encode_utf16().chain(Some(0)).collect();
         let dll = LoadLibraryExW(

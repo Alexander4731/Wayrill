@@ -23,7 +23,7 @@ const VIEWS: [u32; 2] = [RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY];
 
 pub(crate) fn registry(root: HKEY, key: &str, name: &str, flags: u32) -> Option<String> {
     let mut data = [0u16; 1024];
-    let mut size = (data.len() * 2) as u32;
+    let mut size = u32::try_from(std::mem::size_of_val(&data)).ok()?;
     // SAFETY: key and value are terminated and the writable buffer has the
     // specified capacity. The registry never retains these pointers.
     let status = unsafe {
@@ -326,7 +326,7 @@ fn subkeys(root: HKEY, path: &str, view: u32, deadline: Instant) -> Vec<String> 
         if Instant::now() >= deadline {
             break;
         }
-        let mut len = buf.len() as u32;
+        let mut len = buf.len().try_into().expect("fixed registry name buffer");
         // SAFETY: the handle stays open and the buffer has the declared capacity.
         let result = unsafe {
             RegEnumKeyExW(

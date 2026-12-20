@@ -331,18 +331,19 @@ impl Supervisor {
         true
     }
     pub fn snapshot(&self) -> Value {
-        let (state, error, next) = match &self.state {
-            State::Stopped => ("stopped", None, None),
-            State::Healthy(_) => ("healthy", None, None),
-            State::Waiting { at, error } => (
-                "waiting",
-                Some(error),
-                Some(crate::traffic::timestamp_ms().saturating_add(
-                    at.saturating_duration_since(Instant::now()).as_millis() as u64,
-                )),
-            ),
-            State::Blocked(error) => ("blocked", Some(error), None),
-        };
+        let (state, error, next) =
+            match &self.state {
+                State::Stopped => ("stopped", None, None),
+                State::Healthy(_) => ("healthy", None, None),
+                State::Waiting { at, error } => (
+                    "waiting",
+                    Some(error),
+                    Some(crate::traffic::timestamp_ms().saturating_add(
+                        wayrill_diagnostics::millis(at.saturating_duration_since(Instant::now())),
+                    )),
+                ),
+                State::Blocked(error) => ("blocked", Some(error), None),
+            };
         json!({"desiredState":match self.desired { Desired::Running(_)=>"running",Desired::Stopped=>"stopped",Desired::Unknown=>"unknown" },"bootPending":self.boot_pending(),"state":state,"attempts":self.attempts,"nextAttemptMs":next,"lastError":error})
     }
 }

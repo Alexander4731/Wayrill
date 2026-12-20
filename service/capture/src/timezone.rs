@@ -301,7 +301,7 @@ fn arguments(process: HANDLE) -> Option<Vec<String>> {
             0,
             &mut size,
         );
-        if size < std::mem::size_of::<UNICODE_STRING>() as u32 || size > 131072 {
+        if (size as usize) < std::mem::size_of::<UNICODE_STRING>() || size > 131072 {
             return None;
         }
         let mut data = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
@@ -352,7 +352,7 @@ fn package_application(process: windows_sys::Win32::Foundation::HANDLE, image: &
     // their actual capacities, and no API retains the input or output pointers.
     unsafe {
         let mut name = [0u16; 256];
-        let mut length = name.len() as u32;
+        let mut length = name.len().try_into().expect("fixed package name buffer");
         if GetPackageFullName(process, &mut length, name.as_mut_ptr()) != 0 {
             return false;
         }

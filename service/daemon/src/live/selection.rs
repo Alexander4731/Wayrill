@@ -154,10 +154,7 @@ async fn socks(address: SocketAddr, password: &str) -> io::Result<TcpStream> {
     if response != [5, 2] {
         return Err(io::Error::other("Private core authentication required."));
     }
-    let mut auth = vec![1, 7];
-    auth.extend_from_slice(b"wayrill");
-    auth.push(password.len() as u8);
-    auth.extend_from_slice(password.as_bytes());
+    let auth = crate::sockets::socks_auth("wayrill", password)?;
     stream.write_all(&auth).await?;
     stream.read_exact(&mut response).await?;
     if response != [1, 0] {

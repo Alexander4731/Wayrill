@@ -1556,6 +1556,7 @@ version = "0.42.2"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
+ "getrandom",
  "hyper-util",
  "idna",
  "ipnet",
@@ -1565,6 +1566,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "tokio",
  "tonic",
  "tonic-prost",

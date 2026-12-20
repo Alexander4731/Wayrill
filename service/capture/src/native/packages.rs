@@ -81,6 +81,9 @@ pub fn read(owner_sid: Option<&str>) -> Result<Vec<Package>> {
         })
         .collect();
     result.sort_by(|(a, aw), (b, bw)| {
+        let (Ok(a_len), Ok(b_len)) = (i32::try_from(aw.len()), i32::try_from(bw.len())) else {
+            return a.name.cmp(&b.name);
+        };
         // SAFETY: UTF-16 buffers are retained for the entire comparison with
         // explicit lengths. NULL locale selects the current Windows user locale.
         let order = unsafe {
@@ -88,9 +91,9 @@ pub fn read(owner_sid: Option<&str>) -> Result<Vec<Package>> {
                 std::ptr::null(),
                 1,
                 aw.as_ptr(),
-                aw.len() as i32,
+                a_len,
                 bw.as_ptr(),
-                bw.len() as i32,
+                b_len,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,

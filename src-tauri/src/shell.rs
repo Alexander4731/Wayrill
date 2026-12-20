@@ -27,6 +27,8 @@ pub fn open_release_page(tag: Option<String>) -> Result<(), String> {
 // target directly to the shell, without Explorer's command-line parsing.
 pub(crate) fn open(target: &OsStr, description: &str) -> Result<(), String> {
     let target: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+    // SAFETY: The open verb and target are terminated and live through the call. The remaining
+    // optional pointers are null.
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),

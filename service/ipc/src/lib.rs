@@ -125,6 +125,8 @@ pub mod windows {
         text.encode_utf16().chain(Some(0)).collect()
     }
     fn service_pid() -> Result<u32> {
+        // SAFETY: The terminated service name and correctly sized status buffer are synchronous
+        // inputs. Each successfully opened SCM handle is closed once.
         unsafe {
             let manager = OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_CONNECT);
             if manager.is_null() {
@@ -145,13 +147,15 @@ pub mod windows {
                     "Wayrill service is not installed or accessible.",
                 ));
             }
-            let mut status: SERVICE_STATUS_PROCESS = std::mem::zeroed();
+            let mut status = SERVICE_STATUS_PROCESS::default();
             let mut needed = 0;
             let result = QueryServiceStatusEx(
                 service,
                 SC_STATUS_PROCESS_INFO,
                 (&mut status as *mut SERVICE_STATUS_PROCESS).cast(),
-                std::mem::size_of_val(&status) as u32,
+                std::mem::size_of_val(&status)
+                    .try_into()
+                    .expect("service status size"),
                 &mut needed,
             );
             CloseServiceHandle(service);
@@ -168,6 +172,8 @@ pub mod windows {
         let pid = service_pid()?;
         let until = Instant::now() + Duration::from_secs(3);
         loop {
+            // SAFETY: CreateFileW opens a terminated pipe path for overlapped I/O. The handle is
+            // either closed on a failed PID check or transferred once to Tokio.
             unsafe {
                 // Individual write rights exclude FILE_CREATE_PIPE_INSTANCE. Identification
                 // prevents a spoofed pipe server from impersonating a privileged client.
@@ -274,6 +280,8 @@ pub mod windows {
     /// Refresh this user's WinINet cache after the service changes settings in session 0.
     /// This sends notifications only; registry/system settings remain service-owned.
     pub fn refresh_environment() {
+        // SAFETY: WM_SETTINGCHANGE receives a terminated UTF-16 environment name and a writable
+        // result slot during the broadcast.
         unsafe {
             use windows_sys::Win32::UI::WindowsAndMessaging::*;
             let environment: Vec<u16> = "Environment".encode_utf16().chain(Some(0)).collect();
@@ -291,6 +299,7 @@ pub mod windows {
     }
     /// A scope preference changes which store every WinINet consumer reads.
     pub fn notify_proxy_scope() {
+        // SAFETY: The global scope-change notification takes no buffer or session handle.
         unsafe {
             use windows_sys::Win32::Networking::WinInet::*;
             InternetSetOptionW(
@@ -302,6 +311,7 @@ pub mod windows {
         }
     }
     pub fn refresh_proxy_cache() {
+        // SAFETY: These WinINet notifications refresh process-wide settings and take no data.
         unsafe {
             use windows_sys::Win32::Networking::WinInet::*;
             InternetSetOptionW(

@@ -27,7 +27,7 @@ use windows_sys::Win32::{
 
 const REGISTRY: &str = "Software\\Martin Prikryl\\WinSCP 2\\Sessions";
 const PUTTY_REGISTRY: &str = "Software\\SimonTatham\\PuTTY\\Sessions";
-const MAX_INI: u64 = 16 * 1024 * 1024;
+const MAX_INI: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "source", rename_all = "lowercase")]
@@ -96,6 +96,7 @@ fn file_version(path: &Path) -> Option<[u16; 4]> {
         return None;
     }
     let mut data = vec![0u8; size as usize];
+    // SAFETY: The terminated path is unchanged and data holds size writable bytes.
     if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
         return None;
     }
@@ -130,7 +131,14 @@ fn fixed_version(data: &[u8]) -> Option<[u16; 4]> {
     }
     let ms = dword(std::mem::offset_of!(VS_FIXEDFILEINFO, dwFileVersionMS))?;
     let ls = dword(std::mem::offset_of!(VS_FIXEDFILEINFO, dwFileVersionLS))?;
-    Some([(ms >> 16) as u16, ms as u16, (ls >> 16) as u16, ls as u16])
+    // Each version DWORD packs two independent 16-bit fields.
+    let words = |value: u32| {
+        let [a, b, c, d] = value.to_be_bytes();
+        [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
+    };
+    let [major, minor] = words(ms);
+    let [patch, build] = words(ls);
+    Some([major, minor, patch, build])
 }
 fn version_text(version: [u16; 4]) -> String {
     format!(
@@ -151,6 +159,7 @@ fn compatibility_error(version: Option<[u16; 4]>) -> Option<String> {
 struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: Key owns this successful RegOpenKeyExW result and drops it once.
         unsafe {
             RegCloseKey(self.0);
         }
@@ -158,6 +167,8 @@ impl Drop for Key {
 }
 fn open_key(parent: HKEY, name: &str) -> Result<Key> {
     let mut key = std::ptr::null_mut();
+    // SAFETY: The parent is a predefined key or held open by the caller. The subkey is terminated
+    // and key is writable.
     let status = unsafe { RegOpenKeyExW(parent, wide(name).as_ptr(), 0, KEY_READ, &mut key) };
     if status != ERROR_SUCCESS {
         return Err(RemoteError::new("WINSCP_SESSIONS", "Cannot read saved WinSCP sessions for this Windows user. Open WinSCP and save an SSH session first."));
@@ -171,6 +182,8 @@ fn registry_text(key: &Key, name: &str) -> Option<String> {
     let mut bytes = 0;
     let mut kind = 0;
     let name = wide(name);
+    // SAFETY: The open key and terminated name outlive both queries. The first asks only for size
+    // and type. The second advertises at most the allocated byte capacity.
     unsafe {
         if RegQueryValueExW(
             key.0,
@@ -195,6 +208,8 @@ fn registry_text(key: &Key, name: &str) -> Option<String> {
             buffer.as_mut_ptr().cast(),
             &mut bytes,
         ) != ERROR_SUCCESS
+            || !matches!(kind, REG_SZ | REG_EXPAND_SZ)
+            || !bytes.is_multiple_of(2)
         {
             return None;
         }
@@ -206,6 +221,7 @@ fn dword(key: &Key, name: &str) -> Option<u32> {
     let mut number = 0u32;
     let mut kind = 0;
     let mut size = 4;
+    // SAFETY: The open key and terminated name outlive the query. size describes exactly one u32.
     let result = unsafe {
         RegQueryValueExW(
             key.0,
@@ -248,15 +264,23 @@ fn ansi(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    let mut output = vec![0u16; bytes.len() * 2];
+    let Ok(input_len) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    let Some(output_len) = input_len.checked_mul(2) else {
+        return String::from_utf8_lossy(bytes).into_owned();
+    };
+    let mut output = vec![0u16; output_len as usize];
+    // SAFETY: The byte count matches the input and the separate output holds output_len UTF-16
+    // units.
     let count = unsafe {
         MultiByteToWideChar(
             CP_ACP,
             0,
             bytes.as_ptr(),
-            bytes.len() as i32,
+            input_len,
             output.as_mut_ptr(),
-            output.len() as i32,
+            output_len,
         )
     };
     if count > 0 {
@@ -322,11 +346,16 @@ fn save(preferences: &Preferences) -> Result<()> {
 }
 fn expand(path: &str) -> PathBuf {
     let text = wide(path.trim_matches('"'));
-    let mut result = vec![0u16; 32768];
+    let mut result = crate::win_size::path_buffer();
+    // SAFETY: The input is terminated and the independent output buffer holds PATH_CAPACITY units.
     let len = unsafe {
-        ExpandEnvironmentStringsW(text.as_ptr(), result.as_mut_ptr(), result.len() as u32)
+        ExpandEnvironmentStringsW(
+            text.as_ptr(),
+            result.as_mut_ptr(),
+            crate::win_size::PATH_CAPACITY,
+        )
     };
-    if len > 0 && len <= result.len() as u32 {
+    if len > 0 && len <= crate::win_size::PATH_CAPACITY {
         PathBuf::from(String::from_utf16_lossy(&result[..len as usize - 1]))
     } else {
         PathBuf::from(path)
@@ -442,7 +471,7 @@ fn ini_candidates(executable: Option<&Path>, preferences: &Preferences) -> Vec<P
     found
 }
 fn ini_text(bytes: &[u8]) -> Result<String> {
-    if bytes.len() > MAX_INI as usize {
+    if bytes.len() > MAX_INI {
         return Err(RemoteError::new(
             "WINSCP_INI",
             "The WinSCP INI exceeds 16 MiB.",
@@ -553,8 +582,11 @@ fn registry_sessions<T>(path: &str, read: impl Fn(String, &Key) -> T) -> Result<
     let root = open_key(HKEY_CURRENT_USER, path)?;
     let mut sites = Vec::new();
     for index in 0..4096 {
-        let mut name = vec![0u16; 1024];
-        let mut len = name.len() as u32;
+        const NAME_CAPACITY: u32 = 1024;
+        let mut name = vec![0u16; NAME_CAPACITY as usize];
+        let mut len = NAME_CAPACITY;
+        // SAFETY: The root key stays open and len is initialized to the writable name capacity in
+        // UTF-16 units.
         let result = unsafe {
             RegEnumKeyExW(
                 root.0,
@@ -791,7 +823,7 @@ fn inspect(preferences: &Preferences) -> Result<Inventory> {
             .map_err(|_| RemoteError::new("WINSCP_INI", "Cannot read the selected WinSCP INI."))?;
         use std::io::Read;
         let mut bytes = Vec::new();
-        file.take(MAX_INI + 1)
+        file.take((MAX_INI + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| RemoteError::new("WINSCP_INI", "Cannot read the selected WinSCP INI."))?;
         parse_ini(&bytes)?
@@ -902,22 +934,27 @@ pub fn choose(kind: &str, owner: usize) -> Result<Option<Inventory>> {
             ))
         }
     };
-    let mut filename = vec![0u16; 32768];
+    let mut filename = crate::win_size::path_buffer();
     let filter = wide(filter);
     let title = wide(title);
-    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    dialog.lStructSize = std::mem::size_of_val(&dialog) as u32;
-    dialog.hwndOwner = owner as _;
-    dialog.lpstrFile = filename.as_mut_ptr();
-    dialog.nMaxFile = filename.len() as u32;
-    dialog.lpstrTitle = title.as_ptr();
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.Flags = OFN_EXPLORER
-        | OFN_FILEMUSTEXIST
-        | OFN_PATHMUSTEXIST
-        | OFN_NOCHANGEDIR
-        | OFN_DONTADDTORECENT;
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: crate::win_size::of::<OPENFILENAMEW>(),
+        hwndOwner: owner as _,
+        lpstrFile: filename.as_mut_ptr(),
+        nMaxFile: crate::win_size::PATH_CAPACITY,
+        lpstrTitle: title.as_ptr(),
+        lpstrFilter: filter.as_ptr(),
+        Flags: OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    // SAFETY: The size and writable filename capacity match the dialog and buffer. All terminated
+    // strings and the double-NUL filter live through the modal call.
     if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+        // SAFETY: This reads the calling thread’s error immediately after the failed dialog call.
         if unsafe { CommDlgExtendedError() } != 0 {
             return Err(RemoteError::new(
                 "WINSCP_SETUP",
@@ -1132,7 +1169,7 @@ mod tests {
     #[test]
     fn duplicate_sessions_and_oversized_files_fail() {
         assert!(parse_ini(b"[Sessions\\Same]\nHostName=a\n[Sessions\\same]\nHostName=b").is_err());
-        assert!(ini_text(&vec![b' '; MAX_INI as usize + 1]).is_err());
+        assert!(ini_text(&vec![b' '; MAX_INI + 1]).is_err());
         assert!(ini_text(&[0xff, 0xfe, 1]).is_err());
     }
 }

@@ -22,6 +22,9 @@ use windows_sys::Win32::{
     System::SystemInformation::GetSystemTimePreciseAsFileTime,
 };
 
+fn struct_size<T>() -> u32 {
+    u32::try_from(size_of::<T>()).expect("Windows structure size must fit a DWORD")
+}
 fn win32() -> Error {
     std::io::Error::last_os_error().into()
 }

@@ -145,10 +145,9 @@ fn application_predicates(rule: &Value) -> Option<Vec<usize>> {
         let bits = class
             .chars()
             .try_fold(15, |bits, digit| Some(bits & digit.to_digit(16)?))?;
-        let expected = "0123456789abcdef"
-            .chars()
-            .enumerate()
-            .filter_map(|(n, c)| ((n as u32 & bits) == bits).then_some(c));
+        let expected = (0..16)
+            .filter(|n| n & bits == bits)
+            .filter_map(|n| char::from_digit(n, 16));
         if bits == 0 || !class.chars().eq(expected) {
             return None;
         }
@@ -580,8 +579,12 @@ impl Log {
                 }
             }
         }
-        json!({"instanceId":instance,"generation":session.map(|s|s.generation),
-            "revision":session.map(|s|s.revision),"state":if state.collecting {"collecting"} else {"stopped"},
+        let generation = session.map(|s| s.generation);
+        let revision = session.map(|s| s.revision);
+        let collecting = state.collecting;
+        drop(state);
+        json!({"instanceId":instance,"generation":generation,
+            "revision":revision,"state":if collecting {"collecting"} else {"stopped"},
             "rules":matches.into_iter().map(|(index, matches)|json!({"index":index,"matches":matches})).collect::<Vec<_>>()})
     }
     #[cfg(test)]

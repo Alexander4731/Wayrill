@@ -874,7 +874,7 @@ fn parse_status(output: &[u8]) -> Result<ServerStatus> {
         || status.reboot.packages.len() > 512
         || status.apt.packages.len() > 4096
         || (status.apt.error.is_none()
-            && status.apt.upgraded != Some(status.apt.packages.len() as u32))
+            && status.apt.upgraded.map(|n| n as usize) != Some(status.apt.packages.len()))
     {
         return Err(RemoteError::new("SERVER_STATUS", "The server status exceeded its result limits or contained inconsistent package counts."));
     }

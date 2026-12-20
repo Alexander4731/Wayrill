@@ -51,8 +51,7 @@ impl Capture {
         let mut present = BTreeSet::new();
         let mut other = BTreeSet::new();
         visit_routes(|row, prefix| {
-            // SAFETY: Value is the integer representation of the row's LUID.
-            if unsafe { row.InterfaceLuid.Value } == self.luid {
+            if luid_id(row.InterfaceLuid) == self.luid {
                 present.insert(prefix);
             } else if row.ValidLifetime != 0 {
                 other.insert(prefix);
@@ -71,7 +70,7 @@ impl Capture {
                 // A new /32 must not exempt an entire /1 if Windows changed
                 // routes between the snapshot and this lookup.
                 prefix >= bits
-                    && unsafe { row.InterfaceLuid.Value } != self.luid
+                    && super::luid_id(row.InterfaceLuid) != self.luid
                     && network::ip(&row.DestinationPrefix.Prefix)
                         .is_some_and(|ip| other.contains(&(ip, prefix)))
             })
@@ -99,7 +98,7 @@ fn captured_ranges(
         let max = if v4 { u128::from(u32::MAX) } else { u128::MAX };
         let ip = |n: u128| {
             if v4 {
-                IpAddr::V4((n as u32).into())
+                IpAddr::V4(u32::try_from(n).expect("IPv4 range boundary").into())
             } else {
                 IpAddr::V6(n.into())
             }

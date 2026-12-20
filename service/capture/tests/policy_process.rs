@@ -412,7 +412,7 @@ fn repeated_missing_exit_batches_remain_bounded_without_resetting_live_history()
     for batch in 0..80 {
         let now = 1_000_000_000 * (batch + 1);
         tree.update(
-            (0..1000).map(|i| process((1000 + i) as u32, now + i, 0, "short.exe")),
+            (0..1000u32).map(|i| process(1000 + i, now + i64::from(i), 0, "short.exe")),
             now,
         )
         .unwrap();

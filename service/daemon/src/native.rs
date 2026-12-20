@@ -19,6 +19,12 @@ use windows_sys::Win32::{
     Security::{Authorization::*, *},
     System::{JobObjects::*, Pipes::*, RemoteDesktop::*, Threading::*},
 };
+pub(crate) fn random_bytes<const N: usize>() -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
@@ -66,18 +72,21 @@ pub(crate) fn require_offline_installer() -> Result<()> {
     };
     let invalid = |message| ApiError::new("INSTALLER_STATE", message);
     let mut token = ptr::null_mut();
+    // SAFETY: The current process pseudo-handle is valid and token receives a new handle.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return Err(os_error("Identify installer caller"));
     }
     let token = Handle(token);
     let mut elevation = TOKEN_ELEVATION::default();
     let mut size = 0;
+    // SAFETY: The live query token selects TokenElevation and the output size is that of
+    // TOKEN_ELEVATION.
     if unsafe {
         GetTokenInformation(
             token.0,
             TokenElevation,
             (&mut elevation as *mut TOKEN_ELEVATION).cast(),
-            std::mem::size_of_val(&elevation) as u32,
+            crate::win_size::of_val(&elevation),
             &mut size,
         )
     } == 0
@@ -109,10 +118,15 @@ pub(crate) fn require_offline_installer() -> Result<()> {
 }
 
 pub struct Handle(pub HANDLE);
+// SAFETY: This wrapper owns process-wide kernel handles with no thread affinity.
 unsafe impl Send for Handle {}
+// SAFETY: Shared access does not transfer ownership. Drop requires exclusive access and Windows
+// synchronizes kernel handle operations.
 unsafe impl Sync for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: Only owned kernel handles are closed here, once, excluding both failure
+        // sentinels.
         unsafe {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 CloseHandle(self.0);
@@ -166,9 +180,14 @@ pub const XRAY_VERSION: &str = env!("WAYRILL_XRAY_VERSION");
 pub const XRAY_SHA: &str = env!("WAYRILL_XRAY_SHA");
 pub const XRAY_CONFIG_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 pub fn token_sid(token: HANDLE) -> Result<String> {
+    // SAFETY: The token is queried synchronously. The DWORD-sized byte count bounds the aligned
+    // storage and the returned SID is copied while that storage is live.
     unsafe {
         let mut bytes = 0;
         GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut bytes);
+        if bytes < crate::win_size::of::<TOKEN_USER>() {
+            return Err(os_error("Size token identity"));
+        }
         let mut storage = vec![0u64; (bytes as usize).div_ceil(8)];
         if GetTokenInformation(
             token,
@@ -191,6 +210,8 @@ pub fn token_sid(token: HANDLE) -> Result<String> {
     }
 }
 pub fn authorize_pipe(pipe: HANDLE, owner: &str) -> Result<()> {
+    // SAFETY: The server owns the connected pipe. Impersonation and the thread token query stay on
+    // this thread until the revert guard runs.
     unsafe {
         if ImpersonateNamedPipeClient(pipe) == 0 {
             return Err(os_error("Identify pipe client"));
@@ -198,6 +219,8 @@ pub fn authorize_pipe(pipe: HANDLE, owner: &str) -> Result<()> {
         struct Revert;
         impl Drop for Revert {
             fn drop(&mut self) {
+                // SAFETY: Created only after successful impersonation, this local guard never
+                // crosses a thread boundary.
                 unsafe {
                     if RevertToSelf() == 0 {
                         std::process::abort();
@@ -224,6 +247,8 @@ pub fn authorize_pipe(pipe: HANDLE, owner: &str) -> Result<()> {
 pub struct SecurityDescriptor(*mut std::ffi::c_void);
 impl SecurityDescriptor {
     pub fn pipe(owner: &str) -> Result<Self> {
+        // SAFETY: The SDDL string is terminated. On success p receives a new local allocation owned
+        // by Self.
         unsafe {
             let mut p = ptr::null_mut();
             let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;{owner})");
@@ -241,7 +266,7 @@ impl SecurityDescriptor {
     }
     pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            nLength: crate::win_size::of::<SECURITY_ATTRIBUTES>(),
             lpSecurityDescriptor: self.0,
             bInheritHandle: 0,
         }
@@ -249,6 +274,8 @@ impl SecurityDescriptor {
 }
 impl Drop for SecurityDescriptor {
     fn drop(&mut self) {
+        // SAFETY: The converted descriptor is uniquely owned and released with its matching
+        // allocator.
         unsafe {
             LocalFree(self.0);
         }
@@ -265,6 +292,8 @@ impl CoreIdentity<'_> {
     pub(crate) fn token(self) -> Result<Handle> {
         match self {
             Self::Owner(owner) => owner_token(owner),
+            // SAFETY: Account and domain are terminated and live for LogonUserW. The successful
+            // token is immediately adopted by Handle.
             Self::LocalService => unsafe {
                 let mut token = ptr::null_mut();
                 if LogonUserW(
@@ -295,6 +324,8 @@ fn owner_token(owner: &str) -> Result<Handle> {
     owner_token_in_session(owner, None)
 }
 fn owner_token_in_session(owner: &str, desktop: Option<u32>) -> Result<Handle> {
+    // SAFETY: WTS returns count session entries. Each successful token is independently owned, and
+    // no borrowed session data survives WTSFreeMemory.
     unsafe {
         let mut sessions = ptr::null_mut();
         let mut count = 0;
@@ -356,6 +387,8 @@ enum TokenScope {
 }
 
 fn restricted_token(token: Handle, scope: TokenScope) -> Result<Handle> {
+    // SAFETY: The SID allocation outlives the single optional disabled group. Both token handles
+    // stay live for the calls and the session buffer is one DWORD.
     unsafe {
         let mut admin = ptr::null_mut();
         if ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admin) == 0 {
@@ -377,9 +410,10 @@ fn restricted_token(token: Handle, scope: TokenScope) -> Result<Handle> {
             ptr::null(),
             &mut restricted,
         );
+        let failure = (ok == 0).then(|| os_error("Restrict Xray token"));
         LocalFree(admin);
-        if ok == 0 {
-            return Err(os_error("Restrict Xray token"));
+        if let Some(error) = failure {
+            return Err(error);
         }
         let restricted = Handle(restricted);
         let session: u32 = 0;
@@ -396,12 +430,42 @@ fn restricted_token(token: Handle, scope: TokenScope) -> Result<Handle> {
         Ok(restricted)
     }
 }
+pub(crate) fn limited_job(processes: u32, memory: usize) -> Result<Handle> {
+    // SAFETY: Default security, no name. The job owns the returned kernel handle.
+    let job = Handle(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) });
+    if job.0.is_null() {
+        return Err(os_error("Create worker job"));
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_JOB_MEMORY;
+    limits.BasicLimitInformation.ActiveProcessLimit = processes;
+    limits.JobMemoryLimit = memory;
+    // SAFETY: The information class and byte count match limits. Windows copies
+    // the limits synchronously and job stays open for the call.
+    if unsafe {
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            crate::win_size::of_val(&limits),
+        )
+    } == 0
+    {
+        return Err(os_error("Set worker job limits"));
+    }
+    Ok(job)
+}
+
 fn pipe_pair(size: u32, inherit: bool) -> Result<(Handle, Handle)> {
+    // SAFETY: The initialized security attributes last through CreatePipe and the two independent
+    // output slots transfer ownership only on success.
     unsafe {
         let mut read = ptr::null_mut();
         let mut write = ptr::null_mut();
         let sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            nLength: crate::win_size::of::<SECURITY_ATTRIBUTES>(),
             lpSecurityDescriptor: ptr::null_mut(),
             bInheritHandle: inherit.into(),
         };
@@ -434,6 +498,8 @@ impl PacketEnds {
     pub fn send_to(&self, keeper: &std::process::Child) -> Result<[usize; 2]> {
         let child = keeper.as_raw_handle();
         let rx = duplicate_pipe(&self.rx, child, false)?;
+        // SAFETY: The child is still owned by keeper. Its first duplicate has not been published,
+        // so only this error path can close it.
         let tx = duplicate_pipe(&self.tx, child, false).inspect_err(|_| unsafe {
             // No request has been sent. Retract the first copy on partial failure.
             DuplicateHandle(
@@ -455,6 +521,8 @@ impl PacketEnds {
         if rx == tx
             || [rx, tx]
                 .iter()
+                // SAFETY: The private handoff supplies process-local handle values. GetFileType
+                // only queries them and rejects invalid handles.
                 .any(|&h| unsafe { GetFileType(h as HANDLE) } != FILE_TYPE_PIPE)
         {
             return Err(ApiError::new(
@@ -471,6 +539,8 @@ impl PacketEnds {
 
 fn duplicate_pipe(source: &Handle, target: HANDLE, inherit: bool) -> Result<HANDLE> {
     let mut copy = ptr::null_mut();
+    // SAFETY: The source is borrowed for the call. The target process receives an independent
+    // handle whose value is written to copy.
     if unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
@@ -488,9 +558,16 @@ fn duplicate_pipe(source: &Handle, target: HANDLE, inherit: bool) -> Result<HAND
     Ok(copy)
 }
 
+pub(crate) fn file_pipe() -> Result<(File, File)> {
+    let (read, write) = pipe_pair(0, false)?;
+    Ok((file(read), file(write)))
+}
+
 fn file(handle: Handle) -> File {
     let raw = handle.0;
     std::mem::forget(handle);
+    // SAFETY: The owned pipe end was removed from its closing wrapper and is transferred to File
+    // exactly once.
     unsafe { File::from_raw_handle(raw) }
 }
 pub struct CoreProcess {
@@ -508,6 +585,7 @@ struct Child {
 impl Child {
     fn exit_code(&self) -> Result<Option<u32>> {
         let mut code = 0;
+        // SAFETY: The process handle remains owned and code points to writable DWORD storage.
         if unsafe { GetExitCodeProcess(self.process.0, &mut code) } == 0 {
             return Err(os_error("Read Xray process state"));
         }
@@ -553,6 +631,8 @@ impl CoreProcess {
         self.child.exit_code()
     }
     pub fn stop(&self) -> Result<()> {
+        // SAFETY: The shared child keeps both handles alive through termination and the synchronous
+        // wait.
         unsafe {
             if self.exit_code()?.is_some() {
                 return Ok(());
@@ -763,6 +843,7 @@ fn collect_output(
             if let Some(monitor) = monitor {
                 // The OS can close stderr just before signaling the process.
                 // Wait only on the reader thread, never in the lifecycle lock.
+                // SAFETY: The monitor retains the process handle for the entire bounded wait.
                 unsafe { WaitForSingleObject(monitor.child.process.0, 1000) };
                 let exit = monitor.child.exit_code().ok().flatten();
                 let started = output.started.load(Ordering::Acquire);
@@ -905,89 +986,82 @@ pub(crate) fn spawn_tun_with_token(
     };
     let routing =
         component.is_some() && (events.is_some() || tun) && arguments != "wayrill-adapter";
-    unsafe {
-        let job = Handle(CreateJobObjectW(ptr::null(), ptr::null()));
-        if job.0.is_null() {
-            return Err(os_error("Create core job"));
+    // The system settings worker also needs its bounded netsh child.
+    let processes = if arguments == "--system-settings-helper" {
+        2
+    } else {
+        1
+    };
+    let memory = if arguments == "--subscription-worker" {
+        1536 * MIB
+    } else if routing {
+        crate::diagnostics::core::performance().map_or(DEFAULT_JOB_BYTES, |p| {
+            routing_budget(
+                p.PhysicalTotal * p.PageSize,
+                p.CommitLimit.saturating_sub(p.CommitTotal) * p.PageSize,
+            )
+        })
+    } else {
+        DEFAULT_JOB_BYTES
+    };
+    // Reserve space for native allocations and temporary overshoot. Scale
+    // with the job so a large live set doesn't force continuous collection.
+    let soft_limit = component.map(|_| memory / 4 * 3);
+    let job = limited_job(processes, memory)?;
+    let (stdin_read, stdin_write) = pipe_pair(0, true)?;
+    let (stdout_read, stdout_write) = pipe_pair(0, true)?;
+    let (stderr_read, stderr_write) = pipe_pair(0, true)?;
+    for handle in [&stdin_write, &stdout_read, &stderr_read] {
+        // SAFETY: Each borrowed service pipe end stays live while its inheritance bit changes.
+        if unsafe { SetHandleInformation(handle.0, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(os_error("Restrict pipe inheritance"));
         }
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-            | JOB_OBJECT_LIMIT_JOB_MEMORY;
-        // The fixed user-settings helper can launch one bounded netsh child.
-        // Xray and every other helper retain the one-process containment limit.
-        limits.BasicLimitInformation.ActiveProcessLimit = if arguments == "--system-settings-helper"
-        {
-            2
-        } else {
-            1
-        };
-        limits.JobMemoryLimit = if arguments == "--subscription-worker" {
-            1536 * MIB
-        } else if routing {
-            crate::diagnostics::core::performance().map_or(DEFAULT_JOB_BYTES, |p| {
-                routing_budget(
-                    p.PhysicalTotal * p.PageSize,
-                    p.CommitLimit.saturating_sub(p.CommitTotal) * p.PageSize,
-                )
-            })
-        } else {
-            DEFAULT_JOB_BYTES
-        };
-        // Reserve space for native allocations and temporary overshoot. Scale
-        // with the job so a large live set doesn't force continuous collection.
-        let soft_limit = component.map(|_| limits.JobMemoryLimit / 4 * 3);
-        if SetInformationJobObject(
-            job.0,
-            JobObjectExtendedLimitInformation,
-            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&limits) as u32,
-        ) == 0
-        {
-            return Err(os_error("Set core job limits"));
-        }
-        let (stdin_read, stdin_write) = pipe_pair(0, true)?;
-        let (stdout_read, stdout_write) = pipe_pair(0, true)?;
-        let (stderr_read, stderr_write) = pipe_pair(0, true)?;
-        for handle in [&stdin_write, &stdout_read, &stderr_read] {
-            if SetHandleInformation(handle.0, HANDLE_FLAG_INHERIT, 0) == 0 {
-                return Err(os_error("Restrict pipe inheritance"));
+    }
+    let mut inherited = vec![stdin_read.0, stdout_write.0, stderr_write.0];
+    let mut packet_environment = String::new();
+    // Only these short-lived copies can be inherited. Original pipe ends
+    // may remain staged while the service starts other helpers.
+    let mut packet_handles = Vec::new();
+    for (prefix, ends) in [
+        ("WAYRILL_PACKET", packets),
+        ("WAYRILL_ICS", sharing.map(|s| &s.1)),
+    ] {
+        if let Some(ends) = ends {
+            for (suffix, source) in [("RX", &ends.rx), ("TX", &ends.tx)] {
+                // SAFETY: The current-process pseudo-handle is borrowed only to duplicate into this process.
+                let copy = Handle(duplicate_pipe(
+                    source,
+                    unsafe { GetCurrentProcess() },
+                    true,
+                )?);
+                inherited.push(copy.0);
+                packet_environment.push_str(&format!("{prefix}_{suffix}={}\0", copy.0 as usize));
+                packet_handles.push(copy);
             }
         }
-        let mut inherited = vec![stdin_read.0, stdout_write.0, stderr_write.0];
-        let mut packet_environment = String::new();
-        // Only these short-lived copies can be inherited. Original pipe ends
-        // may remain staged while the service starts other helpers.
-        let mut packet_handles = Vec::new();
-        for (prefix, ends) in [
-            ("WAYRILL_PACKET", packets),
-            ("WAYRILL_ICS", sharing.map(|s| &s.1)),
-        ] {
-            if let Some(ends) = ends {
-                for (suffix, source) in [("RX", &ends.rx), ("TX", &ends.tx)] {
-                    let copy = Handle(duplicate_pipe(source, GetCurrentProcess(), true)?);
-                    inherited.push(copy.0);
-                    packet_environment
-                        .push_str(&format!("{prefix}_{suffix}={}\0", copy.0 as usize));
-                    packet_handles.push(copy);
-                }
-            }
+    }
+    if let Some((tag, _)) = sharing {
+        if tag.is_empty() || tag.contains('\0') {
+            return Err(ApiError::new("TUN_CONFIG", "Invalid ICS inbound tag."));
         }
-        if let Some((tag, _)) = sharing {
-            if tag.is_empty() || tag.contains('\0') {
-                return Err(ApiError::new("TUN_CONFIG", "Invalid ICS inbound tag."));
-            }
-            packet_environment.push_str(&format!("WAYRILL_ICS_TAG={tag}\0"));
-        }
-        let mut size = 0;
-        InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size);
-        let mut attrs =
-            vec![0usize; (size + std::mem::size_of::<usize>() - 1) / std::mem::size_of::<usize>()];
-        let attr = attrs.as_mut_ptr().cast();
-        if InitializeProcThreadAttributeList(attr, 1, 0, &mut size) == 0 {
-            return Err(os_error("Create inherited-handle list"));
-        }
-        if UpdateProcThreadAttribute(
+        packet_environment.push_str(&format!("WAYRILL_ICS_TAG={tag}\0"));
+    }
+    let mut size = 0;
+    // SAFETY: A null list requests only the byte count for one attribute.
+    unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
+    if size == 0 {
+        return Err(os_error("Size inherited-handle list"));
+    }
+    let mut attrs = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+    let attr = attrs.as_mut_ptr().cast();
+    // SAFETY: attr is pointer-aligned and holds the requested byte count.
+    if unsafe { InitializeProcThreadAttributeList(attr, 1, 0, &mut size) } == 0 {
+        return Err(os_error("Create inherited-handle list"));
+    }
+    // SAFETY: The initialized list borrows the exact array of live, inheritable
+    // handles. No element is changed before DeleteProcThreadAttributeList.
+    if unsafe {
+        UpdateProcThreadAttribute(
             attr,
             0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
@@ -995,41 +1069,44 @@ pub(crate) fn spawn_tun_with_token(
             std::mem::size_of_val(inherited.as_slice()),
             ptr::null_mut(),
             ptr::null(),
-        ) == 0
-        {
-            DeleteProcThreadAttributeList(attr);
-            return Err(os_error("Limit inherited handles"));
-        }
-        let mut startup: STARTUPINFOEXW = std::mem::zeroed();
-        startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        let mut desktop = wide("winsta0\\default");
-        if arguments == "--managed-apply" {
-            startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
-        }
-        startup.StartupInfo.hStdInput = stdin_read.0;
-        startup.StartupInfo.hStdOutput = stdout_write.0;
-        startup.StartupInfo.hStdError = stderr_write.0;
-        startup.lpAttributeList = attr;
-        let app = wide(&exe.to_string_lossy());
-        let dir = wide(&exe.parent().unwrap().to_string_lossy());
-        let mut command = wide(&format!("\"{}\" {arguments}", exe.display()));
-        // A minimal service-owned environment avoids inherited Xray asset/config overrides.
-        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-        let real_dns = fakedns
-            .and_then(|_| input["inbounds"].as_array())
-            .and_then(|inputs| {
-                inputs
-                    .iter()
-                    .find(|i| i["tag"].as_str().is_some_and(|t| t.starts_with("wdr-n-")))
-                    .and_then(|i| i["port"].as_u64())
-                    .map(|port| format!("wayrill-dns://127.0.0.1:{port}"))
-            })
-            .unwrap_or_default();
-        let gc_environment = soft_limit
-            .map(|limit| format!("GOMEMLIMIT={limit}\0"))
-            .unwrap_or_default();
-        let mut environment: Vec<u16> = format!(
+        )
+    } == 0
+    {
+        let error = os_error("Limit inherited handles");
+        // SAFETY: The list was initialized and will not be used after this error.
+        unsafe { DeleteProcThreadAttributeList(attr) };
+        return Err(error);
+    }
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = crate::win_size::of::<STARTUPINFOEXW>();
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    let mut desktop = wide("winsta0\\default");
+    if arguments == "--managed-apply" {
+        startup.StartupInfo.lpDesktop = desktop.as_mut_ptr();
+    }
+    startup.StartupInfo.hStdInput = stdin_read.0;
+    startup.StartupInfo.hStdOutput = stdout_write.0;
+    startup.StartupInfo.hStdError = stderr_write.0;
+    startup.lpAttributeList = attr;
+    let app = wide(&exe.to_string_lossy());
+    let dir = wide(&exe.parent().unwrap().to_string_lossy());
+    let mut command = wide(&format!("\"{}\" {arguments}", exe.display()));
+    // A minimal service-owned environment avoids inherited Xray asset/config overrides.
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let real_dns = fakedns
+        .and_then(|_| input["inbounds"].as_array())
+        .and_then(|inputs| {
+            inputs
+                .iter()
+                .find(|i| i["tag"].as_str().is_some_and(|t| t.starts_with("wdr-n-")))
+                .and_then(|i| i["port"].as_u64())
+                .map(|port| format!("wayrill-dns://127.0.0.1:{port}"))
+        })
+        .unwrap_or_default();
+    let gc_environment = soft_limit
+        .map(|limit| format!("GOMEMLIMIT={limit}\0"))
+        .unwrap_or_default();
+    let mut environment: Vec<u16> = format!(
             "{gc_environment}{packet_environment}SystemRoot={system_root}\0XRAY_LOCATION_ASSET={}\0WAYRILL_TUN_METADATA={}\0WAYRILL_TUN_REUSE_SETTINGS={}\0WAYRILL_FAKEDNS={}\0WAYRILL_RESOLVER_AUTH={}\0WAYRILL_REAL_DNS={real_dns}\0\0",
             assets.display(),
             metadata.unwrap_or(""),
@@ -1039,8 +1116,11 @@ pub(crate) fn spawn_tun_with_token(
         )
         .encode_utf16()
         .collect();
-        let mut info: PROCESS_INFORMATION = std::mem::zeroed();
-        let ok = CreateProcessAsUserW(
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: The extended startup structure, handle list and token are live.
+    // Command is writable, paths terminated, and the environment ends with two NULs.
+    let ok = unsafe {
+        CreateProcessAsUserW(
             token.0,
             app.as_ptr(),
             command.as_mut_ptr(),
@@ -1055,77 +1135,83 @@ pub(crate) fn spawn_tun_with_token(
             dir.as_ptr(),
             &startup.StartupInfo,
             &mut info,
-        );
-        let create_error = std::io::Error::last_os_error();
-        DeleteProcThreadAttributeList(attr);
-        if ok == 0 {
-            return Err(ApiError::io("Launch unprivileged Xray", create_error));
-        }
-        let process = Handle(info.hProcess);
-        let thread = Handle(info.hThread);
+        )
+    };
+    let create_error = std::io::Error::last_os_error();
+    // SAFETY: Process creation has finished using this initialized list.
+    unsafe { DeleteProcThreadAttributeList(attr) };
+    if ok == 0 {
+        return Err(ApiError::io("Launch unprivileged Xray", create_error));
+    }
+    let process = Handle(info.hProcess);
+    let thread = Handle(info.hThread);
+    // SAFETY: The newly created suspended process and thread have live owned
+    // handles. Resume only after assigning the process to the job.
+    unsafe {
         if AssignProcessToJobObject(job.0, process.0) == 0 {
+            let error = os_error("Contain Xray process");
             TerminateProcess(process.0, 1);
-            return Err(os_error("Contain Xray process"));
+            return Err(error);
         }
         if ResumeThread(thread.0) == u32::MAX {
             return Err(os_error("Resume Xray"));
         }
-        drop(thread);
-        drop(stdin_read);
-        drop(stdout_write);
-        drop(stderr_write);
-        let output = Arc::new(CoreOutput {
-            origin: info.dwProcessId,
-            mode: OutputMode::for_process(arguments),
-            source: if arguments == "wayrill-adapter" {
-                "TUN"
-            } else {
-                "Xray"
-            },
-            ..Default::default()
-        });
-        let core = CoreProcess {
-            pid: info.dwProcessId,
-            user_sid,
-            child: Arc::new(Child { process, job }),
-            subscription_worker: arguments == "--subscription-worker",
-            lines: output.lines.clone(),
-            output: output.clone(),
-        };
-        if let OutputMode::Reply(limit) = output.mode {
-            let stdout = file(stdout_read);
-            let reader = output.clone();
-            std::thread::Builder::new()
-                .name("wayrill-helper-reply".into())
-                .spawn(move || {
-                    let _ = reader.reply.set(read_reply(stdout, limit));
-                })
-                .map_err(|e| ApiError::io("Start helper reply reader", e))?;
-        } else {
-            collect_output(
-                file(stdout_read),
-                output.clone(),
-                events.clone(),
-                generation,
-                None,
-            )?;
-        }
-        let monitor = component.map(|component| CoreMonitor {
-            child: core.child.clone(),
-            component,
-            soft_limit,
-        });
-        collect_output(file(stderr_read), output, events, generation, monitor)?;
-        let bytes =
-            serde_json::to_vec(input).map_err(|e| ApiError::io("Serialize process input", e))?;
-        std::thread::Builder::new()
-            .name("wayrill-core-input".into())
-            .spawn(move || {
-                let _ = file(stdin_write).write_all(&bytes);
-            })
-            .map_err(|e| ApiError::io("Start core input writer", e))?;
-        Ok(core)
     }
+    drop(thread);
+    drop(stdin_read);
+    drop(stdout_write);
+    drop(stderr_write);
+    let output = Arc::new(CoreOutput {
+        origin: info.dwProcessId,
+        mode: OutputMode::for_process(arguments),
+        source: if arguments == "wayrill-adapter" {
+            "TUN"
+        } else {
+            "Xray"
+        },
+        ..Default::default()
+    });
+    let core = CoreProcess {
+        pid: info.dwProcessId,
+        user_sid,
+        child: Arc::new(Child { process, job }),
+        subscription_worker: arguments == "--subscription-worker",
+        lines: output.lines.clone(),
+        output: output.clone(),
+    };
+    if let OutputMode::Reply(limit) = output.mode {
+        let stdout = file(stdout_read);
+        let reader = output.clone();
+        std::thread::Builder::new()
+            .name("wayrill-helper-reply".into())
+            .spawn(move || {
+                let _ = reader.reply.set(read_reply(stdout, limit));
+            })
+            .map_err(|e| ApiError::io("Start helper reply reader", e))?;
+    } else {
+        collect_output(
+            file(stdout_read),
+            output.clone(),
+            events.clone(),
+            generation,
+            None,
+        )?;
+    }
+    let monitor = component.map(|component| CoreMonitor {
+        child: core.child.clone(),
+        component,
+        soft_limit,
+    });
+    collect_output(file(stderr_read), output, events, generation, monitor)?;
+    let bytes =
+        serde_json::to_vec(input).map_err(|e| ApiError::io("Serialize process input", e))?;
+    std::thread::Builder::new()
+        .name("wayrill-core-input".into())
+        .spawn(move || {
+            let _ = file(stdin_write).write_all(&bytes);
+        })
+        .map_err(|e| ApiError::io("Start core input writer", e))?;
+    Ok(core)
 }
 pub fn spawn_core(
     exe: &Path,

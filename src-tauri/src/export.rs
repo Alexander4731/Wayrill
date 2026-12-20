@@ -12,38 +12,26 @@ use windows_sys::Win32::{
         DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
         UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
-    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
-    System::Com::CoTaskMemFree,
-    UI::{
-        Controls::Dialogs::*,
-        Shell::{FOLDERID_Documents, SHGetKnownFolderPath},
-    },
+    UI::Controls::Dialogs::*,
 };
-fn documents_folder() -> Vec<u16> {
-    let mut path = std::ptr::null_mut();
-    let mut result = Vec::new();
-    if unsafe { SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path) } == 0
-        && !path.is_null()
-    {
-        let mut i = 0;
-        while i < 32767 {
-            let ch = unsafe { *path.add(i) };
-            result.push(ch);
-            if ch == 0 {
-                break;
-            }
-            i += 1;
-        }
-    }
-    if !path.is_null() {
-        unsafe { CoTaskMemFree(path.cast()) };
-    }
-    if result.last() != Some(&0) {
-        result.clear();
-    }
-    result
+
+#[tauri::command]
+pub async fn export_json(
+    window: tauri::WebviewWindow,
+    name: String,
+    text: String,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let owner = window.hwnd().map_err(|_| "Cannot find the app window.")?.0 as usize;
+    tauri::async_runtime::spawn_blocking(move || {
+        let documents = window.path().document_dir().ok();
+        save(owner, &name, &text, documents.as_deref())
+    })
+    .await
+    .map_err(|_| "Export task failed.")?
 }
-pub fn save(owner: usize, name: &str, text: &str) -> Result<bool, String> {
+
+fn save(owner: usize, name: &str, text: &str, documents: Option<&Path>) -> Result<bool, String> {
     if text.len() > 192 * 1024 * 1024
         || name.len() > 240
         || name.is_empty()
@@ -53,7 +41,7 @@ pub fn save(owner: usize, name: &str, text: &str) -> Result<bool, String> {
     {
         return Err("Invalid export name or content size.".into());
     }
-    let mut file = vec![0u16; 32768];
+    let mut file = crate::win_size::path_buffer();
     let initial: Vec<_> = name.encode_utf16().collect();
     file[..initial.len()].copy_from_slice(&initial);
     let filter: Vec<_> = "JSON files (*.json)\0*.json\0All files (*.*)\0*.*\0\0"
@@ -61,25 +49,26 @@ pub fn save(owner: usize, name: &str, text: &str) -> Result<bool, String> {
         .collect();
     let extension: Vec<_> = "json\0".encode_utf16().collect();
     let title: Vec<_> = "Export — Wayrill\0".encode_utf16().collect();
-    let initial_dir = documents_folder();
+    let initial_dir = documents.map(wide).filter(|path| path.len() <= 32767);
     let mut dialog = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lStructSize: crate::win_size::of::<OPENFILENAMEW>(),
         hwndOwner: owner as _,
         lpstrFile: file.as_mut_ptr(),
-        nMaxFile: file.len() as u32,
+        nMaxFile: crate::win_size::PATH_CAPACITY,
         lpstrFilter: filter.as_ptr(),
         nFilterIndex: 1,
         lpstrDefExt: extension.as_ptr(),
         lpstrTitle: title.as_ptr(),
-        lpstrInitialDir: if initial_dir.is_empty() {
-            std::ptr::null()
-        } else {
-            initial_dir.as_ptr()
-        },
+        lpstrInitialDir: initial_dir
+            .as_ref()
+            .map_or(std::ptr::null(), |path| path.as_ptr()),
         Flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
+    // SAFETY: The size and writable filename capacity match the dialog and buffer. All terminated
+    // strings and the double-NUL filter live through the modal call.
     if unsafe { GetSaveFileNameW(&mut dialog) } == 0 {
+        // SAFETY: This reads the calling thread’s error immediately after the failed dialog call.
         return if unsafe { CommDlgExtendedError() } == 0 {
             Ok(false)
         } else {
@@ -116,6 +105,8 @@ pub(crate) fn preserve_access(path: &Path, temporary: &Path) -> io::Result<()> {
     }
     let path = wide(path);
     let mut needed = 0;
+    // SAFETY: The path is terminated. A null descriptor with zero capacity queries the required
+    // byte count.
     unsafe {
         GetFileSecurityW(
             path.as_ptr(),
@@ -130,6 +121,7 @@ pub(crate) fn preserve_access(path: &Path, temporary: &Path) -> io::Result<()> {
     }
     let mut descriptor = vec![0u32; (needed as usize).div_ceil(4)];
     let security = descriptor.as_mut_ptr().cast();
+    // SAFETY: The DWORD-aligned allocation holds at least needed bytes and the path is still live.
     if unsafe {
         GetFileSecurityW(
             path.as_ptr(),
@@ -144,6 +136,8 @@ pub(crate) fn preserve_access(path: &Path, temporary: &Path) -> io::Result<()> {
     }
     let mut control = 0;
     let mut revision = 0;
+    // SAFETY: The successful query initialized a self-relative descriptor. Both scalar outputs are
+    // writable.
     if unsafe { GetSecurityDescriptorControl(security, &mut control, &mut revision) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -152,6 +146,8 @@ pub(crate) fn preserve_access(path: &Path, temporary: &Path) -> io::Result<()> {
     } else {
         UNPROTECTED_DACL_SECURITY_INFORMATION
     };
+    // SAFETY: The descriptor is still backed by its full allocation and the destination path is
+    // terminated.
     if unsafe {
         SetFileSecurityW(
             wide(temporary).as_ptr(),
@@ -188,17 +184,7 @@ pub(crate) fn write_export(
     write(&mut file)?;
     file.sync_all()?;
     drop(file);
-    if unsafe {
-        MoveFileExW(
-            wide(&cleanup.0).as_ptr(),
-            wide(path).as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    crate::file_move::Publish::Replace.commit(&cleanup.0, path)
 }
 #[cfg(test)]
 mod tests {

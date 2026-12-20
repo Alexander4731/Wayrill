@@ -332,7 +332,7 @@ fn track_every<T: Send + 'static>(
         if reporting_error.is_none() {
             reporting_error = report(&Progress {
                 phase,
-                elapsed_ms: started.elapsed().as_millis() as u64,
+                elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             })
             .err();
         }

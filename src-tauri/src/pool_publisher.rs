@@ -15,9 +15,9 @@ use std::{
 use windows_sys::Win32::{
     Foundation::GENERIC_READ,
     Storage::FileSystem::{
-        FileDispositionInfo, FileRenameInfo, MoveFileExW, SetFileInformationByHandle, DELETE,
+        FileDispositionInfo, FileRenameInfo, SetFileInformationByHandle, DELETE,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_RENAME_INFO, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH,
+        FILE_RENAME_INFO, FILE_SHARE_READ,
     },
 };
 
@@ -239,29 +239,25 @@ fn wide(path: &Path) -> Vec<u16> {
 }
 
 fn move_new(source: &Path, destination: &Path) -> io::Result<()> {
-    // SAFETY: both terminated UTF-16 strings live throughout the call.
-    if unsafe {
-        MoveFileExW(
-            wide(source).as_ptr(),
-            wide(destination).as_ptr(),
-            MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    crate::file_move::Publish::CreateOnly.commit(source, destination)
 }
 
 fn rename_handle(file: &File, destination: &Path) -> io::Result<()> {
     let name = wide(destination);
-    let length = std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name.len() * 2;
-    let mut buffer = vec![0usize; length.div_ceil(std::mem::size_of::<usize>())];
+    let name_bytes = std::mem::size_of_val(name.as_slice());
+    let length = std::mem::offset_of!(FILE_RENAME_INFO, FileName)
+        .checked_add(name_bytes)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    // The allocation includes the terminator, FileNameLength excludes it.
+    let name_bytes =
+        u32::try_from(name_bytes - size_of::<u16>()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut buffer = vec![0usize; (length as usize).div_ceil(std::mem::size_of::<usize>())];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: the aligned buffer holds the fixed header and entire terminated
     // filename. Zero flags forbid replacement, and RootDirectory is null.
     let result = unsafe {
-        (*info).FileNameLength = ((name.len() - 1) * 2) as u32;
+        (*info).FileNameLength = name_bytes;
         std::ptr::copy_nonoverlapping(
             name.as_ptr(),
             std::ptr::addr_of_mut!((*info).FileName).cast(),
@@ -271,7 +267,7 @@ fn rename_handle(file: &File, destination: &Path) -> io::Result<()> {
             file.as_raw_handle().cast(),
             FileRenameInfo,
             info.cast(),
-            length as u32,
+            length,
         )
     };
     if result == 0 {
@@ -288,7 +284,7 @@ fn withdraw(file: File) -> io::Result<()> {
             file.as_raw_handle().cast(),
             FileDispositionInfo,
             (&disposition as *const FILE_DISPOSITION_INFO).cast(),
-            std::mem::size_of_val(&disposition) as u32,
+            crate::win_size::of_val(&disposition),
         )
     };
     if result == 0 {

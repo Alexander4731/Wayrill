@@ -26,15 +26,16 @@ impl ActiveDownload {
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid routing download ID.".into());
         }
+        let key = DownloadKey(window.into(), id.into());
         let mut active = DOWNLOADS
             .lock()
             .map_err(|_| "Routing download state is unavailable.")?;
-        let key = DownloadKey(window.into(), id.into());
         if active.len() >= 4 || active.contains_key(&key) {
             return Err("Too many routing downloads are active. Try again in a moment.".into());
         }
         let (cancel, cancelled) = watch::channel(false);
         active.insert(key.clone(), cancel);
+        drop(active);
         Ok(Self { key, cancelled })
     }
 

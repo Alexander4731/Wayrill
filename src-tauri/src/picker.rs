@@ -17,6 +17,8 @@ use windows::{
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
+        // SAFETY: The guard is local to the thread that successfully initialized COM and drops
+        // after the dialog.
         unsafe { CoUninitialize() };
     }
 }
@@ -41,6 +43,8 @@ pub fn choose(owner: usize, mode: &str) -> Result<Option<String>, String> {
     if !["name", "path", "folder", "pool-folder", "routing"].contains(&mode) {
         return Err("Invalid file picker mode.".into());
     }
+    // SAFETY: The dialog and its results stay in this initialized apartment. Filter strings are
+    // static and the shell-allocated display name is copied before its single CoTaskMemFree.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()

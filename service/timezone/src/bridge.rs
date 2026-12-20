@@ -1,6 +1,8 @@
 //! Only the browser in this normal-user native host's OS ancestry is eligible.
 //! There is deliberately no PID, executable, DLL or command supplied by a page.
 mod policy;
+#[path = "../../win_size.rs"]
+mod win_size;
 mod zone;
 use policy::Policy;
 use serde::{Deserialize, Serialize};
@@ -31,8 +33,9 @@ use windows_sys::Win32::{
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
-        unsafe {
-            CloseHandle(self.0);
+        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: This wrapper uniquely owns each successful kernel handle.
+            unsafe { CloseHandle(self.0) };
         }
     }
 }
@@ -43,20 +46,21 @@ fn text(value: &[u16]) -> String {
     String::from_utf16_lossy(&value[..value.iter().position(|v| *v == 0).unwrap_or(value.len())])
 }
 fn image(process: HANDLE) -> Result<String, u32> {
-    let mut path = vec![0; 32768];
-    let mut size = path.len() as u32;
+    let mut path = crate::win_size::path_buffer();
+    let mut size = crate::win_size::PATH_CAPACITY;
+    // SAFETY: The query handle is live and size counts the writable UTF-16 units in path.
     if unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size) } == 0 {
+        // SAFETY: Read the failed query’s thread-local error before dropping the process handle.
         return Err(unsafe { GetLastError() });
     }
     path.truncate(size as usize);
     Ok(String::from_utf16_lossy(&path))
 }
 fn creation(process: HANDLE) -> Result<u64, u32> {
+    // SAFETY: The process is borrowed through the call and the four FILETIME outputs occupy
+    // distinct storage.
     unsafe {
-        let mut born = mem::zeroed();
-        let mut exited = mem::zeroed();
-        let mut kernel = mem::zeroed();
-        let mut user = mem::zeroed();
+        let [mut born, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
         if GetProcessTimes(process, &mut born, &mut exited, &mut kernel, &mut user) == 0 {
             return Err(GetLastError());
         }
@@ -64,6 +68,8 @@ fn creation(process: HANDLE) -> Result<u64, u32> {
     }
 }
 fn user(process: HANDLE) -> Result<Vec<u64>, u32> {
+    // SAFETY: The token is owned throughout both calls. The first obtains its byte count, then
+    // aligned storage holds the returned TOKEN_USER and SID together.
     unsafe {
         let mut raw = ptr::null_mut();
         if OpenProcessToken(process, TOKEN_QUERY, &mut raw) == 0 {
@@ -72,15 +78,17 @@ fn user(process: HANDLE) -> Result<Vec<u64>, u32> {
         let token = Handle(raw);
         let mut size = 0;
         GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut size);
+        if size < crate::win_size::of::<TOKEN_USER>() {
+            return Err(ERROR_INVALID_DATA);
+        }
         let mut storage = vec![0; (size as usize).div_ceil(8)];
-        if size == 0
-            || GetTokenInformation(
-                token.0,
-                TokenUser,
-                storage.as_mut_ptr().cast(),
-                size,
-                &mut size,
-            ) == 0
+        if GetTokenInformation(
+            token.0,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        ) == 0
         {
             return Err(GetLastError());
         }
@@ -91,9 +99,12 @@ fn same_user(process: HANDLE) -> bool {
     let Ok(left) = user(process) else {
         return false;
     };
+    // SAFETY: The current process pseudo-handle is valid for this synchronous token query.
     let Ok(right) = user(unsafe { GetCurrentProcess() }) else {
         return false;
     };
+    // SAFETY: Both successful token queries own aligned TOKEN_USER buffers. Their internal SID
+    // pointers stay valid until the comparison returns.
     unsafe {
         EqualSid(
             (*(left.as_ptr().cast::<TOKEN_USER>())).User.Sid,
@@ -122,6 +133,8 @@ struct Browser {
     path: String,
 }
 fn ancestor() -> Result<Browser, u32> {
+    // SAFETY: The snapshot remains open for enumeration into a sized process record. Each query
+    // handle is kept alive through identity checks and then released.
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if raw == INVALID_HANDLE_VALUE {
@@ -129,8 +142,8 @@ fn ancestor() -> Result<Browser, u32> {
         }
         let snapshot = Handle(raw);
         let mut entries = Vec::new();
-        let mut item: PROCESSENTRY32W = mem::zeroed();
-        item.dwSize = mem::size_of_val(&item) as u32;
+        let mut item = PROCESSENTRY32W::default();
+        item.dwSize = crate::win_size::of_val(&item);
         if Process32FirstW(snapshot.0, &mut item) == 0 {
             return Err(GetLastError());
         }
@@ -181,6 +194,8 @@ struct Module {
     path: PathBuf,
 }
 fn modules(pid: u32) -> Result<Vec<Module>, u32> {
+    // SAFETY: The snapshot stays live across enumeration. Each module record is initialized with
+    // its ABI size and no pointer into a returned record is retained.
     unsafe {
         // The helper and target have matching bitness. Windows can reject a
         // module snapshot while the loader is adding or removing a DLL.
@@ -197,8 +212,8 @@ fn modules(pid: u32) -> Result<Vec<Module>, u32> {
             retries -= 1;
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        let mut item: MODULEENTRY32W = mem::zeroed();
-        item.dwSize = mem::size_of_val(&item) as u32;
+        let mut item = MODULEENTRY32W::default();
+        item.dwSize = crate::win_size::of_val(&item);
         let mut result = Vec::new();
         if Module32FirstW(snapshot.0, &mut item) == 0 {
             return Err(GetLastError());
@@ -231,6 +246,8 @@ fn module(pid: u32, name: &std::ffi::OsStr) -> Result<usize, u32> {
         .ok_or(ERROR_MOD_NOT_FOUND)
 }
 fn invoke(process: HANDLE, entry: usize, bytes: &[u8]) -> Result<u32, u32> {
+    // SAFETY: The caller supplies a verified process and compatible entry point. The argument
+    // allocation covers the copied bytes and cannot be freed while the call may still use it.
     unsafe {
         let remote = VirtualAllocEx(
             process,
@@ -293,15 +310,19 @@ fn invoke(process: HANDLE, entry: usize, bytes: &[u8]) -> Result<u32, u32> {
 }
 unsafe extern "system" fn window(hwnd: HWND, pid: LPARAM) -> i32 {
     let mut owner = 0;
+    // SAFETY: The window handle is borrowed for the owner query. WM_TIMECHANGE carries no pointers
+    // beyond the callback.
     unsafe {
         GetWindowThreadProcessId(hwnd, &mut owner);
-        if owner == pid as u32 {
+        if owner as isize == pid {
             PostMessageW(hwnd, WM_TIMECHANGE, 0, 0);
         }
     }
     1
 }
 fn notify(pid: u32) {
+    // SAFETY: Enumeration is synchronous and passes only a PID as context. Message-window searches
+    // use null optional name filters.
     unsafe {
         EnumWindows(Some(window), pid as isize);
         let mut hwnd = FindWindowExW(HWND_MESSAGE, ptr::null_mut(), ptr::null(), ptr::null());
@@ -317,6 +338,8 @@ fn asset(name: &str) -> bool {
         .is_some_and(|v| v.len() == 16 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 fn system_zone() -> Result<String, u32> {
+    // SAFETY: The System32 ICU export uses the declared C ABI. The writable zone length and error
+    // output remain valid through the call and the module is released afterwards.
     unsafe {
         let dll = LoadLibraryExW(
             wide("icu.dll").as_ptr(),
@@ -349,12 +372,22 @@ fn system_zone() -> Result<String, u32> {
 fn apply(target: &Browser, zone: &str, revision: u64) -> Result<(), u32> {
     fn system_path(read: unsafe extern "system" fn(*mut u16, u32) -> u32) -> Result<PathBuf, u32> {
         let mut path = [0; 260];
-        let length = unsafe { read(path.as_mut_ptr(), path.len() as u32) };
+        // SAFETY: The selected system directory API receives the actual length of the writable
+        // UTF-16 array.
+        let length = unsafe {
+            read(
+                path.as_mut_ptr(),
+                path.len().try_into().map_err(|_| ERROR_PATH_NOT_FOUND)?,
+            )
+        };
         if length == 0 || length as usize >= path.len() {
             return Err(ERROR_PATH_NOT_FOUND);
         }
         Ok(PathBuf::from(text(&path)))
     }
+    // SAFETY: The process handle remains owned throughout the identity checks. All path buffers are
+    // terminated and sized in UTF-16 units. The byte views cover initialized UTF-16 storage or the
+    // padding-free, size-checked Policy layout.
     unsafe {
         let process = Handle(OpenProcess(
             PROCESS_CREATE_THREAD
@@ -435,9 +468,17 @@ fn apply(target: &Browser, zone: &str, revision: u64) -> Result<(), u32> {
             {
                 return Err(GetLastError());
             }
-            let mut owner_path = vec![0; 32768];
-            if GetModuleFileNameW(owner, owner_path.as_mut_ptr(), owner_path.len() as u32) == 0 {
+            let mut owner_path = crate::win_size::path_buffer();
+            let length = GetModuleFileNameW(
+                owner,
+                owner_path.as_mut_ptr(),
+                crate::win_size::PATH_CAPACITY,
+            );
+            if length == 0 {
                 return Err(GetLastError());
+            }
+            if length >= crate::win_size::PATH_CAPACITY {
+                return Err(ERROR_PATH_NOT_FOUND);
             }
             let owner_path = PathBuf::from(text(&owner_path));
             let entry = module(
@@ -552,6 +593,7 @@ fn run() -> Result<(), u32> {
         }
         let input: Input = serde_json::from_slice(&bytes).map_err(|_| ERROR_INVALID_DATA)?;
         let mut session = 0;
+        // SAFETY: The current PID is scalar and session is a live DWORD output.
         if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0
             || session != input.session
         {
@@ -581,17 +623,25 @@ fn apply_serialized(target: &Browser, zone: &str, revision: u64) -> Result<(), u
         "Local\\WayrillTimezone-{}-{}",
         target.pid, target.created
     ));
+    // SAFETY: The mutex name is terminated and creation uses default security without initial
+    // ownership.
     let mutex = Handle(unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) });
     if mutex.0.is_null() {
+        // SAFETY: The failed creation set this thread’s error and the handle has not yet been
+        // dropped.
         return Err(unsafe { GetLastError() });
     }
     if !matches!(
+        // SAFETY: The mutex handle was checked for failure and stays live throughout the bounded
+        // wait.
         unsafe { WaitForSingleObject(mutex.0, 8000) },
         WAIT_OBJECT_0 | WAIT_ABANDONED
     ) {
         return Err(ERROR_BUSY);
     }
     let result = apply(target, zone, revision);
+    // SAFETY: The successful wait acquired ownership on this thread. No thread switch occurs before
+    // release.
     unsafe {
         ReleaseMutex(mutex.0);
     }

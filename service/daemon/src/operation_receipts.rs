@@ -136,6 +136,7 @@ impl Receipts {
             phase: Phase::Prepared(Instant::now()),
             cancel: (method == DIAGNOSTIC).then(Arc::default),
         });
+        drop(book);
         Ok(json!({ "ticket": ticket }))
     }
 
@@ -164,6 +165,7 @@ impl Receipts {
             Phase::Cancelled => return Err(cancelled()),
             _ => return Err(unavailable()),
         }
+        drop(book);
         let ticket = ticket.to_owned();
         if method != DIAGNOSTIC {
             input.as_object_mut().unwrap().remove("ticket");
