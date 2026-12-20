@@ -1,4 +1,4 @@
-//! Native IP notifications are hints, never authoritative sharing intent.
+//! Native IP notifications are hints, never authoritative routing intent.
 //! Callbacks only advance a process-lifetime counter. The serialized manager
 //! reconciles Windows state; no COM, allocation, locks or mutations run here.
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,6 +8,15 @@ use windows_sys::Win32::{
 };
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static ROUTES: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "system" fn route_changed(
+    _: *const std::ffi::c_void,
+    _: *const MIB_IPFORWARD_ROW2,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    ROUTES.fetch_add(1, Ordering::Relaxed);
+}
 
 unsafe extern "system" fn interface_changed(
     _: *const std::ffi::c_void,
@@ -26,6 +35,7 @@ unsafe extern "system" fn address_changed(
 
 pub(super) struct Changes {
     handles: [HANDLE; 2],
+    counter: &'static AtomicU64,
     seen: u64,
 }
 // Registrations can be canceled from any non-callback thread. The callback's
@@ -33,10 +43,7 @@ pub(super) struct Changes {
 unsafe impl Send for Changes {}
 impl Changes {
     pub fn new() -> Result<Self> {
-        let mut changes = Self {
-            handles: [std::ptr::null_mut(); 2],
-            seen: GENERATION.load(Ordering::Relaxed),
-        };
+        let mut changes = Self::empty(&GENERATION);
         let codes = unsafe {
             [
                 NotifyIpInterfaceChange(
@@ -65,8 +72,36 @@ impl Changes {
         }
         Ok(changes)
     }
+    fn empty(counter: &'static AtomicU64) -> Self {
+        Self {
+            handles: [std::ptr::null_mut(); 2],
+            counter,
+            seen: counter.load(Ordering::Relaxed),
+        }
+    }
+    pub fn routes() -> Result<Self> {
+        let mut changes = Self::empty(&ROUTES);
+        // SAFETY: the callback only touches static storage. Drop cancels the
+        // registration on the service thread, outside of the callback.
+        let code = unsafe {
+            NotifyRouteChange2(
+                AF_UNSPEC,
+                Some(route_changed),
+                std::ptr::null(),
+                0,
+                &mut changes.handles[0],
+            )
+        };
+        if code != 0 {
+            return Err(ApiError::io(
+                "Watch TUN routes",
+                std::io::Error::from_raw_os_error(code as i32),
+            ));
+        }
+        Ok(changes)
+    }
     pub fn take(&mut self) -> bool {
-        let current = GENERATION.load(Ordering::Relaxed);
+        let current = self.counter.load(Ordering::Relaxed);
         let changed = current != self.seen;
         self.seen = current;
         changed
@@ -80,9 +115,7 @@ impl Drop for Changes {
                 // needs manager locks. Cancellation cannot deadlock teardown.
                 let code = unsafe { CancelMibChangeNotify2(handle) };
                 if code != 0 {
-                    crate::diagnostics::error!(
-                        "Cancel sharing interface notification failed ({code})."
-                    );
+                    crate::diagnostics::error!("Cancel network notification failed ({code}).");
                 }
             }
         }

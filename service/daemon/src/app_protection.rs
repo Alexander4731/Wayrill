@@ -1,8 +1,13 @@
-//! A service-owned restart barrier. WFP policy outlives every routing process.
+//! The service owns both live TUN protection and the restart barrier.
+//! WFP swaps them transactionally. Neither depends on a worker staying alive.
 mod packages;
 mod versions;
 mod wfp;
-use crate::{storage, system_settings::version};
+use crate::{
+    storage,
+    system_settings::version,
+    tun::protection::{Capture, Guard},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -157,7 +162,7 @@ pub struct Set {
 pub trait Backend {
     fn package_executables(&self, applications: &[Target]) -> Result<Vec<Target>>;
     fn validate(&self, applications: &[Target]) -> Result<()>;
-    fn replace(&self, applications: &[Target]) -> Result<()>;
+    fn replace(&self, applications: &[Target], guard: Option<&Guard>) -> Result<()>;
 }
 pub struct Windows;
 impl Backend for Windows {
@@ -167,8 +172,8 @@ impl Backend for Windows {
     fn validate(&self, applications: &[Target]) -> Result<()> {
         wfp::validate(applications)
     }
-    fn replace(&self, applications: &[Target]) -> Result<()> {
-        wfp::replace(applications)
+    fn replace(&self, applications: &[Target], guard: Option<&Guard>) -> Result<()> {
+        wfp::replace(applications, guard)
     }
 }
 
@@ -186,15 +191,21 @@ pub struct Manager<B = Windows> {
     error: Option<ApiError>,
     retry_at: Option<Instant>,
     refresh_at: Instant,
+    capture: Option<Capture>,
+    guard: Option<Guard>,
     backend: B,
 }
 impl Manager<Windows> {
-    pub fn open(owner: &str, path: PathBuf) -> Result<Self> {
-        Self::open_with(owner, path, Windows)
+    pub fn open(owner: &str, path: PathBuf, recovering: bool) -> Result<Self> {
+        Self::load(owner, path, Windows, recovering)
     }
 }
 impl<B: Backend> Manager<B> {
+    #[cfg(test)]
     fn open_with(owner: &str, path: PathBuf, backend: B) -> Result<Self> {
+        Self::load(owner, path, backend, false)
+    }
+    fn load(owner: &str, path: PathBuf, backend: B, recovering: bool) -> Result<Self> {
         let mut state = storage::read::<State>(&path)?.unwrap_or(State {
             owner_sid: owner.into(),
             config: Config::default(),
@@ -212,7 +223,10 @@ impl<B: Backend> Manager<B> {
         state.pool.validate()?;
         // Upgrade pause belongs only to the retiring service. A new instance
         // adopts the same durable barrier while its normal recovery runs.
-        if state.phase == Phase::Upgrade {
+        // A crashed service can leave a scoped rule in WFP even in Idle.
+        // Never clear it while the previous routing session is recovering.
+        if state.phase == Phase::Upgrade || (recovering && state.enabled() && !state.phase.armed())
+        {
             state.phase = Phase::Recovery;
             storage::write(&path, &state)?;
         }
@@ -222,6 +236,8 @@ impl<B: Backend> Manager<B> {
             error: None,
             retry_at: None,
             refresh_at: Instant::now() + Duration::from_secs(30),
+            capture: None,
+            guard: None,
             backend,
         };
         let _ = manager.sync();
@@ -230,16 +246,22 @@ impl<B: Backend> Manager<B> {
     pub fn snapshot(&self) -> Value {
         json!({"version":version(&self.state.config), "config":self.state.config,
             "poolApplicationCount":self.state.pool.applications.len(),
-            "phase":self.state.phase,"blocked":self.armed() && self.error.is_none(),
+            "phase":self.state.phase,"blocked":self.blocked(),"tunGuard":self.guard.is_some(),
             "error":self.error})
     }
     pub fn summary(&self) -> Value {
         json!({"enabled":self.enabled(),"applicationCount":self.state.config.applications.len(),
             "poolApplicationCount":self.state.pool.applications.len(),
-            "phase":self.state.phase,"blocked":self.armed() && self.error.is_none(),"error":self.error})
+            "phase":self.state.phase,"blocked":self.blocked(),"tunGuard":self.guard.is_some(),"error":self.error})
+    }
+    fn blocked(&self) -> bool {
+        self.armed() && self.guard.is_none() && self.error.is_none()
     }
     pub fn upgrading(&self) -> bool {
         self.state.phase == Phase::Upgrade
+    }
+    pub fn recovering_capture(&self) -> bool {
+        self.guard.is_some() && self.state.phase == Phase::Recovery
     }
     pub fn armed(&self) -> bool {
         self.state.phase.armed()
@@ -310,7 +332,7 @@ impl<B: Backend> Manager<B> {
             next.phase = Phase::Clearing;
         }
         self.save(next)?;
-        if !self.enabled() {
+        if !self.enabled() || self.capture.is_some() {
             self.sync()?;
         }
         Ok(())
@@ -325,7 +347,10 @@ impl<B: Backend> Manager<B> {
             return Ok(());
         }
         let previous = self.state.clone();
-        if !self.armed() || phase == Phase::Upgrade {
+        if !self.armed()
+            || phase == Phase::Upgrade
+            || (phase == Phase::Restart && self.guard.is_some())
+        {
             self.save(State {
                 phase,
                 ..self.state.clone()
@@ -345,6 +370,9 @@ impl<B: Backend> Manager<B> {
         Ok(())
     }
     pub fn release(&mut self) -> Result<()> {
+        self.ready(None)
+    }
+    pub fn ready(&mut self, capture: Option<Capture>) -> Result<()> {
         // Write-ahead intent: an interrupted explicit release is retried at
         // startup, while an interrupted arm never disappears with a process.
         if self.armed() {
@@ -353,10 +381,8 @@ impl<B: Backend> Manager<B> {
                 ..self.state.clone()
             })?;
         }
+        self.capture = capture;
         self.sync()
-    }
-    pub fn ready(&mut self) -> Result<()> {
-        self.release()
     }
     pub fn reconcile(&mut self, now: Instant) -> bool {
         // Complete pending firewall work before refreshing installation data.
@@ -368,24 +394,36 @@ impl<B: Backend> Manager<B> {
             let _ = self.sync_at(now);
             return true;
         }
-        if !self.enabled() || now < self.refresh_at {
+        if !self.enabled() {
             return false;
         }
-        self.refresh_at = now + Duration::from_secs(30);
-        let result = match self.refresh_targets() {
-            Ok(true) if self.armed() => self.backend.replace(&self.state.targets),
-            Ok(false) if self.error.is_none() => return false,
-            Ok(_) => Ok(()),
-            Err(error) => {
-                if self.armed() {
-                    self.retry_at = Some(now + Duration::from_secs(30));
-                }
-                self.error = Some(error);
-                return true;
-            }
-        };
-        let _ = self.record_result(result, now);
+        let periodic = now >= self.refresh_at;
+        let routes =
+            self.state.phase == Phase::Idle && self.capture.as_mut().is_some_and(Capture::changed);
+        if !periodic && !routes {
+            return false;
+        }
+        if periodic {
+            self.refresh_at = now + Duration::from_secs(30);
+        }
+        let result = self.refresh_policy(periodic);
+        if matches!(result, Ok(false)) && self.error.is_none() {
+            return false;
+        }
+        let _ = self.record_result(result.map(|_| ()), now);
         true
+    }
+    fn refresh_policy(&mut self, periodic: bool) -> Result<bool> {
+        let changed = periodic && self.refresh_targets()?;
+        if self.armed() {
+            if changed {
+                self.backend
+                    .replace(&self.state.targets, self.guard.as_ref())?;
+            }
+        } else if self.refresh_guard(changed)? {
+            return Ok(true);
+        }
+        Ok(changed)
     }
     fn sync(&mut self) -> Result<()> {
         self.sync_at(Instant::now())
@@ -393,13 +431,42 @@ impl<B: Backend> Manager<B> {
     fn sync_at(&mut self, now: Instant) -> Result<()> {
         // Releasing protection must remain possible even if an installation or
         // drive has disappeared. Discovery is a prerequisite only for arming.
-        let result = if self.armed() && self.enabled() {
-            self.refresh_targets()
-                .and_then(|_| self.backend.replace(&self.state.targets))
-        } else {
-            self.backend.replace(&[]).and_then(|()| self.finish_clear())
-        };
+        let result = self.sync_policy();
         self.record_result(result, now)
+    }
+    fn sync_policy(&mut self) -> Result<()> {
+        if self.enabled() && self.armed() {
+            self.refresh_targets()?;
+            // Fault recovery keeps the last proven scope. Recomputing it
+            // after Windows withdraws the interface would legitimize bypass.
+            if self.recovering_capture() {
+                return self
+                    .backend
+                    .replace(&self.state.targets, self.guard.as_ref());
+            }
+            self.backend.replace(&self.state.targets, None)?;
+            self.guard = None;
+            return Ok(());
+        }
+        if self.enabled() && self.capture.is_some() {
+            self.refresh_guard(true)?;
+        } else {
+            self.backend.replace(&[], None)?;
+            self.guard = None;
+        }
+        self.finish_clear()
+    }
+    fn refresh_guard(&mut self, force: bool) -> Result<bool> {
+        let Some(capture) = &mut self.capture else {
+            return Ok(false);
+        };
+        let guard = capture.guard()?;
+        if !force && self.guard.as_ref() == Some(&guard) {
+            return Ok(false);
+        }
+        self.backend.replace(&self.state.targets, Some(&guard))?;
+        self.guard = Some(guard);
+        Ok(true)
     }
     fn finish_clear(&mut self) -> Result<()> {
         if self.state.phase != Phase::Clearing {
@@ -446,7 +513,9 @@ impl<B: Backend> Manager<B> {
         self.retry_at = self
             .error
             .as_ref()
-            .filter(|error| error.retryable || self.state.phase != Phase::Idle)
+            .filter(|error| {
+                error.retryable || self.state.phase != Phase::Idle || self.capture.is_some()
+            })
             .map(|_| now + Duration::from_secs(30));
         result
     }
@@ -460,7 +529,7 @@ pub fn clear_installed() -> Result<()> {
     .join("Wayrill/app-protection.json");
     // Explicit elevated removal remains usable even when saved settings are
     // damaged and the service cannot initialize. Never discard their evidence.
-    wfp::replace(&[])?;
+    wfp::replace(&[], None)?;
     match storage::read::<State>(&path) {
         Ok(Some(mut state)) => {
             state.phase = Phase::Idle;
@@ -505,7 +574,7 @@ pub fn prepare_installed_upgrade() -> Result<()> {
         }
     }
     normalize_targets(&mut targets)?;
-    wfp::replace(&targets)
+    wfp::replace(&targets, None)
 }
 
 #[cfg(test)]
@@ -521,6 +590,7 @@ mod tests {
         Rc<RefCell<(Vec<Target>, bool, usize)>>,
         Rc<RefCell<Vec<Target>>>,
         Rc<Cell<bool>>,
+        Rc<Cell<Option<u64>>>,
     );
     impl Backend for Fake {
         fn package_executables(&self, applications: &[Target]) -> Result<Vec<Target>> {
@@ -541,7 +611,7 @@ mod tests {
         fn validate(&self, _: &[Target]) -> Result<()> {
             Ok(())
         }
-        fn replace(&self, applications: &[Target]) -> Result<()> {
+        fn replace(&self, applications: &[Target], guard: Option<&Guard>) -> Result<()> {
             let mut state = self.0.borrow_mut();
             state.2 += 1;
             if std::mem::take(&mut state.1) {
@@ -550,6 +620,7 @@ mod tests {
                 return Err(error);
             }
             state.0 = applications.to_vec();
+            self.3.set(guard.map(|g| g.luid));
             Ok(())
         }
     }
@@ -580,6 +651,45 @@ mod tests {
         manager
     }
     #[test]
+    fn lost_tun_keeps_scope_until_upgrade_or_explicit_release() {
+        let path = path();
+        let native = Fake::default();
+        let mut manager = configured(&path, native.clone());
+        manager.guard = Some(Guard {
+            luid: 13,
+            ranges: vec![(
+                "198.18.0.0".parse().unwrap(),
+                "198.18.0.255".parse().unwrap(),
+            )],
+        });
+        manager.arm(Phase::Recovery).unwrap();
+        assert_eq!(native.3.get(), Some(13));
+        assert!(!manager.blocked());
+        native.0.borrow_mut().1 = true;
+        assert!(manager.arm(Phase::Upgrade).is_err());
+        assert!(manager.recovering_capture());
+        assert_eq!(native.3.get(), Some(13));
+        manager.arm(Phase::Upgrade).unwrap();
+        assert!(manager.blocked());
+        assert_eq!(native.3.get(), None);
+        assert_eq!(native.0.borrow().0.len(), 1);
+        manager.release().unwrap();
+        assert!(native.0.borrow().0.is_empty());
+        storage::remove(&path).unwrap();
+    }
+    #[test]
+    fn service_recovery_does_not_clear_a_running_sessions_persistent_rules() {
+        let path = path();
+        let native = Fake::default();
+        drop(configured(&path, native.clone()));
+        let mut manager = Manager::load("owner", path.clone(), native.clone(), true).unwrap();
+        assert!(manager.blocked());
+        assert_eq!(native.0.borrow().0.len(), 1);
+        manager.ready(None).unwrap();
+        assert!(native.0.borrow().0.is_empty());
+        storage::remove(&path).unwrap();
+    }
+    #[test]
     fn pool_protection_survives_restart_and_withdrawing_it_preserves_local_targets() {
         let path = path();
         let native = Fake::default();
@@ -599,12 +709,12 @@ mod tests {
         assert_eq!(native.0.borrow().0.len(), 2);
         assert!(manager.set_pool(Config::default(), base).is_err());
         assert_eq!(native.0.borrow().0.len(), 2);
-        manager.ready().unwrap();
+        manager.ready(None).unwrap();
         manager.set_pool(Config::default(), base).unwrap();
         assert_eq!(manager.snapshot()["version"], local_version);
         manager.arm(Phase::Restart).unwrap();
         assert_eq!(native.0.borrow().0, manager.state.config.applications);
-        manager.ready().unwrap();
+        manager.ready(None).unwrap();
         storage::remove(&path).unwrap();
     }
     #[test]
@@ -624,7 +734,7 @@ mod tests {
         assert!(!replacement.upgrading());
         replacement.arm(Phase::Restart).unwrap();
         assert_eq!(native.0.borrow().0.len(), 1);
-        replacement.ready().unwrap();
+        replacement.ready(None).unwrap();
         assert!(native.0.borrow().0.is_empty());
         assert_eq!(
             storage::read::<State>(&path).unwrap().unwrap().phase,
@@ -666,7 +776,7 @@ mod tests {
         let mut manager = Manager::open_with("owner", path.clone(), native.clone()).unwrap();
         assert_eq!(native.0.borrow().0, vec![new, old, package.clone()]);
         assert_eq!(manager.state.config.applications, vec![package]);
-        manager.ready().unwrap();
+        manager.ready(None).unwrap();
         assert!(native.0.borrow().0.is_empty());
         std::fs::remove_file(path).unwrap();
     }
@@ -893,7 +1003,7 @@ mod tests {
             replacement.state.config.applications[0].value(),
             new.to_string_lossy()
         );
-        replacement.ready().unwrap();
+        replacement.ready(None).unwrap();
         assert!(native.0.borrow().0.is_empty());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir_all(root).unwrap();

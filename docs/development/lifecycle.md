@@ -129,13 +129,18 @@ host routes. This leaves the persistent setting intact. Explicit Stop returns
 the public role to Windows. A live forwarding change, an unprotected saved pair
 or a different uplink grants no permission to make this repair.
 
-Opt-in app protection adds a separate service-owned WFP barrier around disruptive
-transitions. Arm it before retiring routing; readiness and owned Windows settings
-must be proved before release. Failed cutover retains the barrier during recovery.
-A failed arm must not retire an intact prior generation. Persistent filter
-ownership is independent of process/job lifetime. Explicit Stop releases it;
-installer retirement retains it across SCM Stop and replacement. This does not
-provide continuous containment between transitions; see SYSTEM-TRAFFIC-CAPTURE.md.
+Opt-in [app protection](../guide/capture.md#loopback-permissions-and-app-protection)
+uses persistent WFP filters. Before a planned routing change or upgrade, block
+non-loopback traffic for selected apps. A failed arm leaves the working router
+intact. Keep the block through recovery and installer service replacement.
+
+After routing and owned Windows settings are ready, atomically replace that
+block with the host TUN guard. It matches selected apps connecting to captured
+destinations on another interface. Use the host adapter LUID and effective
+route ranges, excluding routes that Windows sends elsewhere. Refresh on route
+changes and periodically. On unexpected adapter failure, retain the last
+known scope through recovery. Recomputing it from fallback routes could
+open a bypass. Explicit Stop releases the filters.
 
 Before an in-place upgrade retires the service, setup saves the installed
 service payload and its startup mode under protected ProgramData. A Windows

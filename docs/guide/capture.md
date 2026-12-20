@@ -138,12 +138,23 @@ selection prepare a change; Apply commits it. These permissions are system-wide
 and remain after routing stops. They are separate from the routing rule that
 keeps `127.0.0.0/8` and IPv6 loopback local, subject to explicit Block rules.
 
-In **App protection**, select executable paths or Windows packages to block
-during routing restarts and installation over an existing version. A package
+In **App protection**, select executable paths or Windows packages. A package
 rule covers AppContainer traffic and executables in the installed package,
-including full-trust desktop apps and their bundled helpers. Add networking
-helpers installed separately. The block ends when routing resumes or you
-explicitly stop it.
+including full-trust desktop apps and their bundled helpers. Add any networking
+helpers installed separately.
+
+With **TUN bypass protection active**, selected apps must use the host TUN
+for destinations routed to it. If the adapter disappears, Windows already
+has the rules to block those connections on other interfaces. A graph rule
+can still send traffic through **Direct** because Xray makes that connection.
+Loopback and intentional split routes, such as a more specific route to a
+local network, remain available during automatic adapter recovery.
+
+Wayrill tracks changes to the host routing table. Allow a moment for split
+route edits to take effect. During a planned restart or upgrade, Wayrill
+temporarily blocks all non-loopback traffic for selected apps until routing
+is ready. **Stop** releases protection. With only a proxy or ICS TUN,
+protection applies to those planned transitions only.
 
 Versioned installations follow updates automatically. The service checks the
 selected installation every 30 seconds and again before arming protection. It

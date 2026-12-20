@@ -17,6 +17,7 @@ export type ProtectionSnapshot = {
   config: ProtectionConfig;
   phase: 'idle' | 'clearing' | 'restart' | 'recovery' | 'upgrade';
   blocked: boolean;
+  tunGuard?: boolean;
   error: { message: string } | null;
   poolApplicationCount?: number;
 };
@@ -140,9 +141,11 @@ export default function AppProtectionSettings({
                   ? 'App protection needs attention'
                   : snapshot.blocked
                     ? 'Applications blocked while routing recovers'
-                    : snapshot.config.enabled || !!snapshot.poolApplicationCount
-                      ? 'Restart protection enabled'
-                      : 'Restart protection off'}
+                    : snapshot.tunGuard
+                      ? 'TUN bypass protection active'
+                      : snapshot.config.enabled || !!snapshot.poolApplicationCount
+                        ? 'Restart protection enabled'
+                        : 'App protection off'}
           </strong>
           {!!snapshot?.poolApplicationCount && (
             <p className="field-help">
@@ -150,8 +153,9 @@ export default function AppProtectionSettings({
             </p>
           )}
           <p className="field-help">
-            Selected apps cannot connect directly during routing restarts or Wayrill updates. Stop
-            releases them. Versioned installations follow app updates automatically.
+            If TUN fails, selected apps cannot bypass it for captured destinations. Direct outbounds
+            and routes outside TUN still work. During planned restarts and updates, only loopback
+            stays available. Stop releases protection.
           </p>
           {snapshot?.error && (
             <p role="alert" className="notice notice--error">
@@ -178,7 +182,7 @@ export default function AppProtectionSettings({
               setDraft({ ...draft, enabled: e.target.checked });
             }}
           />{' '}
-          Block direct access during restarts and updates
+          Protect selected apps during TUN failures, restarts and updates
         </label>
         <div className="form-row app-protection-add">
           <select

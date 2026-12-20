@@ -74,14 +74,17 @@ pub enum Retirement {
     Stop(SharingExit),
     Rebuild,
     Replace(NetworkChange, SharingExit),
+    Resume(NetworkChange, SharingExit),
     Fault(Fault),
 }
 impl Retirement {
     pub fn sharing(self) -> SharingExit {
         match self {
             Self::Stop(sharing) => sharing,
-            Self::Replace(_, SharingExit::Disable) => SharingExit::Disable,
-            Self::Replace(_, _) => SharingExit::Suspend,
+            Self::Replace(_, SharingExit::Disable) | Self::Resume(_, SharingExit::Disable) => {
+                SharingExit::Disable
+            }
+            Self::Replace(_, _) | Self::Resume(_, _) => SharingExit::Suspend,
             Self::Fault(_) | Self::Shutdown(_) | Self::Rebuild => SharingExit::Suspend,
         }
     }
@@ -91,7 +94,9 @@ impl Retirement {
     pub fn retain_network(self) -> bool {
         matches!(
             self,
-            Self::Replace(NetworkChange::PreserveNetwork, _) | Self::Fault(Fault::Core)
+            Self::Replace(NetworkChange::PreserveNetwork, _)
+                | Self::Resume(NetworkChange::PreserveNetwork, _)
+                | Self::Fault(Fault::Core)
         )
     }
     pub fn release_fake_dns(self) -> bool {

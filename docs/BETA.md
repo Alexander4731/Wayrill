@@ -21,7 +21,7 @@ The installer is unsigned. A checksum can confirm that the bytes match a release
 | Shared connection | Uses Windows ICS and an accepted native adapter pair. Destination-based routing is supported; per-client IP/MAC selection is unavailable. |
 | Shared IPv6 | Requires host TUN and the documented private-link/client prerequisites. It is not general DHCPv6, delegated-prefix or NAT66 support. |
 | Other VPNs and uplinks | Explicitly selected interfaces stay deliberate; they are not silently replaced by unrelated adapters. Validate coexistence on your own setup. |
-| App protection | Blocks selected apps during routing transitions and updates, not as a permanent always-on kill switch. |
+| App protection | Covers selected apps on host TUN routes. Split routes stay available during unexpected adapter failures. Planned restarts and upgrades temporarily block all non-loopback traffic for those apps. Explicit Stop releases protection. |
 | Loopback and ICMP | Loopback remains local, subject to explicit Block rules. TUN ICMP echo uses the direct upstream, not the selected proxy. |
 | Xray import/export | Preserves supported native values/behavior; original comments, formatting and graph topology are not reconstructed. |
 

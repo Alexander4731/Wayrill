@@ -1,9 +1,10 @@
 //! Fixed WFP provider: bounded per-application blocks, never arbitrary policy.
 use super::Target;
-use crate::native::wide;
+use crate::{native::wide, tun::protection::Guard};
 use std::{
     ffi::c_void,
     fs::OpenOptions,
+    net::IpAddr,
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
     ptr::{null, null_mut},
@@ -31,6 +32,7 @@ const LAYERS: [GUID; 4] = [
 ];
 const ALREADY_EXISTS: u32 = 0x80320009;
 const PROVIDER_NOT_FOUND: u32 = 0x80320005;
+const MAX_FILTERS: usize = 65536;
 
 fn check(code: u32) -> Result<()> {
     if code == 0 {
@@ -293,7 +295,7 @@ fn layer_filters(engine: &Engine, layer: GUID) -> Result<Vec<u64>> {
                 ids.push(filter.filterId);
             }
             drop(memory);
-            if ids.len() > 4096 {
+            if ids.len() > MAX_FILTERS {
                 return Err(ApiError::new(
                     "APP_PROTECTION_CONFLICT",
                     "Unexpected app-protection filter count.",
@@ -340,13 +342,104 @@ fn objects(engine: &Engine) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn replace(targets: &[Target]) -> Result<()> {
+fn block(
+    engine: &Engine,
+    layer: GUID,
+    name: &mut [u16],
+    conditions: &mut [FWPM_FILTER_CONDITION0],
+) -> Result<()> {
+    let mut provider = PROVIDER;
+    let mut filter = FWPM_FILTER0 {
+        flags: FWPM_FILTER_FLAG_PERSISTENT,
+        providerKey: &mut provider,
+        layerKey: layer,
+        subLayerKey: SUBLAYER,
+        numFilterConditions: conditions.len() as u32,
+        filterCondition: conditions.as_mut_ptr(),
+        displayData: FWPM_DISPLAY_DATA0 {
+            name: name.as_mut_ptr(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    filter.action.r#type = FWP_ACTION_BLOCK;
+    filter.weight.r#type = FWP_UINT8;
+    filter.weight.Anonymous.uint8 = 15;
+    // SAFETY: callers keep all condition storage alive through this
+    // synchronous call. Windows copies the policy into its own store.
+    unsafe { check(FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut())) }
+}
+
+fn address(ip: IpAddr, bytes: &mut FWP_BYTE_ARRAY16) -> FWP_VALUE0 {
+    let mut value = FWP_VALUE0::default();
+    match ip {
+        IpAddr::V4(ip) => {
+            value.r#type = FWP_UINT32;
+            value.Anonymous.uint32 = u32::from(ip);
+        }
+        IpAddr::V6(ip) => {
+            value.r#type = FWP_BYTE_ARRAY16_TYPE;
+            bytes.byteArray16 = ip.octets();
+            value.Anonymous.byteArray16 = bytes;
+        }
+    }
+    value
+}
+
+fn protect_capture(
+    engine: &Engine,
+    guard: &Guard,
+    identity: &Identity,
+    non_loopback: FWPM_FILTER_CONDITION0,
+) -> Result<()> {
+    let mut name = wide("Wayrill: prevent TUN bypass");
+    let mut luid = guard.luid;
+    let mut interface = FWPM_FILTER_CONDITION0 {
+        fieldKey: FWPM_CONDITION_IP_LOCAL_INTERFACE,
+        matchType: FWP_MATCH_NOT_EQUAL,
+        ..Default::default()
+    };
+    interface.conditionValue.r#type = FWP_UINT64;
+    interface.conditionValue.Anonymous.uint64 = &mut luid;
+    for &(low, high) in &guard.ranges {
+        let mut first = FWP_BYTE_ARRAY16::default();
+        let mut last = FWP_BYTE_ARRAY16::default();
+        let mut range = FWP_RANGE0 {
+            valueLow: address(low, &mut first),
+            valueHigh: address(high, &mut last),
+        };
+        let mut remote = FWPM_FILTER_CONDITION0 {
+            fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+            matchType: FWP_MATCH_RANGE,
+            ..Default::default()
+        };
+        remote.conditionValue.r#type = FWP_RANGE_TYPE;
+        remote.conditionValue.Anonymous.rangeValue = &mut range;
+        let layer = if low.is_ipv4() {
+            FWPM_LAYER_ALE_AUTH_CONNECT_V4
+        } else {
+            FWPM_LAYER_ALE_AUTH_CONNECT_V6
+        };
+        block(
+            engine,
+            layer,
+            &mut name,
+            &mut [identity.condition(), non_loopback, interface, remote],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn replace(targets: &[Target], guard: Option<&Guard>) -> Result<()> {
     #[cfg(test)]
     if std::env::var("WAYRILL_APP_PROTECTION_VM_TEST").as_deref() != Ok("authorized-guest") {
         return Err(ApiError::new(
             "VM_TEST_REQUIRED",
             "Native app-protection mutation requires the isolated guest opt-in.",
         ));
+    }
+    if guard.is_some_and(|g| g.ranges.len().saturating_mul(targets.len()) > MAX_FILTERS) {
+        return Err(ApiError::new("APP_PROTECTION", "Too many combinations of protected apps and TUN routes. Reduce the app list or simplify capture routes."));
     }
     // Prepare every identity before touching existing rules. Invalid/missing
     // identities never remove a previously working barrier.
@@ -376,31 +469,14 @@ pub(super) fn replace(targets: &[Target]) -> Result<()> {
             };
             non_loopback.conditionValue.r#type = FWP_UINT32;
             non_loopback.conditionValue.Anonymous.uint32 = FWP_CONDITION_FLAG_IS_LOOPBACK;
+            if let Some(guard) = guard {
+                protect_capture(&engine, guard, identity, non_loopback)?;
+                continue;
+            }
             let mut conditions = [identity.condition(), non_loopback];
             let mut name = wide("Wayrill: routing restart in progress");
-            let mut provider = PROVIDER;
             for layer in LAYERS {
-                let mut filter = FWPM_FILTER0 {
-                    flags: FWPM_FILTER_FLAG_PERSISTENT,
-                    providerKey: &mut provider,
-                    layerKey: layer,
-                    subLayerKey: SUBLAYER,
-                    numFilterConditions: conditions.len() as u32,
-                    filterCondition: conditions.as_mut_ptr(),
-                    displayData: FWPM_DISPLAY_DATA0 {
-                        name: name.as_mut_ptr(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                filter.action.r#type = FWP_ACTION_BLOCK;
-                filter.weight.r#type = FWP_UINT8;
-                filter.weight.Anonymous.uint8 = 15;
-                // SAFETY: every referenced identity/buffer outlives this
-                // synchronous call; Windows copies policy into its own store.
-                unsafe {
-                    check(FwpmFilterAdd0(engine.0, &filter, null_mut(), null_mut()))?;
-                }
+                block(&engine, layer, &mut name, &mut conditions)?;
             }
         }
         Ok(())

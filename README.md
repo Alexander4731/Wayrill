@@ -213,9 +213,9 @@ sharing combinations. Back up a working setup before experimenting. Keep another
 way to reach a PC you manage remotely. The current installer is unsigned.
 
 Sharing uses Windows ICS and supports destination-based rules. Selecting individual
-shared clients by IP or MAC is not available. Selected-app protection blocks
-traffic during routing transitions, rather than providing a permanent kill
-switch. See [beta limitations](docs/BETA.md) and the
+shared clients by IP or MAC is not available. [App protection](docs/guide/capture.md#loopback-permissions-and-app-protection)
+keeps selected apps from bypassing a failed host TUN while preserving split
+routes and Xray’s Direct outbound. See [beta limitations](docs/BETA.md) and the
 [sharing guide](docs/guide/sharing.md) before relying on those features.
 
 Wayrill ships custom Xray builds for its Windows integration and FakeDNS diagnostics.

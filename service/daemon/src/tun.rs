@@ -15,6 +15,7 @@ pub(crate) mod keeper;
 pub(crate) mod live;
 pub(crate) mod network;
 mod notifications;
+pub(crate) mod protection;
 pub(crate) mod sharing;
 mod sharing_guard;
 mod update;
@@ -106,6 +107,7 @@ struct Adapter {
     close: CloseAdapter,
     pub name: String,
     pub index: u32,
+    luid: u64,
     pub guid: String,
     persistent: Option<adapters::Lease>,
 }
@@ -170,11 +172,13 @@ impl Adapter {
                 close,
                 name: name.into(),
                 index: 0,
+                luid: 0,
                 guid: String::new(),
                 persistent: None,
             };
             let mut luid = NET_LUID_LH::default();
             get(handle, &mut luid);
+            adapter.luid = luid.Value;
             let code = ConvertInterfaceLuidToIndex(&luid, &mut adapter.index);
             if code != 0 {
                 return Err(ApiError::io(
@@ -508,6 +512,9 @@ pub(crate) fn loopback_interface() -> Result<String> {
         })
 }
 fn route_interface(ip: IpAddr) -> Result<NET_LUID_LH> {
+    Ok(best_route(ip)?.InterfaceLuid)
+}
+fn best_route(ip: IpAddr) -> Result<MIB_IPFORWARD_ROW2> {
     let destination = socket_address(ip);
     let mut route = MIB_IPFORWARD_ROW2::default();
     let mut source = SOCKADDR_INET::default();
@@ -528,7 +535,7 @@ fn route_interface(ip: IpAddr) -> Result<NET_LUID_LH> {
             std::io::Error::from_raw_os_error(code as i32),
         ));
     }
-    Ok(route.InterfaceLuid)
+    Ok(route)
 }
 fn unavailable_uplink(message: impl Into<String>) -> ApiError {
     let mut error = ApiError::new("TUN_UPLINK_UNAVAILABLE", message);
@@ -767,6 +774,15 @@ fn routes_ready(index: u32, expected: &BTreeSet<Prefix>) -> Result<bool> {
     if expected.is_empty() {
         return Ok(true);
     }
+    let mut present = BTreeSet::new();
+    visit_routes(|row, prefix| {
+        if row.InterfaceIndex == index {
+            present.insert(prefix);
+        }
+    })?;
+    Ok(expected.is_subset(&present))
+}
+fn visit_routes(mut visit: impl FnMut(&MIB_IPFORWARD_ROW2, Prefix)) -> Result<()> {
     let mut rows = ptr::null_mut();
     let code = unsafe { GetIpForwardTable2(AF_UNSPEC, &mut rows) };
     if code != 0 {
@@ -775,7 +791,6 @@ fn routes_ready(index: u32, expected: &BTreeSet<Prefix>) -> Result<bool> {
             std::io::Error::from_raw_os_error(code as i32),
         ));
     }
-    let mut present = BTreeSet::new();
     // SAFETY: the successful query transferred this allocation to us.
     let rows = unsafe { native::MibTable::from_raw(rows) }
         .ok_or_else(|| invalid("Windows returned no route table."))?;
@@ -786,22 +801,13 @@ fn routes_ready(index: u32, expected: &BTreeSet<Prefix>) -> Result<bool> {
         for row in std::slice::from_raw_parts(
             ptr::addr_of!((*pointer).Table).cast::<MIB_IPFORWARD_ROW2>(),
             (*pointer).NumEntries as usize,
-        )
-        .iter()
-        .filter(|row| row.InterfaceIndex == index)
-        {
-            let address = &row.DestinationPrefix.Prefix;
-            let ip = match address.si_family {
-                AF_INET => IpAddr::V4(Ipv4Addr::from(
-                    address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes(),
-                )),
-                AF_INET6 => IpAddr::V6(Ipv6Addr::from(address.Ipv6.sin6_addr.u.Byte)),
-                _ => continue,
-            };
-            present.insert((ip, row.DestinationPrefix.PrefixLength));
+        ) {
+            if let Some(ip) = network::ip(&row.DestinationPrefix.Prefix) {
+                visit(row, (ip, row.DestinationPrefix.PrefixLength));
+            }
         }
     }
-    Ok(expected.is_subset(&present))
+    Ok(())
 }
 
 fn uses_wfp(settings: &Value) -> bool {

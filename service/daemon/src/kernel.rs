@@ -723,6 +723,7 @@ impl Kernel {
             protection: crate::app_protection::Manager::open(
                 &owner,
                 data.join("app-protection.json"),
+                recovery.retain_assignments(),
             )?,
             pool_loopback: crate::pool_device::Loopback::new(
                 data.join(crate::pool_device::LOOPBACK_JOURNAL),
@@ -1521,7 +1522,7 @@ impl Kernel {
                 {
                     self.proxy.check_owned()?;
                     self.recovery.healthy(Instant::now())?;
-                    self.protection.ready()?;
+                    self.routing_ready()?;
                     return Ok(self.snapshot());
                 }
                 self.activate(
@@ -1759,7 +1760,7 @@ impl Kernel {
                 // during installation must fail rather than be overwritten.
                 self.proxy.set_capture(request, &config)?;
             }
-            self.protection.ready()?;
+            self.routing_ready()?;
             if run.is_some() {
                 self.recovery.healthy(Instant::now())?;
             } else {
@@ -2088,7 +2089,7 @@ impl Kernel {
         {
             self.proxy.check_owned()?;
             self.recovery.healthy(Instant::now())?;
-            self.protection.ready()?;
+            self.routing_ready()?;
             if source_changed {
                 let mut updated = self.profile.clone().unwrap();
                 updated.source_graph = source_graph;
@@ -2609,12 +2610,26 @@ impl Kernel {
         }
         Ok(())
     }
+    fn routing_ready(&mut self) -> Result<()> {
+        let capture = if self.core_state == CoreState::Running {
+            self.tun.protection_capture()?
+        } else {
+            None
+        };
+        self.protection.ready(capture)
+    }
     fn retire_core(&mut self, intent: Retirement) -> Result<()> {
         if intent.arm_app_protection() {
             if self.protection.enabled() {
                 self.progress(crate::lifecycle::Stage::ProtectApps);
             }
-            self.protection.arm(crate::app_protection::Phase::Restart)?;
+            let phase = match intent {
+                Retirement::Fault(_) | Retirement::Resume(..) => {
+                    crate::app_protection::Phase::Recovery
+                }
+                _ => crate::app_protection::Phase::Restart,
+            };
+            self.protection.arm(phase)?;
         }
         if intent != Retirement::Rebuild {
             self.tun.pause_sharing()?;
@@ -3033,7 +3048,7 @@ impl Kernel {
                 adapter.park()?;
             }
             self.start_core_with_adapter(None, retained)?;
-            self.protection.ready()
+            self.routing_ready()
         });
         if let Err(error) = result {
             self.fail_runtime(Fault::Network, error);

@@ -153,7 +153,7 @@ receive updates automatically. An added layer needs its own opt-in.
 
 Loopback exemptions apply to packages installed for the subscriber. Windows
 stores those exemptions for the whole PC. App protection adds targets to the
-existing restart and update protection.
+subscriber’s TUN, restart and update protection.
 Clearing a layer or disconnecting from the Pool withdraws its contribution
 and preserves exemptions and protection configured separately on the PC.
 

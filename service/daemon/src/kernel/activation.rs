@@ -138,7 +138,7 @@ impl<'a> KernelActivation<'a> {
             self.kernel.changed("system.captureChanged");
         }
         if self.kernel.core_state == CoreState::Running || !self.kernel.recovery.wants_running() {
-            self.kernel.protection.ready()?;
+            self.kernel.routing_ready()?;
         }
         storage::remove(&self.checkpoint)
     }
@@ -352,8 +352,13 @@ impl crate::activation::Activation for KernelActivation<'_> {
         } else {
             SharingExit::Suspend
         };
-        self.kernel
-            .retire_core(Retirement::Replace(network, sharing))?;
+        self.kernel.retire_core(
+            if self.kind == ActivationKind::Restart && self.kernel.protection.recovering_capture() {
+                Retirement::Resume(network, sharing)
+            } else {
+                Retirement::Replace(network, sharing)
+            },
+        )?;
         if network == RestartMode::Rebootstrap {
             if let Some(adapter) = &self.retained_adapter {
                 adapter.park()?;
@@ -440,7 +445,7 @@ impl crate::activation::Activation for KernelActivation<'_> {
     fn commit(&mut self) -> Result<()> {
         self.kernel.progress(crate::lifecycle::Stage::Commit);
         self.kernel.recovery.healthy(Instant::now())?;
-        self.kernel.protection.ready()?;
+        self.kernel.routing_ready()?;
         storage::remove(&self.checkpoint)?;
         self.kernel.profile_recovery = None;
         self.kernel.resource_issues = self.resource_report.clone();
@@ -470,7 +475,7 @@ impl crate::activation::Activation for KernelActivation<'_> {
                         .healthy_runtime(&previous.config, previous.capture.as_ref())
                         .unwrap_or(false)
                 {
-                    self.kernel.protection.ready()?;
+                    self.kernel.routing_ready()?;
                     return storage::remove(&self.checkpoint);
                 }
             }
