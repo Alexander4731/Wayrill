@@ -1,4 +1,4 @@
-import { jsonRecord as object, valueAt, jsonText, jsonArray } from './xrayJson';
+import { ownValue, jsonRecord as object, valueAt, jsonText, jsonArray } from './xrayJson';
 export { valueAt } from './xrayJson';
 import store from './xrayCoreDefaults.json';
 import type { GlobalDefaults, SettingValue } from './types';
@@ -52,7 +52,7 @@ const entries: Record<string, Entry> = store.fields;
 const globals: Record<string, { field: string; encoded?: SettingValue }> = store.globals;
 export const embeddedCoreDefaults = store.core;
 export const coreDefaultField = (key: string) =>
-  globals[key]?.field ??
+  ownValue(globals, key)?.field ??
   ([
     'udpListenerReceiveKiB',
     'udpListenerSendKiB',
@@ -62,8 +62,9 @@ export const coreDefaultField = (key: string) =>
     ? 'Windows.socketBuffer'
     : undefined);
 export const coreDefaultValue = (key: string): SettingValue => {
-  const binding = globals[key],
-    value = binding?.encoded ?? entries[binding?.field]?.value;
+  const binding = ownValue(globals, key);
+  if (!binding) return '';
+  const value = binding.encoded ?? ownValue(entries, binding.field)?.value;
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
     ? value
     : '';
@@ -76,7 +77,7 @@ export function formatDefault(value: unknown): string {
   return String(value);
 }
 export function coreDefaultHint(
-  key: string,
+  key = '',
   context: {
     object?: Record<string, unknown>;
     root?: Record<string, unknown>;
@@ -85,7 +86,7 @@ export function coreDefaultHint(
     parent?: Record<string, unknown>;
   } = {},
 ): DefaultHint {
-  const entry = entries[key];
+  const entry = ownValue(entries, key);
   let text = entry?.hint ?? (key === 'Windows.socketBuffer' ? 'Windows default' : 'Not configured');
   const network =
     context.network ?? jsonText(valueAt(context.root, ['streamSettings', 'network']) ?? 'raw');
@@ -203,7 +204,7 @@ export function globalDefaultHint(
   defaults?: GlobalDefaults,
   context: Parameters<typeof coreDefaultHint>[1] = {},
 ): DefaultHint {
-  const field = globals[key]?.field ?? key,
+  const field = ownValue(globals, key)?.field ?? key,
     base = coreDefaultHint(field, context),
     value = defaults?.settings[key];
   if (value === undefined || value === '') return base;

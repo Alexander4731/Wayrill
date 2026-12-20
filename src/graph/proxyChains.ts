@@ -53,7 +53,7 @@ export function readProxyChain(data: RuleNodeData): ProxyChain {
   )
     throw new Error('A proxy chain supports at most 32 ordered hops.');
   const ids = new Set<string>();
-  for (const step of value.steps) {
+  const steps = value.steps.map((step) => {
     if (
       !jsonRecord(step) ||
       typeof step.id !== 'string' ||
@@ -63,6 +63,7 @@ export function readProxyChain(data: RuleNodeData): ProxyChain {
     )
       throw new Error('Invalid proxy-chain hop.');
     ids.add(step.id);
-  }
-  return value as unknown as ProxyChain;
+    return { ...step, id: step.id, outbound: step.outbound };
+  });
+  return { ...value, version: 1, steps };
 }

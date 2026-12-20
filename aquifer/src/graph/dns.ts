@@ -1,18 +1,9 @@
-import { enabledInboundGraph } from './inboundState';
-import { jsonArray, parseJson } from './xrayJson';
-import { resourceCompilationGraph } from './resources';
+import { ownValue, oneOf, recordArray, jsonArray, parseJson } from './xrayJson';
 import { dnsIpLiteral as literal, dnsAddressProblem, isLocalResolver } from './addressValidation';
 export { dnsAddressProblem, isLocalResolver } from './addressValidation';
-import { fakeDnsServers, fakeDnsNodeProblems, compileFakeDnsPools } from './fakeDns';
-import { compilePolicies } from './policies';
 import { domainProblem, ipProblem, listEntries, portRangeProblem } from './rules';
-import { outboundReferences } from '@wayrill/core/outboundReferences';
-import { runtimeOutboundBundle } from './xrayCompiler';
-import { isExecutableOutboundKind, outboundProblems } from './outbounds';
-import { resolveGraph } from './defaults';
 import type {
   Diagnostic,
-  GraphState,
   NodeDefinition,
   RuleNodeData,
   SettingDefinition,
@@ -85,17 +76,6 @@ export const newDnsServer = (id: string = crypto.randomUUID()): DnsServer => ({
   cache: 'inherit',
   stale: 'inherit',
   staleTTL: 0,
-});
-export const newDnsRoute = (output: string, id: string = crypto.randomUUID()): DnsRoute => ({
-  id,
-  name: 'Domain preference',
-  enabled: true,
-  output,
-  domains: '',
-  expectedIPs: '',
-  unexpectedIPs: '',
-  skipFallback: true,
-  finalQuery: false,
 });
 export const newDnsPolicy = (id: string = crypto.randomUUID()): DnsPolicy => ({
   id,
@@ -245,11 +225,10 @@ const integer = (v: unknown, min: number, max: number) =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 function rows(raw: SettingValue, max: number): Record<string, unknown>[] {
   const value: unknown = parseJson(String(raw));
-  if (!jsonArray(value) || value.length > max) throw new Error(`Use at most ${max} entries.`);
+  if (!recordArray(value) || value.length > max) throw new Error(`Use at most ${max} entries.`);
   const ids = new Set<string>();
   for (const row of value) {
     if (
-      !object(row) ||
       !text(row.id, 128) ||
       !/^[a-zA-Z0-9_-]+$/.test(row.id) ||
       ids.has(row.id) ||
@@ -258,75 +237,84 @@ function rows(raw: SettingValue, max: number): Record<string, unknown>[] {
       throw new Error('Invalid or duplicate entry identity.');
     ids.add(row.id);
   }
-  return value as Record<string, unknown>[];
+  return value;
 }
 export function readDnsServers(settings: Record<string, SettingValue>): DnsServer[] {
   const value = rows(settings.servers, 32);
   if (!value.length) throw new Error('Keep at least one DNS server.');
-  for (const r of value)
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.address, 4096) ||
-      !integer(r.port, 1, 65535) ||
-      !families.includes(r.queryStrategy as (typeof families)[number]) ||
-      !text(r.clientIP, 128) ||
-      !integer(r.timeoutMs, 1, 600000) ||
-      !['inherit', 'enabled', 'disabled'].includes(String(r.cache)) ||
-      !['inherit', 'enabled', 'disabled'].includes(String(r.stale)) ||
-      !integer(r.staleTTL, 0, 4294967295)
+  if (
+    !value.every(
+      (r): r is typeof r & DnsServer =>
+        typeof r.enabled === 'boolean' &&
+        text(r.address, 4096) &&
+        integer(r.port, 1, 65535) &&
+        oneOf(families, r.queryStrategy) &&
+        text(r.clientIP, 128) &&
+        integer(r.timeoutMs, 1, 600000) &&
+        oneOf(['inherit', 'enabled', 'disabled'], r.cache) &&
+        oneOf(['inherit', 'enabled', 'disabled'], r.stale) &&
+        integer(r.staleTTL, 0, 4294967295),
     )
-      throw new Error('Invalid DNS server settings.');
-  return value as unknown as DnsServer[];
+  )
+    throw new Error('Invalid DNS server settings.');
+  return value;
 }
 export function readDnsFilter(settings: Record<string, SettingValue>): DnsFilter {
   const outputs = rows(settings.outputs, 16),
     rules = rows(settings.rules, 128);
   if (
-    outputs.some((o) => typeof o.fallback !== 'boolean') ||
+    !outputs.every((o): o is typeof o & DnsOutput => typeof o.fallback === 'boolean') ||
     outputs.filter((o) => o.fallback).length !== 1
   )
     throw new Error('Keep exactly one Fallback output and up to 15 named resolver outputs.');
-  for (const r of rules)
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.output, 128) ||
-      !outputs.some((o) => o.id === r.output) ||
-      !text(r.domains) ||
-      !text(r.expectedIPs) ||
-      !text(r.unexpectedIPs) ||
-      typeof r.skipFallback !== 'boolean' ||
-      typeof r.finalQuery !== 'boolean'
-    )
-      throw new Error('Invalid DNS preference rule.');
+  if (
+    !rules.every((r): r is typeof r & DnsRoute => {
+      if (
+        typeof r.enabled !== 'boolean' ||
+        !text(r.output, 128) ||
+        !outputs.some((o) => o.id === r.output) ||
+        !text(r.domains) ||
+        !text(r.expectedIPs) ||
+        !text(r.unexpectedIPs) ||
+        typeof r.skipFallback !== 'boolean' ||
+        typeof r.finalQuery !== 'boolean'
+      )
+        return false;
+
+      return true;
+    })
+  )
+    throw new Error('Invalid DNS preference rule.');
+  const fallbackFirst = ownValue(settings, 'fallbackFirst');
   if (
     !['always', 'when-unmatched', 'disabled'].includes(String(settings.fallbackMode)) ||
     typeof settings.parallel !== 'boolean' ||
-    (settings.fallbackFirst !== undefined && typeof settings.fallbackFirst !== 'boolean')
+    (fallbackFirst !== undefined && typeof fallbackFirst !== 'boolean')
   )
     throw new Error('Invalid DNS fallback policy.');
   return {
     // Keep the stored port identity when a connected node is edited. Its name and role are fixed.
-    outputs: outputs.map((o) =>
-      o.fallback ? { ...o, name: 'Fallback' } : o,
-    ) as unknown as DnsOutput[],
-    rules: rules as unknown as DnsRoute[],
+    outputs: outputs.map((o) => (o.fallback ? { ...o, name: 'Fallback' } : o)),
+    rules,
     fallbackMode: String(settings.fallbackMode),
     parallel: settings.parallel,
-    ...(settings.fallbackFirst !== undefined ? { fallbackFirst: settings.fallbackFirst } : {}),
+    ...(fallbackFirst !== undefined ? { fallbackFirst } : {}),
   };
 }
 export function readDnsPolicies(settings: Record<string, SettingValue>): DnsPolicy[] {
   const value = rows(settings.policyRules, 128);
-  for (const r of value)
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.domain) ||
-      !text(r.qType, 4096) ||
-      !['resolve', 'forward', 'return', 'drop'].includes(String(r.action)) ||
-      !integer(r.rCode, 0, 65535)
+  if (
+    !value.every(
+      (r): r is typeof r & DnsPolicy =>
+        typeof r.enabled === 'boolean' &&
+        text(r.domain) &&
+        text(r.qType, 4096) &&
+        oneOf(['resolve', 'forward', 'return', 'drop'], r.action) &&
+        integer(r.rCode, 0, 65535),
     )
-      throw new Error('Invalid DNS query policy.');
-  return value as unknown as DnsPolicy[];
+  )
+    throw new Error('Invalid DNS query policy.');
+  return value;
 }
 export function dnsOutputs(data: RuleNodeData): { id: string; name: string }[] {
   try {
@@ -433,7 +421,7 @@ export function dnsProblems(data: RuleNodeData): Diagnostic[] {
       const s = data.settings;
       if (!String(s.tag).trim()) add('Give the handler a tag.', 'tag');
       if (
-        !families.slice(1).includes(s.queryStrategy as 'UseIP') ||
+        !oneOf(families.slice(1), s.queryStrategy) ||
         !['forward', 'return', 'drop'].includes(String(s.policyDefault)) ||
         !integer(s.policyRCode, 0, 65535) ||
         !integer(s.serveExpiredTTL, 0, 4294967295) ||
@@ -507,243 +495,4 @@ export function dnsProblems(data: RuleNodeData): Diagnostic[] {
     add(error instanceof Error ? error.message : 'Invalid DNS configuration.');
   }
   return issues;
-}
-
-export interface DnsFragment {
-  dns: Record<string, unknown> & { servers: Record<string, unknown>[] };
-  outbounds: Record<string, unknown>[];
-  routing: { rules: Record<string, unknown>[]; balancers?: Record<string, unknown>[] };
-  observatory?: unknown;
-  burstObservatory?: unknown;
-  fakedns?: unknown;
-}
-export function compileDnsGraph(
-  graph: GraphState,
-  options: { includePolicies?: boolean; resourcesResolved?: boolean } = {},
-): DnsFragment {
-  graph = enabledInboundGraph(graph);
-  graph = resolveGraph(options.resourcesResolved ? graph : resourceCompilationGraph(graph));
-  const handlers = graph.nodes.filter((n) => isNativeDnsHandler(n.data));
-  if (handlers.length !== 1)
-    throw new Error(
-      'The DNS fragment needs exactly one native DNS handler: Xray has one global DNS module.',
-    );
-  const handler = handlers[0],
-    s = handler.data.settings;
-  const check = (data: RuleNodeData) => {
-    const issues = dnsProblems(data).filter((i) => i.severity === 'error');
-    if (issues.length) throw new Error(`${data.label}: ${issues.map((i) => i.message).join(' ')}`);
-  };
-  check(handler.data);
-  const connected = (id: string, port: string) => {
-    const edges = graph.edges.filter((e) => e.source === id && e.sourceHandle === port);
-    const target = edges.length === 1 && graph.nodes.find((n) => n.id === edges[0].target);
-    if (!target)
-      throw new Error(
-        `Connect ${graph.nodes.find((n) => n.id === id)?.data.label ?? id}: ${port}.`,
-      );
-    return target;
-  };
-  const routing: Record<string, unknown>[] = [],
-    outbounds = new Map<string, Record<string, unknown>>();
-  const reserved = 'wayrill-dns-';
-  if (graph.nodes.some((n) => String(n.data.settings.tag ?? '').startsWith('wayrill-runtime-')))
-    throw new Error('Tags starting wayrill-runtime- are reserved for generated outbound paths.');
-  if (graph.nodes.some((n) => String(n.data.settings.tag ?? '').startsWith(reserved)))
-    throw new Error(`Tags starting ${reserved} are reserved for generated DNS paths.`);
-  const addOutbound = (data: RuleNodeData, seen = new Set<string>()) => {
-    if (!isExecutableOutboundKind(data.kind) && data.kind !== 'xray-outbound')
-      throw new Error('DNS query traffic must end at a configured outbound.');
-    const tag = String(data.settings.tag);
-    const errors = outboundProblems(data).filter((i) => i.severity === 'error');
-    if (errors.length) throw new Error(`${data.label}: ${errors.map((i) => i.message).join(' ')}`);
-    if (tag.startsWith(reserved))
-      throw new Error(`Outbound tags starting ${reserved} are reserved for generated DNS paths.`);
-    if (seen.has(tag)) throw new Error('Dial-through outbounds create a loop.');
-    if (
-      graph.nodes.filter(
-        (n) =>
-          (isExecutableOutboundKind(n.data.kind) || n.data.kind === 'xray-outbound') &&
-          n.data.settings.tag === tag,
-      ).length !== 1 ||
-      tag === String(s.tag)
-    )
-      throw new Error(`Outbound tag ${tag} must be unique, including the DNS handler.`);
-    if (!outbounds.has(tag)) {
-      const bundle = runtimeOutboundBundle(data);
-      const privateTags = new Set(bundle.filter((o) => o.tag !== tag).map((o) => o.tag));
-      for (const outbound of bundle) outbounds.set(String(outbound.tag), outbound);
-      const dependencies = new Set(
-        bundle.flatMap((outbound) =>
-          outboundReferences(outbound)
-            .filter((ref) => ref.namespace === 'outbound' && !privateTags.has(ref.tag))
-            .map((ref) => ref.tag),
-        ),
-      );
-      for (const via of dependencies) {
-        const target = graph.nodes.find(
-          (n) =>
-            (isExecutableOutboundKind(n.data.kind) || n.data.kind === 'xray-outbound') &&
-            n.data.settings.tag === via,
-        );
-        if (!target) throw new Error(`Define dial-through outbound ${via}.`);
-        addOutbound(target.data, new Set([...seen, tag]));
-      }
-    }
-    return tag;
-  };
-  const servers: Record<string, unknown>[] = [];
-  const addGroup = (id: string, rule?: DnsRoute) => {
-    const group = graph.nodes.find((n) => n.id === id);
-    if (group?.data.kind === 'fakedns') {
-      const problems = fakeDnsNodeProblems(group.data);
-      if (problems.length) throw new Error(problems[0].message);
-      const entries = fakeDnsServers(group.data);
-      for (const [index, entry] of entries.entries())
-        servers.push({
-          ...(typeof entry === 'string' ? { address: entry } : (entry as Record<string, unknown>)),
-          ...(rule
-            ? {
-                domains: listEntries(rule.domains),
-                skipFallback: rule.skipFallback,
-                ...(rule.expectedIPs ? { expectedIPs: listEntries(rule.expectedIPs) } : {}),
-                ...(rule.unexpectedIPs ? { unexpectedIPs: listEntries(rule.unexpectedIPs) } : {}),
-                ...(rule.finalQuery ? { finalQuery: index === entries.length - 1 } : {}),
-              }
-            : {}),
-        });
-      return;
-    }
-    if (!group || group.data.kind !== 'dns-servers')
-      throw new Error('A DNS preference must connect to DNS server(s).');
-    check(group.data);
-    const active = readDnsServers(group.data.settings).filter((e) => e.enabled);
-    let destination: Record<string, string> = {};
-    if (active.some((e) => !isLocalResolver(e.address))) {
-      const target = connected(id, 'queries');
-      destination =
-        target.data.kind === 'policy-group'
-          ? { balancerTag: String(target.data.settings.tag) }
-          : { outboundTag: addOutbound(target.data) };
-    }
-    for (const [index, entry] of active.entries()) {
-      const tag = `${reserved}${id}-${entry.id}`;
-      if (
-        !isLocalResolver(entry.address) &&
-        !routing.some((r) => jsonArray(r.inboundTag) && r.inboundTag.includes(tag))
-      )
-        routing.push({ type: 'field', inboundTag: [tag], ...destination });
-      servers.push({
-        address: entry.address,
-        ...(literal(entry.address) ? { port: entry.port } : {}),
-        tag,
-        ...(entry.queryStrategy !== 'inherit' ? { queryStrategy: entry.queryStrategy } : {}),
-        ...(entry.clientIP ? { clientIp: entry.clientIP } : {}),
-        timeoutMs: entry.timeoutMs,
-        ...(entry.cache !== 'inherit' ? { disableCache: entry.cache === 'disabled' } : {}),
-        ...(entry.stale !== 'inherit' ? { serveStale: entry.stale === 'enabled' } : {}),
-        ...(entry.staleTTL ? { serveExpiredTTL: entry.staleTTL } : {}),
-        ...(rule
-          ? {
-              domains: listEntries(rule.domains),
-              skipFallback: rule.skipFallback,
-              finalQuery: rule.finalQuery && index === active.length - 1,
-              ...(rule.expectedIPs.trim() ? { expectedIPs: listEntries(rule.expectedIPs) } : {}),
-              ...(rule.unexpectedIPs.trim()
-                ? { unexpectedIPs: listEntries(rule.unexpectedIPs) }
-                : {}),
-            }
-          : { skipFallback: false }),
-      });
-    }
-  };
-  const selector = connected(handler.id, 'resolver');
-  let resolverOptions: Record<string, unknown> = {};
-  if (selector.data.kind === 'dns-routing-filter') {
-    check(selector.data);
-    const f = readDnsFilter(selector.data.settings);
-    const fallback = () => {
-      if (f.fallbackMode !== 'disabled')
-        for (const output of f.outputs.filter((o) => o.fallback))
-          addGroup(connected(selector.id, output.id).id);
-    };
-    if (f.fallbackFirst) fallback();
-    for (const rule of f.rules.filter((r) => r.enabled))
-      addGroup(connected(selector.id, rule.output).id, rule);
-    if (!f.fallbackFirst) fallback();
-    resolverOptions = {
-      disableFallback: f.fallbackMode === 'disabled',
-      disableFallbackIfMatch: f.fallbackMode === 'when-unmatched',
-      enableParallelQuery: f.parallel,
-    };
-  } else addGroup(selector.id);
-  if (!servers.length || servers.length > 1024)
-    throw new Error('The DNS fragment needs 1–1024 expanded server entries.');
-  const policy = readDnsPolicies(s)
-    .filter((r) => r.enabled)
-    .map((r) => ({
-      action: r.action === 'resolve' ? 'hijack' : r.action === 'forward' ? 'direct' : r.action,
-      ...(r.domain.trim() ? { domain: listEntries(r.domain) } : {}),
-      ...(r.qType.trim() ? { qType: r.qType.replace(/\s/g, '') } : {}),
-      ...(r.action === 'return' ? { rCode: r.rCode } : {}),
-    }));
-  policy.push({
-    action: s.policyDefault === 'forward' ? 'direct' : String(s.policyDefault),
-    ...(s.policyDefault === 'return' ? { rCode: Number(s.policyRCode) } : {}),
-  });
-  const settings: Record<string, unknown> = { rules: policy };
-  if (dnsUsesForward(handler.data)) {
-    const forward = connected(handler.id, 'forward');
-    addOutbound(forward.data);
-    settings.rewriteNetwork = s.rewriteNetwork;
-    settings.rewriteAddress = s.rewriteAddress;
-    settings.rewritePort = s.rewritePort;
-    settings.userLevel = 0;
-  }
-  const dnsOutbound: Record<string, unknown> = {
-    tag: s.tag,
-    protocol: 'dns',
-    settings,
-    ...(dnsUsesForward(handler.data)
-      ? {
-          streamSettings: {
-            sockopt: { dialerProxy: String(connected(handler.id, 'forward').data.settings.tag) },
-          },
-        }
-      : {}),
-  };
-  let policies;
-  if (
-    options.includePolicies !== false &&
-    graph.nodes.some((n) => n.data.kind === 'policy-group')
-  ) {
-    for (const node of graph.nodes.filter(
-      (n) => isExecutableOutboundKind(n.data.kind) || n.data.kind === 'xray-outbound',
-    ))
-      addOutbound(node.data);
-    policies = compilePolicies(graph, [dnsOutbound, ...outbounds.values()]);
-    for (const outbound of policies.outbounds) outbounds.set(String(outbound.tag), outbound);
-  }
-  const pools = compileFakeDnsPools(graph);
-  return {
-    ...(pools === undefined ? {} : { fakedns: pools }),
-    ...(policies?.observation ?? {}),
-    dns: {
-      servers,
-      tag: `${reserved}global`,
-      queryStrategy: s.queryStrategy,
-      disableCache: s.disableCache,
-      hosts: parseJson(String(s.hosts)),
-      useSystemHosts: s.useSystemHosts,
-      serveStale: s.serveStale,
-      serveExpiredTTL: s.serveExpiredTTL,
-      ...(s.clientIP ? { clientIp: s.clientIP } : {}),
-      ...resolverOptions,
-    },
-    outbounds: [dnsOutbound, ...outbounds.values()],
-    routing: {
-      rules: [...(policies?.rules ?? []), ...routing],
-      ...(policies?.balancers.length ? { balancers: policies.balancers } : {}),
-    },
-  };
 }

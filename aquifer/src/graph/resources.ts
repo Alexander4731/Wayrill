@@ -1,5 +1,5 @@
 import { currentResourceUrl, iranianResourceProvider } from '@wayrill/core/resourceSources';
-import { jsonArray, parseJson } from './xrayJson';
+import { oneOf, jsonRecord, requireRecord, jsonArray, parseJson } from './xrayJson';
 import { readRuleTable, tableSettings, routingListEntries } from './rules';
 import type { GlobalDefaults, GraphState, RuleNodeData } from './types';
 
@@ -77,10 +77,19 @@ export function resourceUrlProblem(text: string): string | null {
   return null;
 }
 export function parseResources(value: unknown): ResourceSet {
-  if (!value || typeof value !== 'object' || jsonArray(value))
-    throw new Error('Invalid resource set.');
-  const s = value as ResourceSet;
+  if (!jsonRecord(value)) throw new Error('Invalid resource set.');
+  validateResources(value);
+  const s = value;
+  return {
+    ...s,
+    geoipUrl: currentResourceUrl(s.geoipUrl),
+    geositeUrl: currentResourceUrl(s.geositeUrl),
+    extras: s.extras.map((extra) => ({ ...extra, url: currentResourceUrl(extra.url) })),
+  };
+}
+function validateResources(s: unknown): asserts s is ResourceSet {
   if (
+    !jsonRecord(s) ||
     Object.keys(s).some(
       (k) =>
         ![
@@ -93,9 +102,10 @@ export function parseResources(value: unknown): ResourceSet {
           'extras',
         ].includes(k),
     ) ||
-    !['packaged', 'url'].includes(s.mode) ||
-    !['original', 'russian'].includes(s.packaged) ||
+    !oneOf(['packaged', 'url'], s.mode) ||
+    !oneOf(['original', 'russian'], s.packaged) ||
     typeof s.autoUpdate !== 'boolean' ||
+    typeof s.intervalHours !== 'number' ||
     !Number.isInteger(s.intervalHours) ||
     s.intervalHours < 1 ||
     s.intervalHours > 8760 ||
@@ -104,19 +114,17 @@ export function parseResources(value: unknown): ResourceSet {
   )
     throw new Error('Use a valid resource set and an update period of 1–8760 hours.');
   for (const kind of ['geoip', 'geosite'] as const) {
-    const problem =
-      typeof s[`${kind}Url`] === 'string'
-        ? resourceUrlProblem(s[`${kind}Url`])
-        : 'Enter a source URL.';
+    const url = s[`${kind}Url`];
+    const problem = typeof url === 'string' ? resourceUrlProblem(url) : 'Enter a source URL.';
     if (problem) throw new Error(`${kind}: ${problem}`);
   }
   const ids = new Set<string>(),
     names = new Set<string>();
   for (const e of s.extras) {
     if (
-      !e ||
-      typeof e !== 'object' ||
+      !jsonRecord(e) ||
       Object.keys(e).some((k) => !['id', 'name', 'kind', 'source', 'url'].includes(k)) ||
+      typeof e.id !== 'string' ||
       !/^[a-zA-Z0-9_-]{1,80}$/.test(e.id) ||
       ids.has(e.id) ||
       typeof e.name !== 'string' ||
@@ -132,8 +140,8 @@ export function parseResources(value: unknown): ResourceSet {
         'wayrill-global-geoip.dat',
         'wayrill-global-geosite.dat',
       ].includes(e.name.toLowerCase()) ||
-      !['geoip', 'geosite'].includes(e.kind) ||
-      !['url', 'disk'].includes(e.source) ||
+      !oneOf(['geoip', 'geosite'], e.kind) ||
+      !oneOf(['url', 'disk'], e.source) ||
       typeof e.url !== 'string'
     )
       throw new Error('Extra files need unique names such as office.dat and a valid file type.');
@@ -142,12 +150,6 @@ export function parseResources(value: unknown): ResourceSet {
     ids.add(e.id);
     names.add(e.name.toLowerCase());
   }
-  return {
-    ...s,
-    geoipUrl: currentResourceUrl(s.geoipUrl),
-    geositeUrl: currentResourceUrl(s.geositeUrl),
-    extras: s.extras.map((extra) => ({ ...extra, url: currentResourceUrl(extra.url) })),
-  };
 }
 export function readResources(defaults?: GlobalDefaults): ResourceSet {
   return parseResources(defaults?.resources ?? factoryResources());
@@ -173,9 +175,6 @@ export function resourceFiles(set: ResourceSet, id: string): ResourceFilePlan[] 
     })),
   ];
 }
-export function resourcePlans(graph: GraphState): ResourceFilePlan[] {
-  return resourceFiles(readResources(graph.defaults), 'global');
-}
 /** All filters share the resource menu. Only matcher fields in a compilation copy change. */
 export function resourceCompilationGraph(graph: GraphState): GraphState {
   const copy = structuredClone(graph),
@@ -198,7 +197,9 @@ export function resourceCompilationGraph(graph: GraphState): GraphState {
     'sniffDomainsExcluded',
     'sniffIPsExcluded',
   ]);
-  const rewrite = (v: unknown, key = ''): unknown => {
+  function rewrite(v: string, key: string): string;
+  function rewrite(v: unknown, key?: string, literal?: boolean): unknown;
+  function rewrite(v: unknown, key = ''): unknown {
     if (typeof v === 'string') {
       if (/^[[{]/.test(v.trim())) {
         try {
@@ -226,12 +227,16 @@ export function resourceCompilationGraph(graph: GraphState): GraphState {
     if (v && typeof v === 'object')
       return Object.fromEntries(
         Object.entries(v).map(([k, x]) => [
-          key === 'hosts' ? (rewrite(k, 'host-key') as string) : k,
+          key === 'hosts' ? rewrite(k, 'host-key') : k,
           rewrite(x, k),
         ]),
       );
     return v;
-  };
+  }
+  function rewriteSettings(settings: RuleNodeData['settings']) {
+    for (const [key, value] of Object.entries(settings))
+      if (typeof value === 'string') settings[key] = rewrite(value, key);
+  }
   for (const node of copy.nodes) {
     if (node.data.kind === 'routing-filter') {
       const table = readRuleTable(node.data.settings);
@@ -248,12 +253,14 @@ export function resourceCompilationGraph(graph: GraphState): GraphState {
       }));
       node.data.settings = { ...node.data.settings, ...tableSettings(table) };
     }
-    node.data.settings = rewrite(node.data.settings) as RuleNodeData['settings'];
-    if (node.data.native)
-      node.data.native = rewrite(node.data.native) as NonNullable<RuleNodeData['native']>;
+    rewriteSettings(node.data.settings);
+    const native = node.data.native;
+    if (native) {
+      native.original = requireRecord(rewrite(native.original));
+      native.projection = requireRecord(rewrite(native.projection));
+    }
   }
-  if (copy.defaults)
-    copy.defaults.settings = rewrite(copy.defaults.settings) as GlobalDefaults['settings'];
+  if (copy.defaults) rewriteSettings(copy.defaults.settings);
   return copy;
 }
 

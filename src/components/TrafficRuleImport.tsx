@@ -132,7 +132,7 @@ export default function TrafficRuleImport({
               <select
                 aria-label="Routing import mode"
                 value={mode}
-                onChange={(e) => setMode(e.target.value as PresetMode)}
+                onChange={(e) => setMode(e.target.value === 'append' ? 'append' : 'replace')}
               >
                 <option value="replace">Replace rules</option>
                 <option value="append">Append rules · keep current default</option>

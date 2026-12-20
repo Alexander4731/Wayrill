@@ -69,7 +69,7 @@ export function OrderedEntries({
     if (previous.current !== order && selected) {
       const button = buttons.current.get(selected);
       button?.focus();
-      button?.scrollIntoView?.({ block: 'nearest' });
+      button?.scrollIntoView({ block: 'nearest' });
     }
     previous.current = order;
   }, [order, selected]);

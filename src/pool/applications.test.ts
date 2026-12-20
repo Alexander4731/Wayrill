@@ -87,7 +87,7 @@ function apply(
     detectedApplications,
     appliedGraph,
   });
-  if (!('graph' in result) || !result.graph || !result.config)
+  if (!('graph' in result) || !result.graph)
     throw new Error('Pool preparation did not return a compiled graph.');
   return result;
 }

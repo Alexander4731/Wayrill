@@ -4,15 +4,16 @@ import {
   runtimeOperation,
   type CommandStage,
   type RuntimeOperation,
+  isNativeActivity,
   type NativeActivity,
 } from './runtimeProgress';
-import { mutationOutcomeUnknown } from './serviceClient';
 import { interruptible, waitForTestJob } from './outboundTestJobs';
 import { resourceDependencies } from './graph/resources';
-import { jsonEqual, jsonRecord } from './graph/xrayJson';
+import { oneOf, jsonEqual, jsonRecord } from './graph/xrayJson';
 import type { CapturePlan } from './graph/capture';
 import type { DisplayNames } from './graph/displayNames';
 import {
+  mutationOutcomeUnknown,
   errorText,
   type ResourceScheduleVersion,
   type ServiceMessage,
@@ -106,6 +107,41 @@ function isServiceBusy(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'BUSY';
 }
 
+function changedFields<T>(before: T, patch: Partial<T>) {
+  for (const key in patch)
+    if (key !== 'snapshot' && Object.hasOwn(patch, key) && before[key] !== patch[key]) return true;
+  return false;
+}
+function isSubscriptionStatus(value: unknown): value is SubscriptionStatus {
+  if (!jsonRecord(value)) return false;
+  const { error, activeRun, statuses } = value;
+  return (
+    Number.isSafeInteger(value.version) &&
+    typeof value.initialized === 'boolean' &&
+    typeof value.busy === 'boolean' &&
+    typeof value.automatic === 'boolean' &&
+    (value.appliedRevision === null || Number.isSafeInteger(value.appliedRevision)) &&
+    (value.appliedSourceHash === null || typeof value.appliedSourceHash === 'string') &&
+    (error === null ||
+      (jsonRecord(error) &&
+        typeof error.code === 'string' &&
+        typeof error.message === 'string' &&
+        typeof error.retryable === 'boolean')) &&
+    (activeRun == null ||
+      (jsonRecord(activeRun) &&
+        Number.isSafeInteger(activeRun.job) &&
+        typeof activeRun.groupId === 'string' &&
+        typeof activeRun.automatic === 'boolean' &&
+        typeof activeRun.cancelling === 'boolean')) &&
+    jsonRecord(statuses) &&
+    Object.values(statuses).every(
+      (item) =>
+        jsonRecord(item) &&
+        oneOf(['refreshing', 'testing', 'idle', 'error'], item.state) &&
+        typeof item.message === 'string',
+    )
+  );
+}
 function isRuntimeSnapshot(value: unknown, instanceId: string): value is ServiceSnapshot {
   // Upgrade receipts also have a core field but cannot replace a snapshot.
   return (
@@ -154,7 +190,7 @@ export class RuntimeSession {
   private transportEpoch = 0;
   private cursor = { instanceId: '', sequence: 0 };
   private fetching: Promise<void> | null = null;
-  private refreshRequested = false;
+  private refreshVersion = 0;
   private command = 0;
   private receiptWait?: AbortController;
 
@@ -186,13 +222,7 @@ export class RuntimeSession {
         this.editorState = this.state;
       }
     }
-    if (
-      before.errorAction !== this.state.errorAction ||
-      Object.keys(patch).some((key) => {
-        const field = key as keyof RuntimeState;
-        return field !== 'snapshot' && this.state[field] !== before[field];
-      })
-    )
+    if (before.errorAction !== this.state.errorAction || changedFields(before, patch))
       this.editorState = this.state;
     for (const listener of this.listeners) listener();
   };
@@ -230,12 +260,13 @@ export class RuntimeSession {
     if (message.sequence <= this.cursor.sequence || message.kind === 'core.log') return;
     this.cursor = { instanceId: message.instanceId, sequence: message.sequence };
     if (message.kind === 'subscriptions.changed' || message.kind === 'subscriptions.progress') {
+      if (!isSubscriptionStatus(message.payload)) return;
       this.epoch++;
-      this.update({ subscriptions: message.payload as SubscriptionStatus });
+      this.update({ subscriptions: message.payload });
       return;
     }
     if (message.kind === 'runtime.activity') {
-      this.update({ nativeActivity: message.payload as NativeActivity });
+      if (isNativeActivity(message.payload)) this.update({ nativeActivity: message.payload });
       return;
     }
     if (isRuntimeSnapshot(message.payload, message.instanceId)) {
@@ -253,7 +284,7 @@ export class RuntimeSession {
       try {
         return await this.request<ServiceView>('service.sync');
       } catch (error) {
-        const delay = syncRetryDelays[retries++];
+        const delay = syncRetryDelays.at(retries++);
         if (!isServiceBusy(error) || delay === undefined) throw error;
         if (transportEpoch !== this.transportEpoch) return;
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
@@ -263,12 +294,15 @@ export class RuntimeSession {
   }
 
   refresh = (): Promise<void> => {
-    this.refreshRequested = true;
-    if (this.fetching) return this.fetching;
+    ++this.refreshVersion;
+    return (this.fetching ??= this.refreshUntilCurrent());
+  };
+
+  private async refreshUntilCurrent() {
     let requestEpoch = this.epoch;
-    const task = (async () => {
-      while (this.refreshRequested) {
-        this.refreshRequested = false;
+    try {
+      for (;;) {
+        const version = this.refreshVersion;
         requestEpoch = this.epoch;
         const transportEpoch = this.transportEpoch;
         let view: ServiceView | undefined;
@@ -278,17 +312,14 @@ export class RuntimeSession {
           // A reconnect/manual refresh queued behind this request still needs
           // its turn, but repeated snapshots must not reset the busy retry budget.
           if (
-            this.refreshRequested &&
+            version !== this.refreshVersion &&
             (!isServiceBusy(error) || transportEpoch !== this.transportEpoch)
           )
             continue;
           throw error;
         }
         if (!view || transportEpoch !== this.transportEpoch) {
-          if (this.state.connected || this.refreshRequested) {
-            this.refreshRequested = true;
-            continue;
-          }
+          if (this.state.connected || version !== this.refreshVersion) continue;
           throw Object.assign(new Error('Service disconnected during synchronization.'), {
             code: 'DISCONNECTED',
           });
@@ -303,7 +334,6 @@ export class RuntimeSession {
             (profile.revision !== current?.config.revision ||
               snapshot.config.sha256 !== current.config.sha256))
         ) {
-          this.refreshRequested = true;
           continue;
         }
         // Progress can arrive faster than a large profile reply is decoded. A
@@ -330,22 +360,20 @@ export class RuntimeSession {
               : null,
           connected: true,
         });
+        if (version === this.refreshVersion) return;
       }
-    })().catch((error) => {
+    } catch (error) {
       this.update({
         connected: this.state.connected && (isServiceBusy(error) || requestEpoch !== this.epoch),
         error: errorText(error),
       });
       throw error;
-    });
-    this.fetching = task;
-    void task
-      .finally(() => {
-        this.fetching = null;
-      })
-      .catch(() => {});
-    return task;
-  };
+    } finally {
+      // Clear in the same turn as the last version check. A subscriber may
+      // already have queued another refresh in the next microtask.
+      this.fetching = null;
+    }
+  }
 
   private async reconcile(ticket: string, instanceId: string, signal: AbortSignal) {
     for (;;) {

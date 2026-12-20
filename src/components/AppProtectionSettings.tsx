@@ -191,7 +191,7 @@ export default function AppProtectionSettings({
             disabled={listLocked}
             value={kind}
             onChange={(e) => {
-              setKind(e.target.value as typeof kind);
+              setKind(e.target.value === 'package' ? 'package' : 'executable');
               setValue('');
             }}
           >

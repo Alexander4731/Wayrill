@@ -1,4 +1,4 @@
-import { extensionApi } from './api.js';
+import { extensionApi, isRecord } from './api.js';
 
 /** A dedicated channel avoids competing with the signed Companion's snapshot listener.
  * @param {typeof chrome} api @param {object} message */
@@ -59,6 +59,27 @@ export function timezoneId(value) {
   if (typeof value !== 'string' || !value || value.length > 128)
     throw new Error('Enter an IANA timezone, for example Europe/Berlin.');
   return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+}
+
+/** @param {unknown} value @returns {value is Zone} */
+function isLegacyPreference(value) {
+  if (
+    !isRecord(value) ||
+    !['manual', 'main', 'custom'].some((mode) => value.mode === mode) ||
+    typeof value.zone !== 'string' ||
+    (value.name !== undefined && typeof value.name !== 'string') ||
+    (value.ip !== undefined && typeof value.ip !== 'string') ||
+    (value.revision !== undefined && !Number.isSafeInteger(value.revision))
+  )
+    return false;
+  const selection = value.selection;
+  if (selection === undefined) return value.mode !== 'custom';
+  return (
+    isRecord(selection) &&
+    typeof selection.groupId === 'string' &&
+    typeof selection.entryId === 'string' &&
+    Number.isSafeInteger(selection.version)
+  );
 }
 
 /** The service owns preferences; the native host discovers its own browser. */
@@ -160,19 +181,15 @@ export class TimezoneController {
       try {
         let state = await this.request('timezoneGet', {});
         if (!state.configured) {
-          const preferred = /** @type {Zone|undefined} */ (
-            (await this.api.storage.local.get('timezonePreference')).timezonePreference
-          );
-          if (preferred?.mode && preferred.mode !== 'off') {
-            // An obsolete or incomplete debugger preference must not hide the
-            // service-owned controls. Only migrate a complete supported choice.
-            let valid = ['manual', 'main', 'custom'].includes(preferred.mode);
+          const { timezonePreference: preferred } =
+            await this.api.storage.local.get('timezonePreference');
+          if (isLegacyPreference(preferred)) {
+            let valid = true;
             try {
               timezoneId(preferred.zone);
             } catch {
               valid = false;
             }
-            if (preferred.mode === 'custom' && !preferred.selection) valid = false;
             if (valid) {
               try {
                 state = await this.request('timezoneSet', {
@@ -253,9 +270,9 @@ export class TimezoneController {
         if (!this.live) return confirmed;
         const tabs = await this.api.tabs.query({});
         await Promise.allSettled(
-          tabs
-            .filter((tab) => tab.id !== undefined && /^https?:\/\//.test(tab.url ?? ''))
-            .map((tab) => this.api.tabs.reload(/** @type {number} */ (tab.id))),
+          tabs.flatMap(({ id, url }) =>
+            id !== undefined && /^https?:\/\//.test(url ?? '') ? [this.api.tabs.reload(id)] : [],
+          ),
         );
         return confirmed;
       } catch (error) {

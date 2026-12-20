@@ -68,12 +68,14 @@ export function calculatePolicyPreview(
         policyContextPreview(
           graph.xray
             ? compileXrayGraph(next).config
-            : (compilePolicies(next, [
-                { tag: 'wr-u' },
-                ...graph.nodes
-                  .filter((n) => isExecutableOutboundKind(n.data.kind))
-                  .flatMap((n) => outboundBundle(n.data)),
-              ]) as unknown as Record<string, unknown>),
+            : {
+                ...compilePolicies(next, [
+                  { tag: 'wr-u' },
+                  ...graph.nodes
+                    .filter((n) => isExecutableOutboundKind(n.data.kind))
+                    .flatMap((n) => outboundBundle(n.data)),
+                ]),
+              },
           String(input.settings.tag),
         ),
         null,

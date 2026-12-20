@@ -2,7 +2,7 @@ import { inboundPreFilters } from './inbounds';
 import type { RuleNode } from './types';
 import { LIMITS } from '../limits';
 import { copyRoutingTrace, setRoutingInput } from './routingTrace';
-import { jsonArray, parseJson } from './xrayJson';
+import { requireRecords, requireRecord, stringArray, jsonArray, parseJson } from './xrayJson';
 import { isDisabledInbound } from './inboundState';
 import type { GraphState } from './types';
 import { routingPaths } from './routingPaths';
@@ -123,8 +123,8 @@ export function compileCaptureRouting(
   config: Record<string, unknown>,
 ): CapturePlan | undefined {
   const plan = compileCapturePlan(graph);
-  const routing = config.routing as { rules?: Record<string, unknown>[] } | undefined;
-  const rules = routing?.rules ?? [];
+  const routing = config.routing === undefined ? undefined : requireRecord(config.routing);
+  const rules = requireRecords(routing?.rules ?? []);
   if (!plan) {
     if (!rules.some((rule) => rule._wayrillApplications)) return undefined;
     if (!graph.poolId || !graph.poolTunFilters?.length)
@@ -147,14 +147,14 @@ export function compileCaptureRouting(
     return predicates.length - 1;
   };
   const captureTags = new Set(plan?.inputs.map((i) => i.tag));
-  const allTags = (config.inbounds as Record<string, unknown>[]).map((i) => String(i.tag));
+  const allTags = requireRecords(config.inbounds).map((i) => String(i.tag));
   const icsTag = plan?.tunSharing?.tag;
-  const output: Record<string, unknown>[] = [];
+  const output: (Record<string, unknown> & { _wayrillRequired?: number[] })[] = [];
   for (const rule of rules) {
-    const groups =
-      (rule._wayrillApplications as string[] | undefined)?.map((s) =>
-        parseApplicationSelectors(parseJson(s)),
-      ) ?? [];
+    const selectors = rule._wayrillApplications;
+    if (selectors !== undefined && !stringArray(selectors))
+      throw new Error('Invalid routing application selectors.');
+    const groups = selectors?.map((s) => parseApplicationSelectors(parseJson(s))) ?? [];
     if (jsonArray(rule.process) && rule.process.length)
       groups.push(nativeProcessSelectors(rule.process.map(String)));
     const clean = copyRoutingTrace(rule, { ...rule });
@@ -214,7 +214,7 @@ export function compileCaptureRouting(
   const ambiguousMask =
     allowAmbiguity && plan.inputs.length ? unusedIdentityMask(masks) : undefined;
   for (const rule of output) {
-    const required = rule._wayrillRequired as number[] | undefined;
+    const required = rule._wayrillRequired;
     if (!required) continue;
     delete rule._wayrillRequired;
     rule.user = [processMaskPattern(required, predicates.length, ambiguousMask?.length)];
@@ -223,12 +223,13 @@ export function compileCaptureRouting(
     routing ?? (ambiguousMask ? { rules: [] as Record<string, unknown>[] } : undefined);
   if (destinationRouting) {
     if (!routing) config.routing = destinationRouting;
-    destinationRouting.rules = ambiguousMask
+    const updated = ambiguousMask
       ? [...ambiguousTunRules(graph, config, plan, ambiguousMask), ...output]
       : output;
+    destinationRouting.rules = updated;
     if (
-      destinationRouting.rules.length > LIMITS.maxRoutingRules ||
-      ((config.outbounds as unknown[] | undefined)?.length ?? 0) > LIMITS.maxOutbounds
+      updated.length > LIMITS.maxRoutingRules ||
+      requireRecords(config.outbounds ?? []).length > LIMITS.maxOutbounds
     )
       throw new Error('Ambiguous TUN routing exceeds the runtime rule or outbound limit.');
   }
@@ -256,7 +257,7 @@ function ambiguousTunRules(
   plan: CapturePlan,
   mask: string,
 ) {
-  const outbounds = config.outbounds as Record<string, unknown>[];
+  const outbounds = requireRecords(config.outbounds);
   const blockTag = 'wr-a';
   if (outbounds.some((o) => o.tag === blockTag)) throw new Error('The tag wr-a is reserved.');
   outbounds.push({
@@ -264,7 +265,10 @@ function ambiguousTunRules(
     protocol: 'blackhole',
     settings: { response: { type: 'none' } },
   });
-  const paths = routingPaths(graph, (config.routing as { rules?: unknown[] })?.rules?.length ?? 0);
+  const paths = routingPaths(
+    graph,
+    requireRecords(requireRecord(config.routing).rules ?? []).length,
+  );
   const rules: Record<string, unknown>[] = [];
   for (const input of plan.inputs) {
     const source = graph.nodes.find(

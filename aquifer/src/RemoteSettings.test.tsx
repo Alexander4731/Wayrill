@@ -37,7 +37,7 @@ it('covers every inbound from the Xray protocol registry', () => {
 it('keeps the structured field registry aligned with the imported Xray source schema', () => {
   const structures: Record<string, Record<string, string>> = sourceSchema.structures;
   for (const [schema, fields] of Object.entries(serverStructures)) {
-    if (!structures[schema]) continue;
+    if (!Object.hasOwn(structures, schema)) continue;
     for (const field of fields)
       expect(Object.hasOwn(structures[schema], field.key), `${schema}.${field.key}`).toBe(true);
   }

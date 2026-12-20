@@ -34,7 +34,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (b) => b.textContent?.trim() === name,
+    (b) => b.textContent.trim() === name,
   )!;
 async function change(selector: string, value: string) {
   await act(() => {

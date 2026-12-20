@@ -29,7 +29,7 @@ export default function PoolFilterEditor({
     const candidates = pool.configurations.flatMap(({ bundle }) =>
       layerTargets(bundle, data).map((node) => ({ bundle, node })),
     );
-    const context = candidates.find(({ node }) => node.id === sourceId) ?? candidates[0];
+    const context = candidates.find(({ node }) => node.id === sourceId) ?? candidates.at(0);
     const base: GraphState = context
       ? parseGraph(context.bundle.graph)
       : { name: layer.name, nodes: [], edges: [] };

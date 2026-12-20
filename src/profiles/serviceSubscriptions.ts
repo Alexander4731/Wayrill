@@ -1,3 +1,4 @@
+import { oneOf, recordOrEmpty } from '@wayrill/core/xrayJson';
 import type { StashLink } from '../graph/types';
 import {
   errorText,
@@ -32,7 +33,7 @@ async function settleSave() {
   try {
     await subscriptionJobResult(job);
   } catch (error) {
-    if ((error as ServiceError).code !== 'SUBSCRIPTION_JOB_UNAVAILABLE') throw error;
+    if (recordOrEmpty(error).code !== 'SUBSCRIPTION_JOB_UNAVAILABLE') throw error;
     // The transfer was aborted, the service restarted, or its receipt expired.
     // The next document read can now settle the outcome without a live writer.
   }
@@ -111,7 +112,7 @@ export async function readSubscriptionDocument(kind: 'stash' | 'applied') {
         offset = part.nextOffset;
       }
     } catch (error) {
-      if ((error as ServiceError).code !== 'REVISION_CONFLICT' || attempt === 2) throw error;
+      if (recordOrEmpty(error).code !== 'REVISION_CONFLICT' || attempt === 2) throw error;
     }
   }
   throw new Error('Subscription document changed while reading.');
@@ -128,9 +129,9 @@ export async function readSubscriptionProgress<T>(
     try {
       return await serviceCall<T>(method, params);
     } catch (error) {
-      const failure = error as Partial<ServiceError> | null;
+      const failure = recordOrEmpty(error);
       const retry =
-        (failure?.code === 'BUSY' && failure.retryable) ||
+        (failure.code === 'BUSY' && failure.retryable === true) ||
         ((method === 'subscriptions.cancel' || method === 'subscriptions.uploadAbort') &&
           mutationOutcomeUnknown(error));
       if (!retry || Date.now() >= deadline) throw error;
@@ -155,11 +156,11 @@ async function subscriptionJobResult(job: number, signal?: AbortSignal) {
 export async function waitSubscriptionJob(
   job: number,
   signal?: AbortSignal,
-  onRejected?: () => void,
+  onRejected?: () => void | Promise<void>,
 ) {
   const error = await subscriptionJobResult(job, signal);
   if (error) {
-    onRejected?.();
+    await onRejected?.();
     throw Object.assign(new Error(error.message), error);
   }
 }
@@ -291,7 +292,7 @@ export function restoreServiceStash(
   id: string,
   sourceBase: string,
   document: string,
-  onRejected: () => void,
+  onRejected: () => void | Promise<void>,
 ) {
   return enqueue(async () => {
     await settleSave();
@@ -301,7 +302,7 @@ export function restoreServiceStash(
       await waitSubscriptionJob(job, undefined, onRejected);
       current = await readSubscriptionDocument('stash');
     }
-    if (current.stashRestoreId !== id || current.text === null)
+    if (current.stashRestoreId !== id)
       throw new Error('The service could not confirm the restored Stash. Retry the restore.');
     base = current.text;
     version = current.version;
@@ -376,7 +377,7 @@ export async function replaceRunningOutbound(nodeId: string, link: StashLink) {
     await waitSubscriptionJob(job);
     return true;
   } catch (error) {
-    if (!['SUPERSEDED', 'CANCELLED'].includes((error as ServiceError).code)) throw error;
+    if (!oneOf(['SUPERSEDED', 'CANCELLED'], recordOrEmpty(error).code)) throw error;
     return false;
   }
 }

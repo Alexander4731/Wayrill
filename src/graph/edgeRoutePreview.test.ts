@@ -118,7 +118,7 @@ it('keeps all port-direction combinations orthogonal, attached and free of retra
         for (let i = 1; i < p.length; i++) {
           const a = p[i - 1],
             b = p[i],
-            c = p[i + 1];
+            c = p.at(i + 1);
           expect(Number.isFinite(b.x) && Number.isFinite(b.y)).toBe(true);
           expect(a.x === b.x || a.y === b.y).toBe(true);
           if (c && a.x === b.x && b.x === c.x)

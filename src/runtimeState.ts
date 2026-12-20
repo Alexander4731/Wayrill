@@ -1,5 +1,5 @@
 import { GENERATED_DNS_TAG } from './graph/tags';
-import { jsonArray, jsonRecord } from './graph/xrayJson';
+import { recordOrEmpty, jsonArray, jsonRecord } from './graph/xrayJson';
 
 // Compare effective configuration independently of runtime metadata and key order.
 function stable(value: unknown): unknown {
@@ -29,8 +29,7 @@ function stripManagedResolverIds(dns: unknown): unknown {
   };
 }
 export function effectiveConfig(config: Record<string, unknown>, generatedDns = false): string {
-  const log =
-    config.log && typeof config.log === 'object' ? (config.log as Record<string, unknown>) : {};
+  const log = recordOrEmpty(config.log);
   return JSON.stringify(
     stable({
       ...config,

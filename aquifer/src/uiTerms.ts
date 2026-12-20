@@ -25,16 +25,3 @@ export function editorTitle(schema: string, title: string) {
       ? 'Core settings'
       : `Edit · ${title}`;
 }
-export function navigationGroup(data: { category: string; raw: unknown }) {
-  if (data.category === 'users') return 'User sets';
-  if (data.category === 'internal') return 'Internal';
-  if (data.category === 'outbound') return 'Outbounds';
-  if (data.category === 'inbound')
-    return data.raw &&
-      typeof data.raw === 'object' &&
-      'protocol' in data.raw &&
-      data.raw.protocol === 'tun'
-      ? 'Local capture'
-      : 'Inbounds';
-  return 'Rules & filters';
-}

@@ -26,7 +26,7 @@ export interface XrayGraphMetadata {
   defaultsProjection: Record<string, unknown>;
 }
 
-export function parseNativeProjection(raw: unknown): NativeProjection {
+export function validateNativeProjection(raw: unknown): asserts raw is NativeProjection {
   if (
     !jsonRecord(raw) ||
     raw.version !== 1 ||
@@ -47,7 +47,10 @@ export function parseNativeProjection(raw: unknown): NativeProjection {
     )
       throw new Error('Invalid native inheritance baseline.');
   checkJson(raw);
-  return cloneJson(raw) as unknown as NativeProjection;
+}
+export function parseNativeProjection(raw: unknown): NativeProjection {
+  validateNativeProjection(raw);
+  return cloneJson(raw);
 }
 
 function materializeField(
@@ -90,7 +93,7 @@ export function forceProjectionFields(
   }
   return result;
 }
-export function parseXrayMetadata(raw: unknown, maxOutbounds: number): XrayGraphMetadata {
+function validateMetadata(raw: unknown, maxOutbounds: number): asserts raw is XrayGraphMetadata {
   if (!jsonRecord(raw) || raw.version !== 1)
     throw new Error('Invalid imported Xray graph metadata.');
   const keys = [
@@ -120,8 +123,7 @@ export function parseXrayMetadata(raw: unknown, maxOutbounds: number): XrayGraph
     !jsonRecord(raw.defaultsProjection)
   )
     throw new Error('Invalid imported Xray graph references.');
-  for (const key of ['inboundOrder', 'outboundOrder', 'balancerOrder']) {
-    const list = raw[key];
+  const order = (key: string, list: unknown) => {
     if (
       !jsonArray(list) ||
       list.length > (key === 'outboundOrder' ? maxOutbounds : 500) ||
@@ -129,12 +131,16 @@ export function parseXrayMetadata(raw: unknown, maxOutbounds: number): XrayGraph
       new Set(list).size !== list.length
     )
       throw new Error('Invalid native configuration order.');
-  }
+    return list;
+  };
+  order('inboundOrder', raw.inboundOrder);
+  const outboundOrder = order('outboundOrder', raw.outboundOrder);
+  order('balancerOrder', raw.balancerOrder);
   if (raw.outboundPool !== undefined) {
     if (!jsonArray(raw.outboundPool) || raw.outboundPool.length > maxOutbounds)
       throw new Error('Invalid imported internal outbound pool.');
     const ids = new Set<string>();
-    const ordered = new Set(raw.outboundOrder as unknown[]);
+    const ordered = new Set(outboundOrder);
     for (const entry of raw.outboundPool) {
       if (
         !jsonRecord(entry) ||
@@ -158,5 +164,8 @@ export function parseXrayMetadata(raw: unknown, maxOutbounds: number): XrayGraph
   ])
     if (typeof raw[key] !== 'boolean') throw new Error('Invalid native section presence marker.');
   checkJson(raw);
-  return cloneJson(raw) as unknown as XrayGraphMetadata;
+}
+export function parseXrayMetadata(raw: unknown, maxOutbounds: number): XrayGraphMetadata {
+  validateMetadata(raw, maxOutbounds);
+  return cloneJson(raw);
 }

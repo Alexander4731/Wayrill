@@ -1,3 +1,5 @@
+import { settingText } from '@wayrill/core/settings';
+import { recordOrEmpty } from '@wayrill/core/xrayJson';
 import { createContext, useCallback, useEffect, useState } from 'react';
 import { desktopServiceAvailable, errorText, serviceCall } from './serviceClient';
 import { outboundBundle } from './graph/outbounds';
@@ -22,12 +24,12 @@ export const OutboundInterfacesContext = createContext(unavailable);
 export function directInterfaceValue(data: RuleNodeData): string {
   try {
     const primary = outboundBundle(data)[0];
-    const stream = primary.streamSettings as { sockopt?: { interface?: unknown } } | undefined;
-    const value = stream?.sockopt?.interface;
+    const stream = recordOrEmpty(primary.streamSettings);
+    const value = recordOrEmpty(stream.sockopt).interface;
     return typeof value === 'string' ? value : '';
   } catch {
     // Unfinished node drafts remain editable.
-    return String(data.settings.interface ?? '');
+    return settingText(data.settings, 'interface');
   }
 }
 
@@ -38,7 +40,7 @@ export function automaticDirectInterface(
   const inherited = { ...data, settings: { ...data.settings, interface: '' } };
   const extra = directInterfaceValue(inherited);
   if (extra) return extra;
-  const redirect = String(data.settings.redirect ?? '');
+  const redirect = settingText(data.settings, 'redirect');
   let local = /^(?:localhost|127(?:\.\d{1,3}){3}):\d+$/i.test(redirect);
   if (redirect.startsWith('[')) {
     try {

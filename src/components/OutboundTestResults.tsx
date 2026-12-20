@@ -67,7 +67,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
               className="text-control"
               value={view}
               onChange={(e) => {
-                setView(e.target.value as typeof view);
+                setView(e.target.value === 'unique' ? 'unique' : 'items');
                 setPage(0);
               }}
             >

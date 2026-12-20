@@ -8,13 +8,12 @@ import {
 } from '../companionRules';
 import { readRuleTable } from '../graph/rules';
 import { readGraphResources } from '../graph/resources';
-import { geoSources, type GeoGroup } from '../geodata';
+import { geoSources } from '../geodata';
 import { errorText } from '../serviceClient';
 import { useGeodataPage } from '../useGeodataPage';
 import type { GraphState } from '../graph/types';
 import './CompanionRuleDialog.css';
 
-type MatchGroup = GeoGroup & { matchedBy?: string };
 export default function CompanionRuleDialog({
   request,
   graph,
@@ -71,7 +70,7 @@ export default function CompanionRuleDialog({
     String(lookup?.attempt ?? 0),
     0,
   );
-  const groups = (page?.rows ?? []) as MatchGroup[];
+  const groups = page?.groups ?? [];
   const [group, setGroup] = useState('');
   const selectedGroup = groups.find((row) => row.code === group);
   const newRule = ruleId === '__new_rule__';
@@ -291,7 +290,7 @@ export default function CompanionRuleDialog({
                     Matched by {selectedGroup.matchedBy}. Adds the entire group.
                   </p>
                 )}
-                {(page.total ?? 0) > 100 && (
+                {page.total > 100 && (
                   <div className="companion-geo-pages">
                     <button
                       className="icon-button"
@@ -308,12 +307,12 @@ export default function CompanionRuleDialog({
                     </button>
                     <span>
                       {(lookup?.offset ?? 0) + 1}–
-                      {Math.min((lookup?.offset ?? 0) + 100, page.total ?? 0)} / {page.total}
+                      {Math.min((lookup?.offset ?? 0) + 100, page.total)} / {page.total}
                     </span>
                     <button
                       className="icon-button"
                       aria-label="Next matching groups"
-                      disabled={(lookup?.offset ?? 0) + 100 >= (page.total ?? 0)}
+                      disabled={(lookup?.offset ?? 0) + 100 >= page.total}
                       onClick={() => {
                         setGroup('');
                         setLookup((value) => value && { ...value, offset: value.offset + 100 });

@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { OutboundTestSummary } from '../useOutboundTests';
 import { FakeDnsUsage } from '../fakeDnsUsage';
 import {
@@ -117,7 +118,7 @@ function RuleNode({ id, data, selected, isConnectable }: NodeProps<RuleNodeType>
       )}
       <OutboundTestSummary
         nodeId={id}
-        observationTag={isOutboundKind(data.kind) ? String(data.settings.tag ?? '') : undefined}
+        observationTag={isOutboundKind(data.kind) ? settingText(data.settings, 'tag') : undefined}
       />
       {(!compact || ports.length > 0) && (
         <>

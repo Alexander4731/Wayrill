@@ -1,3 +1,5 @@
+import { ownValue } from '../graph/xrayJson';
+import { oneOf } from '@wayrill/core/xrayJson';
 import useEditorSave from './useEditorSave';
 import { unavailableRuleIds } from '../graph/resourceAvailability';
 import type { ResourceWarningReport } from '../serviceClient';
@@ -11,7 +13,7 @@ import OutputList from './OutputList';
 import RoutingPresetPicker from './RoutingPresetPicker';
 import DnsRuleImport, { DnsRuleExport } from './DnsRuleImport';
 import { editSourcedDnsRule } from '../graph/dnsRuleSource';
-import { importDnsPreset, type DnsPreset } from '../graph/routingPresets';
+import { importDnsPreset } from '../graph/routingPresets';
 import { hasQuestionType, toggleQuestionType } from '../graph/dnsQuestionTypes';
 import { exportFile } from '../exportFile';
 import { dnsDiagnosticTab } from '../graph/editorNavigation';
@@ -257,7 +259,7 @@ export default function DnsEditor({
   );
   const entries = group ? servers : handler ? policies : filter.rules;
   const [selected, setSelected] = useState<string | null>(
-    () => requested?.rowId ?? entries[0]?.id ?? null,
+    () => requested?.rowId ?? entries.at(0)?.id ?? null,
   );
   const [tab, setTab] = useState<'main' | 'settings' | 'preview' | 'presets' | 'import' | 'export'>(
     group ? 'main' : dnsDiagnosticTab(requested),
@@ -313,11 +315,7 @@ export default function DnsEditor({
     previewError = '';
   try {
     preview = JSON.stringify(
-      dnsContextPreview(
-        compileDnsGraph(draftGraph) as unknown as Record<string, unknown>,
-        data,
-        node.id,
-      ),
+      dnsContextPreview({ ...compileDnsGraph(draftGraph) }, data, node.id),
       null,
       2,
     );
@@ -396,7 +394,7 @@ export default function DnsEditor({
     if (group) setServers((rows) => rows.filter((r) => r.id !== selected));
     else if (handler) setPolicies((rows) => rows.filter((r) => r.id !== selected));
     else setFilter((f) => ({ ...f, rules: f.rules.filter((r) => r.id !== selected) }));
-    setSelected(entries[index + 1]?.id ?? entries[index - 1]?.id ?? null);
+    setSelected(entries.at(index + 1)?.id ?? (index > 0 ? entries[index - 1].id : null));
   };
   const [exportError, setExportError] = useState('');
   const exportFragment = async () => {
@@ -451,7 +449,7 @@ export default function DnsEditor({
   const resolverDefaults =
     graph.nodes.find((n) => n.data.kind === 'dns-handler')?.data.settings ?? {};
   const resolverHint = (key: string) => {
-    const actual = resolverDefaults[key];
+    const actual = ownValue(resolverDefaults, key);
     return actual === undefined || actual === ''
       ? coreDefaultHint('DNSConfig.' + (key === 'clientIP' ? 'clientIp' : key)).text
       : formatDefault(actual);
@@ -577,16 +575,18 @@ export default function DnsEditor({
                       }
                       entries={entries.map((entry) => ({
                         ...entry,
-                        summary: group
-                          ? (entry as DnsServer).address
-                          : handler
-                            ? `Domains: ${summarizeTerms((entry as DnsPolicy).domain) || 'Any'} AND record types: ${(entry as DnsPolicy).qType || 'Any'}`
-                            : `Domains: ${summarizeTerms((entry as DnsRoute).domains) || 'Any'}`,
-                        destination: group
-                          ? undefined
-                          : handler
-                            ? actions.find((a) => a.value === (entry as DnsPolicy).action)?.label
-                            : filter.outputs.find((o) => o.id === (entry as DnsRoute).output)?.name,
+                        summary:
+                          'address' in entry
+                            ? entry.address
+                            : 'domain' in entry
+                              ? `Domains: ${summarizeTerms(entry.domain) || 'Any'} AND record types: ${entry.qType || 'Any'}`
+                              : `Domains: ${summarizeTerms(entry.domains) || 'Any'}`,
+                        destination:
+                          'address' in entry
+                            ? undefined
+                            : 'domain' in entry
+                              ? actions.find((a) => a.value === entry.action)?.label
+                              : filter.outputs.find((o) => o.id === entry.output)?.name,
                       }))}
                     />
                     {!handler && !group && (
@@ -852,9 +852,10 @@ export default function DnsEditor({
                                 diagnosticKey="action"
                                 value={policy.action}
                                 options={actions}
-                                onChange={(action) =>
-                                  setPolicy({ action: action as DnsPolicy['action'] })
-                                }
+                                onChange={(action) => {
+                                  if (oneOf(['resolve', 'forward', 'return', 'drop'], action))
+                                    setPolicy({ action });
+                                }}
                               />
                               {policy.action === 'return' && (
                                 <NumberField
@@ -1238,7 +1239,7 @@ export default function DnsEditor({
                   graph={graph}
                   node={node}
                   onImport={(preset, bindings, mode) => {
-                    const next = importDnsPreset(filter, preset as DnsPreset, bindings, mode);
+                    const next = importDnsPreset(filter, preset, bindings, mode);
                     setFilter(next);
                     setSelected(next.rules[0]?.id ?? null);
                     setTab('main');

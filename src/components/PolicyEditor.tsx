@@ -268,12 +268,14 @@ export default function PolicyEditor({
         policyContextPreview(
           graph.xray
             ? compileXrayGraph(nextGraph()).config
-            : (compilePolicies(nextGraph(), [
-                { tag: 'wr-u' },
-                ...graph.nodes
-                  .filter((n) => isExecutableOutboundKind(n.data.kind))
-                  .flatMap((n) => outboundBundle(n.data)),
-              ]) as unknown as Record<string, unknown>),
+            : {
+                ...compilePolicies(nextGraph(), [
+                  { tag: 'wr-u' },
+                  ...graph.nodes
+                    .filter((n) => isExecutableOutboundKind(n.data.kind))
+                    .flatMap((n) => outboundBundle(n.data)),
+                ]),
+              },
         ),
         null,
         2,

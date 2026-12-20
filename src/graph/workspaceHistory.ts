@@ -40,7 +40,7 @@ export function undoWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistor
     : history;
 }
 export function redoWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistory {
-  const present = history.future[0];
+  const present = history.future.at(0);
   return present
     ? { past: [...history.past, history.present], present, future: history.future.slice(1) }
     : history;

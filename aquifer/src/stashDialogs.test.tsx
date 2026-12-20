@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (item) => item.textContent?.trim() === name || item.getAttribute('aria-label') === name,
+    (item) => item.textContent.trim() === name || item.getAttribute('aria-label') === name,
   )!;
 const click = async (name: string) => {
   await act(async () => button(name).click());

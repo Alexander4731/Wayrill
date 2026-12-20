@@ -141,7 +141,7 @@ function Field({
         />
       ) : field.type === 'collection' ? (
         <div className="server-collection">
-          {(jsonArray(value) ? value : []).map((item, index) => (
+          {(jsonArray(value) ? value : []).map((item, index, items) => (
             <section className="editor-panel server-collection-item" key={index}>
               <header>
                 <strong>
@@ -153,7 +153,7 @@ function Field({
                   type="button"
                   className="icon-button"
                   aria-label={`Remove ${field.label} ${index + 1}`}
-                  onClick={() => change((value as unknown[]).filter((_, i) => i !== index))}
+                  onClick={() => change(items.filter((_, i) => i !== index))}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -168,11 +168,7 @@ function Field({
                     spellCheck={false}
                     aria-invalid={issues.some((issue) => issue.path === `${at}.${index}`)}
                     onChange={(event) =>
-                      change(
-                        (value as unknown[]).map((old, i) =>
-                          i === index ? event.target.value : old,
-                        ),
-                      )
+                      change(items.map((old, i) => (i === index ? event.target.value : old)))
                     }
                   />
                   {issues
@@ -192,9 +188,7 @@ function Field({
                   issues={issues}
                   fieldSets={fieldSets}
                   direction={direction}
-                  onChange={(next) =>
-                    change((value as unknown[]).map((old, i) => (i === index ? next : old)))
-                  }
+                  onChange={(next) => change(items.map((old, i) => (i === index ? next : old)))}
                 />
               )}
             </section>

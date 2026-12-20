@@ -156,7 +156,7 @@ it('rejects malformed saved layer files before they can replace a layer', () => 
   const { pool, layer } = fixture();
   const graph = getLayer(pool, 'base')!;
   expect(parseTransfer(JSON.stringify(graph))).toEqual(graph);
-  if (graph.kind !== 'graph' || layer.kind !== 'traffic') throw new Error('Unexpected fixture');
+  if (graph.kind !== 'graph') throw new Error('Unexpected fixture');
   expect(() =>
     parseTransfer(
       JSON.stringify({ ...graph, bundle: { ...graph.bundle, routes: { data: 'missing' } } }),

@@ -1,6 +1,6 @@
-import { jsonRecord } from './xrayJson';
+import { oneOf, jsonRecord } from './xrayJson';
 import type { DnsRoute } from './dns';
-import type { ListEdits } from './ruleSourceModel';
+import { sourceText, sourceTextList, type ListEdits } from './ruleSourceModel';
 
 export type DnsSourceRule = Omit<DnsRoute, 'id' | 'source'>;
 export const dnsSourceLists = ['domains', 'expectedIPs', 'unexpectedIPs'] as const;
@@ -15,15 +15,17 @@ export interface DnsSourceRow {
   };
   missing?: boolean;
 }
-const text = (value: unknown, max = 16384): value is string =>
-  typeof value === 'string' && value.length <= max && !value.includes('\0');
 
 export function validateDnsSourceRow(raw: unknown): DnsSourceRow {
+  checkDnsSourceRow(raw);
+  return raw;
+}
+function checkDnsSourceRow(raw: unknown): asserts raw is DnsSourceRow {
   if (
     !jsonRecord(raw) ||
-    !text(raw.identity, 128) ||
+    !sourceText(raw.identity, 128) ||
     !raw.identity ||
-    !text(raw.role, 128) ||
+    !sourceText(raw.role, 128) ||
     !jsonRecord(raw.base) ||
     raw.base.source !== undefined ||
     raw.base.id !== undefined ||
@@ -33,10 +35,10 @@ export function validateDnsSourceRow(raw: unknown): DnsSourceRow {
     throw new Error('Invalid DNS preference source.');
   const base = raw.base;
   if (
-    !text(base.name, 128) ||
-    !text(base.output, 128) ||
+    !sourceText(base.name, 128) ||
+    !sourceText(base.output, 128) ||
     ['enabled', 'skipFallback', 'finalQuery'].some((key) => typeof base[key] !== 'boolean') ||
-    dnsSourceLists.some((key) => !text(base[key]))
+    dnsSourceLists.some((key) => !sourceText(base[key]))
   )
     throw new Error('Invalid source DNS preference.');
   if (Object.keys(raw.edits).some((key) => !['fields', 'lists'].includes(key)))
@@ -47,7 +49,7 @@ export function validateDnsSourceRow(raw: unknown): DnsSourceRow {
     (!jsonRecord(fields) ||
       Object.entries(fields).some(([key, value]) =>
         key === 'name' || key === 'output'
-          ? !text(value, 128)
+          ? !sourceText(value, 128)
           : !['enabled', 'skipFallback', 'finalQuery'].includes(key) || typeof value !== 'boolean',
       ))
   )
@@ -57,16 +59,11 @@ export function validateDnsSourceRow(raw: unknown): DnsSourceRow {
     (!jsonRecord(lists) ||
       Object.entries(lists).some(
         ([key, edit]) =>
-          !dnsSourceLists.includes(key as (typeof dnsSourceLists)[number]) ||
+          !oneOf(dnsSourceLists, key) ||
           !jsonRecord(edit) ||
-          ['added', 'removed'].some(
-            (part) =>
-              !Array.isArray(edit[part]) ||
-              edit[part].length > 4096 ||
-              !edit[part].every((value) => text(value)),
-          ),
+          !sourceTextList(edit.added) ||
+          !sourceTextList(edit.removed),
       ))
   )
     throw new Error('Invalid local DNS preference entries.');
-  return raw as unknown as DnsSourceRow;
 }

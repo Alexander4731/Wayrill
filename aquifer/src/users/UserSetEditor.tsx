@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { cloneJson, jsonRecord, parseXrayJson } from '../graph/xrayJson';
+import { hasKey, cloneJson, jsonRecord, parseXrayJson } from '../graph/xrayJson';
 import {
   accountProblem,
   newUser,
@@ -105,7 +105,8 @@ export default function UserSetEditor({
               )
                 return;
               modifiedUsers.current = false;
-              const protocol = e.target.value as UserSet['protocol'];
+              const protocol = e.target.value;
+              if (!hasKey(userProtocols, protocol)) return;
               const replacement = newUser(protocol, 1);
               setQuery('');
               setPage(0);

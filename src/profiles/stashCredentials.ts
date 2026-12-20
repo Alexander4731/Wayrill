@@ -1,7 +1,7 @@
 import { factoryDefaults } from '../graph/defaults';
 import { profileNode } from '../graph/composites';
 import { outboundPreview } from '../graph/outbounds';
-import { jsonRecord } from '../graph/xrayJson';
+import { jsonArray, jsonRecord } from '../graph/xrayJson';
 import { xrayOutbound, type Stash, type StashEntry } from './import';
 import { stashEditorNode } from './workspace';
 import { putStashEntry, type StashEntryEdit } from './stashModel';
@@ -60,9 +60,20 @@ export function applyStashCredentials(stash: Stash, edits: StashCredentialEdit[]
     const { outbound } = entryCredentials(entry);
     for (const { path, value } of fields) {
       let parent: unknown = outbound;
-      for (const key of path.slice(0, -1))
-        parent = (parent as Record<string | number, unknown>)[key];
-      (parent as Record<string | number, unknown>)[path.at(-1)!] = value;
+      for (const key of path.slice(0, -1)) {
+        if (typeof key === 'number' && jsonArray(parent)) parent = parent[key];
+        else if (jsonRecord(parent) && Object.hasOwn(parent, key)) parent = parent[key];
+        else throw new Error('Stash credentials changed during editing.');
+      }
+      const field = path.at(-1);
+      if (
+        typeof field !== 'string' ||
+        !jsonRecord(parent) ||
+        !Object.hasOwn(parent, field) ||
+        typeof parent[field] !== 'string'
+      )
+        throw new Error('Missing Stash credential.');
+      parent[field] = value;
     }
     const profile = xrayOutbound(outbound);
     const draft =

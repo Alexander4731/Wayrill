@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (b) => b.textContent?.trim() === name,
+    (b) => b.textContent.trim() === name,
   )!;
 
 it('edits the authoritative stream method instead of an ignored network field', async () => {

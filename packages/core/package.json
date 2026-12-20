@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./collections": "./src/collections.ts",
     "./privateForwarding": "./src/privateForwarding.ts",
     "./resourceSources": "./src/resourceSources.ts",
     "./outboundValidation": "./src/outboundValidation.ts",

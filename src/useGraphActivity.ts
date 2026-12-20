@@ -133,7 +133,7 @@ export default function useGraphActivity({
     return () => clearTimeout(timer);
   }, [active, timestamp]);
   return useMemo(() => {
-    if (!active || !plan) return noGraphActivity;
+    if (!active) return noGraphActivity;
     const activity =
       recent &&
       recent.instanceId === instance &&

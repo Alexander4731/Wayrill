@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { effectivePoolApplications } from './applications';
 import {
   sharedRuleVariants,
@@ -137,7 +138,7 @@ function compileActiveRuntimeGraph(source: GraphState, generated: boolean): Runt
   if (!inputs.length || inputs.length > 16)
     throw new Error('A runtime graph needs 1–16 configured Xray inbounds.');
   for (const node of source.nodes) {
-    const tag = String(node.data.settings.tag ?? '');
+    const tag = settingText(node.data.settings, 'tag');
     if (!generated && isGeneratedTag(tag))
       throw new Error(
         `${node.data.label}: this tag prefix is reserved for generated destinations.`,
@@ -186,7 +187,7 @@ function compileActiveRuntimeGraph(source: GraphState, generated: boolean): Runt
       );
     for (const outbound of runtimeOutboundBundle(node.data))
       outbounds.set(String(outbound.tag), outbound);
-    const via = String(node.data.settings.dialerProxy ?? '');
+    const via = settingText(node.data.settings, 'dialerProxy');
     if (via && !graph.nodes.some((n) => isXrayOutbound(n) && n.data.settings.tag === via))
       throw new Error(`${node.data.label}: define the dial-through outbound before compiling.`);
   }

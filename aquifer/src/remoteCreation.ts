@@ -3,7 +3,7 @@ import { cloneJson, jsonArray, jsonEqual, jsonRecord, jsonText } from './graph/x
 import { remoteView, type RemoteView } from './remoteModel';
 import { retainRoutingOutputs } from './routingOutputs';
 import { portRangesOverlap } from './graph/portRanges';
-import { catalog, getDefinition } from './graph/catalog';
+import { availableNodes, getDefinition } from './graph/catalog';
 import type { NodeDefinition, NodeKind } from './graph/types';
 
 export interface LibraryEntry {
@@ -21,6 +21,7 @@ function libraryEntry(id: string, kind: NodeKind): LibraryEntry {
   return { id, kind, title, group, category };
 }
 
+const catalog = availableNodes();
 const libraryOrder = new Map<string, number>(catalog.map((entry, index) => [entry.kind, index]));
 export const nodeLibrary: LibraryEntry[] = (
   [

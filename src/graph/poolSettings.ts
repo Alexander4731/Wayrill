@@ -7,7 +7,7 @@ import {
 } from './resources';
 import { fieldProblem } from './settingValidation';
 import type { GraphState } from './types';
-import { jsonRecord } from './xrayJson';
+import { jsonArray, jsonRecord, oneOf } from './xrayJson';
 
 export const poolSettingKeys = [
   'routingDomainStrategy',
@@ -22,15 +22,11 @@ export type PoolSettings = Partial<Record<PoolSettingKey, string | number>>;
 export type PoolResourceKey = keyof typeof poolResourceKinds;
 export const isPoolResourceKey = (key: PoolSettingKey): key is PoolResourceKey =>
   Object.hasOwn(poolResourceKinds, key);
-export const isPoolSettingKey = (key: string): key is PoolSettingKey =>
-  poolSettingKeys.some((allowed) => allowed === key);
+export const isPoolSettingKey = (key: unknown): key is PoolSettingKey =>
+  oneOf(poolSettingKeys, key);
 export function parseLocalPoolSettings(value: unknown) {
   if (value === undefined) return undefined;
-  if (
-    !Array.isArray(value) ||
-    value.length > poolSettingKeys.length ||
-    !value.every((key) => typeof key === 'string' && isPoolSettingKey(key))
-  )
+  if (!jsonArray(value) || value.length > poolSettingKeys.length || !value.every(isPoolSettingKey))
     throw new Error('Invalid personal Pool settings.');
   const keys = poolSettingKeys.filter((key) => value.includes(key));
   return keys.length ? keys : undefined;

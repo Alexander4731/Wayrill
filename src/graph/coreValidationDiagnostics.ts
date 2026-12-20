@@ -1,7 +1,6 @@
 import { isDisabledInbound } from './inboundState';
-import { parseJson } from './xrayJson';
-import { routingListEntries, type TableRule } from './rules';
-import type { DnsRoute, DnsPolicy } from './dns';
+import { routingListEntries, readRuleTable } from './rules';
+import { readDnsFilter, readDnsPolicies } from './dns';
 import type { Diagnostic, GraphState } from './types';
 
 /** Link core asset failures back to the user's rows; keep the original log available. */
@@ -14,7 +13,7 @@ export function coreResourceFailure(graph: GraphState, error: string) {
   const issues: Diagnostic[] = [];
   const referenced = (text: string) =>
     [...text.matchAll(/(?:geosite|geoip):([^\s,"\\]+)|ext(?:-ip)?:[^:\s,"\\]+:([^\s,"\\]+)/g)]
-      .map((m) => m[1] ?? m[2])
+      .map((m) => m.at(1) ?? m[2])
       .filter((code) => error.toLowerCase().includes(code.split('@')[0].toLowerCase()));
   for (const node of graph.nodes) {
     if (isDisabledInbound(node.data)) continue;
@@ -30,28 +29,22 @@ export function coreResourceFailure(graph: GraphState, error: string) {
     };
     try {
       if (node.data.kind === 'routing-filter')
-        for (const row of (parseJson(String(node.data.settings.rules)) as TableRule[]).filter(
-          (r) => r.enabled,
-        )) {
+        for (const row of readRuleTable(node.data.settings).rules.filter((r) => r.enabled)) {
           add(
             row.name,
-            routingListEntries(row.conditions.domain ?? '', 'domain').join('\n'),
+            routingListEntries(row.conditions.domain, 'domain').join('\n'),
             row.id,
             'domain',
           );
-          add(row.name, routingListEntries(row.conditions.ip ?? '', 'ip').join('\n'), row.id, 'ip');
+          add(row.name, routingListEntries(row.conditions.ip, 'ip').join('\n'), row.id, 'ip');
         }
       else if (node.data.kind === 'dns-routing-filter')
-        for (const row of (parseJson(String(node.data.settings.rules)) as DnsRoute[]).filter(
-          (r) => r.enabled,
-        )) {
+        for (const row of readDnsFilter(node.data.settings).rules.filter((r) => r.enabled)) {
           add(row.name, row.domains, row.id, 'domains');
           add(row.name, row.expectedIPs + ' ' + row.unexpectedIPs, row.id, 'expectedIPs');
         }
       else if (node.data.kind === 'dns-handler')
-        for (const row of (parseJson(String(node.data.settings.policyRules)) as DnsPolicy[]).filter(
-          (r) => r.enabled,
-        ))
+        for (const row of readDnsPolicies(node.data.settings).filter((r) => r.enabled))
           add(row.name, row.domain, row.id, 'domain');
       else add(node.data.label, JSON.stringify(node.data.settings));
     } catch {

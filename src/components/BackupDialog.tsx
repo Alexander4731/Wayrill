@@ -1,3 +1,4 @@
+import { jsonRecord, recordArray, jsonArray, oneOf } from '@wayrill/core/xrayJson';
 import { useEffect, useRef, useState } from 'react';
 import Dialog from './Dialog';
 import { backupRequest, type OpenedBackup } from '../backup/client';
@@ -22,8 +23,8 @@ export interface BackupRequestState {
 }
 type Snapshot = { graph: GraphState; stash: Stash };
 const entryCount = (value: unknown) => {
-  const stash = value as { groups?: { entries: unknown[] }[] } | undefined;
-  return stash?.groups?.reduce((n, g) => n + g.entries.length, 0) ?? 0;
+  if (!jsonRecord(value) || !recordArray(value.groups)) return 0;
+  return value.groups.reduce((n, g) => n + (jsonArray(g.entries) ? g.entries.length : 0), 0);
 };
 export default function BackupDialog({
   request,
@@ -265,7 +266,10 @@ export default function BackupDialog({
                 aria-label="Backup scope"
                 value={scope}
                 disabled={busy}
-                onChange={(e) => setScope(e.target.value as BackupScope)}
+                onChange={(e) => {
+                  if (oneOf(['full', 'graph', 'stash', 'filters'], e.target.value))
+                    setScope(e.target.value);
+                }}
               >
                 <option value="full">Full configuration</option>
                 <option value="graph">Graph</option>
@@ -472,7 +476,7 @@ export default function BackupDialog({
                       onChange={(e) =>
                         setSelection({
                           ...selection,
-                          stashMode: e.target.value as 'merge' | 'replace',
+                          stashMode: e.target.value === 'replace' ? 'replace' : 'merge',
                         })
                       }
                     >

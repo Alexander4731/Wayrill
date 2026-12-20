@@ -1,7 +1,13 @@
 import { nativeKey, nativeValue } from '@wayrill/core/nativeProperties';
 import { outboundReferences } from '@wayrill/core/outboundReferences';
 import { prefixMatches } from '@wayrill/core/prefixSelectors';
-import { jsonEqual, jsonRecord, xrayStringList } from '@wayrill/core/xrayJson';
+import {
+  recordArray,
+  requireRecords,
+  jsonEqual,
+  jsonRecord,
+  xrayStringList,
+} from '@wayrill/core/xrayJson';
 import type { DnsFragment } from './graph/dns';
 import { compileXrayGraph } from './graph/xrayCompiler';
 import { nativeResolverUsesRouter } from './graph/addressValidation';
@@ -111,10 +117,20 @@ function keepMembers(definition: ObjectMap, field: string, own: string[], added:
   return { ...definition, [key]: selectors };
 }
 
+export function testRouting(value: unknown) {
+  validateRouting(value);
+  return value;
+}
+function validateRouting(
+  value: unknown,
+): asserts value is { rules: ObjectMap[]; balancers: ObjectMap[] } {
+  if (!jsonRecord(value) || !recordArray(value.rules) || !recordArray(value.balancers))
+    throw new Error('Invalid outbound test routing.');
+}
 export function mergeTestDns(config: ObjectMap, dns: TestDns): void {
   config.dns = dns.dns;
   if (dns.fakedns) config.fakedns = dns.fakedns;
-  const outputs = config.outbounds as ObjectMap[];
+  const outputs = requireRecords(config.outbounds);
   const probe = new Map(outputs.map((o) => [o.tag, o]));
   const resolver = new Map(dns.outbounds.map((o) => [o.tag, o]));
   for (const o of dns.outbounds) {
@@ -134,7 +150,7 @@ export function mergeTestDns(config: ObjectMap, dns: TestDns): void {
     dnsTags = tags(resolver);
   const addedToProbe = dnsTags.filter((tag) => !probe.has(tag)).sort();
   const addedToDns = probeTags.filter((tag) => !resolver.has(tag)).sort();
-  const routing = config.routing as { rules: ObjectMap[]; balancers: ObjectMap[] };
+  const routing = testRouting(config.routing);
   const { rules, balancers, ...options } = dns.routing;
   Object.assign(routing, options);
   routing.rules.push(...rules);

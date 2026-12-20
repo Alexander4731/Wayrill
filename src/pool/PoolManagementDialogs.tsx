@@ -1,3 +1,4 @@
+import { hasKey } from '@wayrill/core/xrayJson';
 import { useMemo, useState, type ReactNode } from 'react';
 import Dialog from '../components/Dialog';
 import { readDnsFilter } from '../graph/dns';
@@ -179,11 +180,13 @@ export function NewLayer({
           <select
             value={kind}
             onChange={(event) => {
-              setKind(event.currentTarget.value as LayerKind);
+              const next = event.currentTarget.value;
+              if (!hasKey(layerNames, next)) return;
+              setKind(next);
               setChoice('');
             }}
           >
-            {(Object.entries(layerNames) as [LayerKind, string][]).map(([id, label]) => (
+            {Object.entries(layerNames).map(([id, label]) => (
               <option key={id} value={id}>
                 {label}
               </option>

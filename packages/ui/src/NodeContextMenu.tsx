@@ -29,7 +29,7 @@ export default function NodeContextMenu({
   useEffect(() => {
     dismissed.current = false;
     const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) dismiss();
+      if (event.target instanceof Node && !root.current?.contains(event.target)) dismiss();
     };
     const dismissWindow = () => dismiss(true);
     document.addEventListener('pointerdown', outside);

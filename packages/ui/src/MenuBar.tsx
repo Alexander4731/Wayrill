@@ -122,7 +122,7 @@ export function MenuPopup({
             ':scope > .menu-items > .menu-row > button',
           ),
         ];
-        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const index = buttons.findIndex((button) => button === document.activeElement);
         if (index < 0 || !buttons.length) return;
         const itemIndex = Number(buttons[index].dataset.index);
         if (items[itemIndex]?.items && ['ArrowRight', 'Enter', ' '].includes(event.key)) {
@@ -263,7 +263,7 @@ export default function MenuBar({ menus, brand = 'Wayrill' }: { menus: Menu[]; b
   };
   useEffect(() => {
     const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(null);
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(null);
     };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);

@@ -131,7 +131,7 @@ export default function GeneralSettings({
     fieldKey: globalFields.find((f) => issue.controlId?.endsWith(`-${f.key}`))?.key ?? 'policy',
   }));
   const metrics = effectiveDefaults(draft);
-  const tag = String(metrics.metricsTag ?? '');
+  const tag = String(metrics.metricsTag);
   const metricsTagProblem =
     metrics.metricsEnabled && tag && tag !== graphMetricsTag(graph)
       ? tagOverrideProblem(
@@ -313,8 +313,7 @@ export default function GeneralSettings({
                 resetPolicyDraft(f.key);
               }}
             />
-            {poolSettingKeys.includes(f.key as PoolSettingKey) &&
-              poolPreference(f.key as PoolSettingKey)}
+            {isPoolSettingKey(f.key) && poolPreference(f.key)}
             {f.key === 'policy' && policy && (
               <PolicyFields
                 key={policyRevision}

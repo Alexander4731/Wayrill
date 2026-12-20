@@ -1,7 +1,7 @@
 import { Position } from '@xyflow/react';
 import { AvoidLib, type ConnRef, type Router, type ShapeRef } from 'libavoid-js';
 import type { EdgeGeometry } from './edgeGeometry';
-import { connectionTypes, type ConnectionKind } from './connectionKinds';
+import { connectionKinds, type ConnectionKind } from './connectionKinds';
 
 export type Point = { x: number; y: number };
 export type NodeBounds = { id: string; x: number; y: number; width: number; height: number };
@@ -33,7 +33,7 @@ function simplify(points: Point[]): Point[] {
   const result: Point[] = [];
   for (const p of points) {
     if (result.length && equal(result[result.length - 1], p)) continue;
-    const a = result[result.length - 2],
+    const a = result.at(-2),
       b = result[result.length - 1];
     if (
       a &&
@@ -462,9 +462,7 @@ function bundleSharedWires(edges: readonly EdgeGeometry[], paths: Map<string, Ed
         .filter((r) => r.start <= mid && r.end >= mid)
         .sort((a, b) => b.owner.localeCompare(a.owner));
       if (!covers.length) continue;
-      const kinds = Object.keys(connectionTypes).filter((kind) =>
-        covers.some((r) => r.kinds.includes(kind as ConnectionKind)),
-      ) as ConnectionKind[];
+      const kinds = connectionKinds.filter((kind) => covers.some((r) => r.kinds.includes(kind)));
       const p = vertical ? { x: coordinate, y: start } : { x: start, y: coordinate },
         q = vertical ? { x: coordinate, y: end } : { x: end, y: coordinate };
       paths.get(covers[0].owner)!.sharedWires.push({ path: `M${p.x} ${p.y}L${q.x} ${q.y}`, kinds });
@@ -625,7 +623,7 @@ function renderRoutes(
       if (a.blocked || b.blocked || !sameTarget(ordered[i], ordered[j])) continue;
       const tail = sharedTail(a.points, b.points),
         p = tail[0];
-      if (tail.length < 2 || !p || equal(p, a.points[0]) || equal(p, b.points[0])) continue;
+      if (tail.length < 2 || equal(p, a.points[0]) || equal(p, b.points[0])) continue;
       const key = `${p.x}:${p.y}`;
       if (junctions.has(key)) continue;
       junctions.add(key);

@@ -33,7 +33,7 @@ export function preferredConnectionOutput(
           (edge) => edge.id !== edgeId && edge.source === node.id && edge.sourceHandle === port,
         ),
     ) ??
-    ports[0] ??
+    ports.at(0) ??
     ''
   );
 }

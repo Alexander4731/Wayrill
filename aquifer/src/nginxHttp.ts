@@ -55,8 +55,9 @@ function matchLocation(path: string, locations: NginxDirective[]) {
   const prefix = locations
     .filter(({ args }) => args[0] === '^~' || args[0]?.startsWith('/'))
     .filter(({ args }) => path.startsWith(args.at(-1)!))
-    .sort((a, b) => b.args.at(-1)!.length - a.args.at(-1)!.length)[0];
-  if (prefix?.args[0] !== '^~' && locations.some(({ args }) => args[0]?.startsWith('~'))) return;
+    .sort((a, b) => b.args.at(-1)!.length - a.args.at(-1)!.length)
+    .at(0);
+  if (prefix?.args[0] !== '^~' && locations.some(({ args }) => args.at(0)?.startsWith('~'))) return;
   return prefix;
 }
 

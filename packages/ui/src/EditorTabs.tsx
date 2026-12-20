@@ -55,7 +55,7 @@ export function EditorTabList<K extends string>({
         const buttons = [
           ...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
         ];
-        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        const index = buttons.findIndex((button) => button === event.target);
         if (index < 0) return;
         let next: number;
         switch (event.key) {

@@ -27,3 +27,7 @@ export const connectionTypes = {
 } as const;
 
 export type ConnectionKind = keyof typeof connectionTypes;
+export function isConnectionKind(kind: unknown): kind is ConnectionKind {
+  return typeof kind === 'string' && Object.hasOwn(connectionTypes, kind);
+}
+export const connectionKinds = Object.keys(connectionTypes).filter(isConnectionKind);

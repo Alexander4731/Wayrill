@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (item) => item.getAttribute('aria-label') === name || item.textContent?.trim() === name,
+    (item) => item.getAttribute('aria-label') === name || item.textContent.trim() === name,
   )!;
 const control = (name: string) =>
   host.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(

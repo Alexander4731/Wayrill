@@ -100,7 +100,7 @@ function Harness({
 }
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === name,
+    (b) => b.textContent.trim() === name,
   ) as HTMLButtonElement;
 const primary = () =>
   host.querySelector<HTMLButtonElement>('.graph-runtime-actions .primary-button')!;
@@ -124,7 +124,7 @@ it('opens Validate through Check and applies a new draft on Start', async () => 
   await act(() => root.render(<Harness runtime={runtime} showCheck={false} />));
   expect(button('Validate')).toBeUndefined();
   expect(
-    [...host.querySelectorAll('.graph-runtime-actions button')].map((b) => b.textContent?.trim()),
+    [...host.querySelectorAll('.graph-runtime-actions button')].map((b) => b.textContent.trim()),
   ).toEqual(['Check', 'Start', 'Stop']);
   await act(() => button('Check').click());
   expect(check).toHaveBeenCalledOnce();

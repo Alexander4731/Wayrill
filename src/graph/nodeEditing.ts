@@ -17,9 +17,9 @@ export function editGraphNode(
 ): GraphState {
   const node = graph.nodes.find((n) => n.id === id);
   if (!node) return graph;
-  if (node?.data.kind === 'fakedns' && update.settings)
+  if (node.data.kind === 'fakedns' && update.settings)
     return editFakeDnsGraph(graph, id, update.settings);
-  if (node && update.settings && update.overrides === undefined) {
+  if (update.settings && update.overrides === undefined) {
     const keys = bindingsFor(node.data.kind)
       .filter((b) => update.settings![b.nodeKey] !== node.data.settings[b.nodeKey])
       .map((b) => b.nodeKey);
@@ -28,7 +28,7 @@ export function editGraphNode(
       overrides: [...new Set([...(node.data.overrides ?? []), ...keys])],
     };
   }
-  if (node && ['vless-outbound', 'socks-outbound'].includes(node.data.kind) && update.settings) {
+  if (['vless-outbound', 'socks-outbound'].includes(node.data.kind) && update.settings) {
     const editedHeaders = ['headers', 'rawHeader', 'xhttpExtra'].find(
       (key) =>
         update.settings![key] !== node.data.settings[key] &&
@@ -79,7 +79,7 @@ export function editGraphNode(
       };
     }
   }
-  if (node?.data.kind === 'xray-options' && update.settings && graph.xray)
+  if (node.data.kind === 'xray-options' && update.settings && graph.xray)
     try {
       return syncImportedCoreDefaults(next);
     } catch {

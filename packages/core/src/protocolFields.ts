@@ -40,7 +40,7 @@ const titles: Record<string, string> = {
   autoSystemDnsToGateway: 'Use gateway for system DNS',
   autoSystemWfpBlockLeak: 'Windows WFP leak prevention',
 };
-const selectors: Record<string, string[]> = {
+const selectors: Partial<Record<string, string[]>> = {
   method: [
     'aes-128-gcm',
     'aes-256-gcm',
@@ -75,8 +75,8 @@ export type ProtocolSchema = Readonly<
 export function createProtocolFields<Structure extends string>(
   protocolSource: Readonly<Record<Structure, ProtocolSchema[string]>>,
 ) {
-  const schemaName = (name: string): Structure | undefined =>
-    Object.hasOwn(protocolSource, name) ? (name as Structure) : undefined;
+  const isStructure = (name: string): name is Structure => Object.hasOwn(protocolSource, name);
+  const schemaName = (name: string) => (isStructure(name) ? name : undefined);
   function fieldsForStructure(structure: Structure): ProtocolField<Structure>[] {
     return protocolSource[structure].fields.map((source) => {
       const go = source.goType.replace(/^\*/, ''),

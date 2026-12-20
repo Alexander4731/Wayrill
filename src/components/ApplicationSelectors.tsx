@@ -1,3 +1,4 @@
+import { oneOf } from '@wayrill/core/xrayJson';
 import { invoke } from '@tauri-apps/api/core';
 import { useState, useRef, useEffect } from 'react';
 import { Plus, RefreshCw, Trash2, FolderOpen, Download } from 'lucide-react';
@@ -146,7 +147,8 @@ export default function ApplicationSelectors({
           aria-label="Application type"
           value={kind}
           onChange={(e) => {
-            setKind(e.target.value as typeof kind);
+            if (!oneOf(['process', 'package', 'service'], e.target.value)) return;
+            setKind(e.target.value);
             setValue('');
             setSearch('');
             setPage(0);
@@ -162,7 +164,8 @@ export default function ApplicationSelectors({
             aria-label="Process match"
             value={mode}
             onChange={(e) => {
-              setMode(e.target.value as typeof mode);
+              if (!oneOf(['name', 'path', 'folder'], e.target.value)) return;
+              setMode(e.target.value);
               setValue('');
               setPage(0);
             }}

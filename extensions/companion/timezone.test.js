@@ -384,7 +384,7 @@ test('the popup waits for the current Stash results and drops an expired selecti
   element('group').value = 'g';
   element('group').dispatchEvent(new dom.window.Event('change'));
   assert.equal(pending[0].message.groupId, 'g');
-  assert.equal(pending[0].message.selection.version, 8);
+  assert.deepEqual(pending[0].message.selected, { ...saved, version: 8 });
   const remainingGroup = { id: 'h', name: 'Other group' };
   await respond('timezone.choices', {
     ...choices(

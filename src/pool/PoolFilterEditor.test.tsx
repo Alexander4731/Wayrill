@@ -54,7 +54,7 @@ it.each(['traffic', 'dns'] as const)(
       const name = kind === 'traffic' ? 'Rule name' : 'Preference name';
       const field =
         [...host.querySelectorAll('label')]
-          .find((label) => label.textContent?.trim() === name)
+          .find((label) => label.textContent.trim() === name)
           ?.querySelector('input') ??
         host.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
       await act(() => {
@@ -71,7 +71,7 @@ it.each(['traffic', 'dns'] as const)(
         save.click();
       });
       expect(onSave).toHaveBeenCalledTimes(1);
-      expect(save.textContent?.trim()).toBe('Saving…');
+      expect(save.textContent.trim()).toBe('Saving…');
       expect(dialog.getAttribute('closedby')).toBe('none');
 
       const escape = new Event('cancel', { cancelable: true });

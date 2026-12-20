@@ -20,6 +20,7 @@ let routes = null;
 let serviceStartedAtMs = 0;
 let busy = false;
 let closed = false;
+const isClosed = () => closed;
 let connected = false;
 let pageKey = '';
 /** @type {ReturnType<typeof setTimeout>|undefined} */
@@ -70,13 +71,14 @@ async function readSnapshot(tabId) {
 
 /** @param {string|undefined} version */
 async function tryReloadBundle(version) {
-  if (closed || !(await reloadUpdatedBundle(version))) return false;
+  if (!(await reloadUpdatedBundle(version))) return false;
   closed = true;
   client.close();
   return true;
 }
 
-/** @param {string} tag @param {string} text @param {string} [className] */
+/** @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag @param {string} text @param {string} [className] */
 function node(tag, text, className = '') {
   const value = document.createElement(tag);
   value.textContent = text;
@@ -183,9 +185,9 @@ function domainRow(domain) {
     if (
       !connected ||
       routes?.state !== 'collecting' ||
-      match.instanceId !== routes?.instanceId ||
-      match.revision !== routes?.revision ||
-      match.generation !== routes?.generation
+      match.instanceId !== routes.instanceId ||
+      match.revision !== routes.revision ||
+      match.generation !== routes.generation
     )
       detail.append(node('p', 'Retained observation; the current route has not been observed.'));
     for (const hop of match.path) detail.append(node('p', `${hop.rule} → ${hop.output}`));
@@ -202,9 +204,7 @@ function domainRow(domain) {
     );
   body.append(observations);
   if (!domain.host.includes(':') && !/^[\d.]+$/.test(domain.host)) {
-    const add = /** @type {HTMLButtonElement} */ (
-      node('button', 'Add to rule…', 'quiet add-domain')
-    );
+    const add = node('button', 'Add to rule…', 'quiet add-domain');
     add.type = 'button';
     add.dataset.domain = domain.host;
     add.disabled = editClient !== null;
@@ -258,7 +258,8 @@ async function refresh() {
   clearTimeout(timer);
   busy = true;
   try {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
+    const tab = (await api.tabs.query({ active: true, currentWindow: true })).at(0);
+    if (isClosed()) return;
     if (!hostname(tab?.url ?? '') || tab?.id == null || tab.incognito) {
       page = null;
       routes = null;
@@ -274,6 +275,7 @@ async function refresh() {
     // A repaired package must still be able to reload when its old worker could
     // not start. Capture and the native bridge are independent observations.
     const snapshot = await readSnapshot(tab.id);
+    if (isClosed()) return;
     page = snapshot?.page ?? null;
     const key = `${tab.id}/${page?.startedAt ?? 0}`;
     if (key !== pageKey) {
@@ -294,7 +296,8 @@ async function refresh() {
     element('capture-warning').textContent = warnings.join(' ');
     try {
       const next = await client.routes(recentDomains().map((row) => row.host));
-      if (await tryReloadBundle(next.extensionVersion)) return;
+      if (isClosed()) return;
+      if ((await tryReloadBundle(next.extensionVersion)) || isClosed()) return;
       serviceStartedAtMs = next.serviceStartedAtMs ?? 0;
       const sameService = routes?.instanceId === next.instanceId;
       for (const host of next.hosts)
@@ -317,8 +320,12 @@ async function refresh() {
             : 'Wayrill connected. Route observations are unavailable.',
       );
     } catch (error) {
-      if (closed) return;
-      if (error instanceof BridgeError && (await tryReloadBundle(error.extensionVersion))) return;
+      if (isClosed()) return;
+      if (
+        error instanceof BridgeError &&
+        ((await tryReloadBundle(error.extensionVersion)) || isClosed())
+      )
+        return;
       showConnection('disconnected', 'Wayrill disconnected');
       element('connection-error').hidden = false;
       element('connection-error').textContent =
@@ -326,13 +333,14 @@ async function refresh() {
     }
     render();
   } catch {
+    if (isClosed()) return;
     showConnection('disconnected', 'Capture unavailable');
     element('connection-error').hidden = false;
     element('connection-error').textContent = 'Reload the extension and page to restart capture.';
     render();
   } finally {
     busy = false;
-    if (!closed)
+    if (!isClosed())
       timer = setTimeout(() => {
         void refresh();
       }, 2000);

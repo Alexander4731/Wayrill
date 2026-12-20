@@ -101,7 +101,7 @@ export function validRange(value: string, min = 0, max = 2147483647): boolean {
   const match = /^(\d+)(?:-(\d+))?$/.exec(value);
   if (!match) return false;
   const from = Number(match[1]),
-    to = Number(match[2] ?? match[1]);
+    to = Number(match.at(2) ?? match[1]);
   return (
     Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= min && to >= from && to <= max
   );
@@ -177,7 +177,9 @@ export function tunedFinalMask(data: TuningNode, maxConfigBytes: number): Record
     raw = s.finalmask ? parseXrayJson(String(s.finalmask), undefined, maxConfigBytes) : {},
     mask = jsonRecord(raw) ? raw : {};
   if (s.network === 'hysteria') {
-    const quic = { ...((mask.quicParams as Record<string, unknown>) ?? {}) };
+    if (mask.quicParams != null && !jsonRecord(mask.quicParams))
+      throw new Error('Expected a QUIC settings object.');
+    const quic = { ...mask.quicParams };
     if (Number(s.hysteriaUp) > 0 || Number(s.hysteriaDown) > 0) {
       Object.assign(quic, {
         congestion: 'brutal',

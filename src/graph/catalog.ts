@@ -1,4 +1,5 @@
-import { jsonArray } from './xrayJson';
+import { settingText } from '@wayrill/core/settings';
+import { hasKey, jsonRecord, jsonArray } from './xrayJson';
 import { placeholderDefinition, placeholderKind, placeholderPorts } from './inboundPlaceholder';
 import { isNativeXrayKind, nativeOutputs, nativeSummary, xrayDefinitions } from './xrayNodes';
 import type { NodeDefinition, NodeKind, RuleNode, RuleNodeData, SettingValue } from './types';
@@ -45,8 +46,11 @@ export const availableNodes = () =>
     ...xrayDefinitions,
   ]);
 
-export const getDefinition = (kind: NodeKind) =>
-  availableNodes().find((item) => item.kind === kind)!;
+export function getDefinition(kind: NodeKind) {
+  const definition = availableNodes().find((item) => item.kind === kind);
+  if (!definition) throw new Error('Unknown graph node kind.');
+  return definition;
+}
 export const isNodeKind = (kind: unknown): kind is NodeKind =>
   availableNodes().some((item) => item.kind === kind);
 export const getOutputPorts = (kind: NodeKind, data?: RuleNodeData): string[] => {
@@ -244,7 +248,10 @@ export function summarizeNode(data: RuleNodeData): [string, string][] {
     case 'proxy-inbound':
       return [
         ['Listen', `${value('listen')}:${value('port')}`],
-        ['Mode', proxyModeLabels[settings.mode as ProxyMode]],
+        [
+          'Mode',
+          hasKey(proxyModeLabels, settings.mode) ? proxyModeLabels[settings.mode] : value('mode'),
+        ],
       ];
     case 'socks-outbound':
       return [
@@ -263,9 +270,8 @@ export function summarizeNode(data: RuleNodeData): [string, string][] {
 }
 
 export function validateSettings(kind: NodeKind, raw: unknown): Record<string, SettingValue> {
-  if (!raw || typeof raw !== 'object' || jsonArray(raw))
-    throw new Error('Node settings must be an object.');
-  const values = raw as Record<string, unknown>;
+  if (!jsonRecord(raw)) throw new Error('Node settings must be an object.');
+  const values = raw;
   if (kind === 'dns-handler' && values.dnsModel !== undefined && values.dnsModel !== 'xray')
     throw new Error('Legacy DNS graph formats are no longer supported.');
   const settings: Record<string, SettingValue> = {};
@@ -303,7 +309,7 @@ export function validateSettings(kind: NodeKind, raw: unknown): Record<string, S
 }
 
 export function uniqueOutboundTag(base: string, nodes: RuleNode[]): string {
-  const tags = new Set(nodes.map((node) => String(node.data.settings.tag ?? '')));
+  const tags = new Set(nodes.map((node) => settingText(node.data.settings, 'tag')));
   if (!tags.has(base)) return base;
   let index = 2;
   while (tags.has(`${base}-${index}`)) index++;

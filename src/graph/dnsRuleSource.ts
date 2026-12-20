@@ -15,7 +15,6 @@ import { remapSourceOutputs as remapDnsSource } from './ruleSourceRemap';
 export { remapSourceOutputs as remapDnsSource } from './ruleSourceRemap';
 import { matchSourceRows, preserveLocalRows } from './ruleSourceMerge';
 import { bindOutputs, type PresetBindings, type PresetMode } from './routingPresets';
-import type { RuleNodeData } from './types';
 
 export const dnsRulesFormat = 'wayrill.dns-rules';
 const listKind = (key: string) => (key === 'domains' ? 'domain' : 'ip');
@@ -34,7 +33,7 @@ function validate(filter: DnsFilter) {
   const error = dnsProblems({
     kind: 'dns-routing-filter',
     settings: dnsFilterSettings(filter),
-  } as RuleNodeData).find((issue) => issue.severity === 'error');
+  }).find((issue) => issue.severity === 'error');
   if (error) throw new Error(error.message);
   return filter;
 }
@@ -46,6 +45,8 @@ export function parseDnsRules(text: string): DnsFilter {
     !jsonRecord(value) ||
     value.format !== dnsRulesFormat ||
     value.version !== 1 ||
+    typeof value.parallel !== 'boolean' ||
+    (value.fallbackFirst !== undefined && typeof value.fallbackFirst !== 'boolean') ||
     !jsonArray(value.rules)
   )
     throw new Error('Use a Wayrill DNS rules export (wayrill.dns-rules, version 1).');
@@ -54,10 +55,8 @@ export function parseDnsRules(text: string): DnsFilter {
       outputs: JSON.stringify(value.outputs),
       rules: JSON.stringify(value.rules.map((rule) => portableDnsRule(rule, 'read'))),
       fallbackMode: String(value.fallbackMode),
-      parallel: value.parallel as boolean,
-      ...(value.fallbackFirst === undefined
-        ? {}
-        : { fallbackFirst: value.fallbackFirst as boolean }),
+      parallel: value.parallel,
+      ...(value.fallbackFirst === undefined ? {} : { fallbackFirst: value.fallbackFirst }),
       ...(value.source === undefined ? {} : { ruleSource: JSON.stringify(value.source) }),
     }),
   );

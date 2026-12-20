@@ -1,35 +1,25 @@
-import { makeNode, getDefinition, validateSettings } from './catalog';
+import { settingText } from '@wayrill/core/settings';
+import { makeNode, validateSettings } from './catalog';
 import { resolveNodeData, bindingsFor } from './defaults';
 import { allOutboundNodes } from './nativePool';
-import { isOutboundKind, outboundPreview } from './outbounds';
-import { runtimeOutboundBundle, xrayOutboundConfig } from './xrayCompiler';
-import { xrayOutbound, type Profile, type StashEntry } from '../profiles/import';
+import { runtimeOutboundBundle } from './xrayCompiler';
+import type { Profile } from '@wayrill/core/profileImport';
 import {
   readPolicySources,
   policyProfileId,
   policyReferenceSet,
-  resolvePolicyReference,
   type PolicyReference,
-  type PolicyProfile,
   type PolicySources,
 } from './policySources';
 import { policyNeedsObservation } from './policies';
-import { fragmentFields } from './trafficTuning';
-import { jsonRecord, checkJson, parseJson, parseJsonObject } from './xrayJson';
+import { parseJsonObject } from './xrayJson';
 import { copyOutboundBundle, attachChainUnderlay } from '@wayrill/core/outboundReferences';
-import { fieldProblem } from './settingValidation';
-import { outboundProblems } from './outbounds';
+import { isOutboundKind } from './outbounds';
 import { LIMITS } from '../limits';
-import type { GraphState, RuleNode, RuleNodeData, Diagnostic } from './types';
+import type { GraphState, RuleNode, Diagnostic } from './types';
 
-export {
-  readProxyChain,
-  emptyProxyChain,
-  isCompositeKind,
-  chainProblems,
-  proxyChainDefinition,
-} from './proxyChains';
 import { readProxyChain, isCompositeKind } from './proxyChains';
+
 export function profileNode(
   profile: Profile,
   name: string,
@@ -48,204 +38,6 @@ export function profileNode(
   node.data = resolveNodeData(node.data, graph.defaults);
   return node;
 }
-export function observationSnapshot(data: RuleNodeData): RuleNodeData['settings'] | undefined {
-  if (!data.settings.observationSettings) return undefined;
-  const value: unknown = parseJson(String(data.settings.observationSettings));
-  checkJson(value);
-  if (
-    !jsonRecord(value) ||
-    !Object.values(value).every(
-      (v) =>
-        typeof v === 'string' ||
-        typeof v === 'boolean' ||
-        (typeof v === 'number' && Number.isFinite(v)),
-    )
-  )
-    throw new Error('Invalid saved observation settings.');
-  return validateSettings('observatory', { ...getDefinition('observatory').defaults, ...value });
-}
-/** Observation is a property of the entire prepared definition, including nested choices. */
-export function outboundNeedsObservation(
-  graph: GraphState,
-  node: RuleNode,
-  seen = new Set<string>(),
-): boolean {
-  if (!isCompositeKind(node.data.kind) || seen.has(node.id) || seen.size >= 16) return false;
-  if (policyNeedsObservation(node.data)) return true;
-  const next = new Set(seen);
-  next.add(node.id);
-  const refs =
-    node.data.kind === 'proxy-chain'
-      ? readProxyChain(node.data).steps.map((s) => s.outbound)
-      : [
-          ...policyReferenceSet(graph, node).map((r) => r.reference),
-          ...(node.data.settings.fallbackEnabled && readPolicySources(node.data).fallback
-            ? [readPolicySources(node.data).fallback!]
-            : []),
-        ];
-  return refs.some((ref) =>
-    outboundNeedsObservation(graph, resolvePolicyReference(graph, ref), next),
-  );
-}
-/** Import collisions must not make a copied policy follow an unrelated existing subscription. */
-export function remapPreparedSubscriptions(
-  profile: Profile,
-  groupIds: Map<string, string>,
-  depth = 0,
-): Profile {
-  if (!isCompositeKind(profile.kind)) return profile;
-  if (depth >= 16) throw new Error('Prepared outbounds exceed 16 nested levels.');
-  const settings = { ...profile.settings };
-  const node = makeNode(profile.kind, { x: 0, y: 0 });
-  node.data.settings = { ...node.data.settings, ...settings };
-  const reference = (ref: PolicyReference): PolicyReference => {
-    if (ref.type === 'node') return ref;
-    const next = remapPreparedSubscriptions(ref.profile, groupIds, depth + 1);
-    return { ...ref, profile: next, id: policyProfileId(next) };
-  };
-  if (profile.kind === 'policy-group') {
-    const sources = readPolicySources(node.data);
-    settings.sources = JSON.stringify({
-      ...sources,
-      manual: sources.manual.map(reference),
-      subscriptions: sources.subscriptions.map((s) => ({
-        ...s,
-        groupId: groupIds.get(s.groupId) ?? s.groupId,
-        entries: s.entries.map((r) => reference(r) as PolicyProfile),
-      })),
-      ...(sources.fallback ? { fallback: reference(sources.fallback) } : {}),
-    });
-  } else {
-    const chain = readProxyChain(node.data);
-    settings.steps = JSON.stringify({
-      ...chain,
-      steps: chain.steps.map((s) => ({ ...s, outbound: reference(s.outbound) })),
-    });
-  }
-  return { ...profile, settings };
-}
-export function copyOutboundReference(
-  graph: GraphState,
-  reference: PolicyReference,
-  seen = new Set<string>(),
-): PolicyProfile {
-  if (reference.type === 'profile') {
-    if (!isCompositeKind(reference.profile.kind)) return structuredClone(reference);
-    const synthetic = profileNode(reference.profile, reference.name, graph, 'copy-' + reference.id);
-    return copyOutboundReference(
-      { ...graph, nodes: [...graph.nodes, synthetic] },
-      { type: 'node', nodeId: synthetic.id },
-      seen,
-    );
-  }
-  if (seen.has(reference.nodeId) || seen.size >= 16)
-    throw new Error('Outbound definitions contain a cycle or exceed 16 nested levels.');
-  const node = allOutboundNodes(graph).find((n) => n.id === reference.nodeId);
-  if (!node || !isOutboundKind(node.data.kind))
-    throw new Error('A referenced outbound no longer exists.');
-  const next = new Set(seen);
-  next.add(node.id);
-  let profile: Profile;
-  if (isCompositeKind(node.data.kind)) {
-    const settings = structuredClone(node.data.settings);
-    settings.observe = outboundNeedsObservation(graph, node);
-    if (node.data.kind === 'policy-group') {
-      const sources = structuredClone(readPolicySources(node.data));
-      if (settings.selection === 'prefixes') {
-        sources.manual = policyReferenceSet(graph, node).map((r) => r.reference);
-        sources.subscriptions = [];
-        settings.selection = 'manual';
-      }
-      sources.manual = sources.manual.map((r) => copyOutboundReference(graph, r, next));
-      if (sources.fallback) sources.fallback = copyOutboundReference(graph, sources.fallback, next);
-      settings.sources = JSON.stringify(sources);
-    } else {
-      const chain = readProxyChain(node.data);
-      settings.steps = JSON.stringify({
-        ...chain,
-        steps: chain.steps.map((s) => ({
-          ...s,
-          outbound: copyOutboundReference(graph, s.outbound, next),
-        })),
-      });
-    }
-    const edge = graph.edges.find((e) => e.source === node.id && e.sourceHandle === 'observation');
-    const observer =
-      edge && graph.nodes.find((n) => n.id === edge.target && n.data.kind === 'observatory');
-    if (observer) settings.observationSettings = JSON.stringify(observer.data.settings);
-    profile = { kind: node.data.kind, settings };
-  } else {
-    if (node.data.kind === 'vless-outbound' && node.data.settings.finalFragmentEnabled) {
-      const data = resolveNodeData(node.data, graph.defaults);
-      profile = xrayOutbound(outboundPreview(data));
-      for (const field of fragmentFields) profile.settings[field.key] = data.settings[field.key];
-    } else profile = xrayOutbound(xrayOutboundConfig(node.data));
-  }
-  return { type: 'profile', id: policyProfileId(profile), name: node.data.label, profile };
-}
-export function preparedEntry(
-  graph: GraphState,
-  nodeId: string,
-  id: string = crypto.randomUUID(),
-): StashEntry {
-  const copy = copyOutboundReference(graph, { type: 'node', nodeId });
-  validatePreparedProfile(copy.profile);
-  return {
-    id,
-    name: copy.name,
-    protocol: copy.profile.kind,
-    address: '',
-    raw: '',
-    problem: '',
-    profile: copy.profile,
-  };
-}
-export function validatePreparedProfile(profile: Profile, depth = 0): void {
-  if (depth >= 16) throw new Error('Prepared outbounds exceed 16 nested levels.');
-  if (!isCompositeKind(profile.kind)) {
-    const definition = getDefinition(profile.kind);
-    if (!definition) throw new Error('Unknown prepared outbound protocol.');
-    const settings = validateSettings(profile.kind, {
-      ...definition.defaults,
-      ...profile.settings,
-    });
-    const issue = [
-      ...definition.fields.map((f) => fieldProblem(f, settings)),
-      ...outboundProblems({ kind: profile.kind, settings, label: '', description: '' })
-        .filter((p) => p.severity === 'error')
-        .map((p) => p.message),
-    ].find(Boolean);
-    if (issue) throw new Error(String(issue));
-    return;
-  }
-  const node = makeNode(profile.kind, { x: 0, y: 0 });
-  node.data.settings = { ...node.data.settings, ...profile.settings };
-  observationSnapshot(node.data);
-  const refs =
-    profile.kind === 'proxy-chain'
-      ? readProxyChain(node.data).steps.map((s) => s.outbound)
-      : (() => {
-          const sources = readPolicySources(node.data);
-          if (profile.settings.selection === 'prefixes')
-            throw new Error(
-              'Save policy groups as a manual or subscription set, rather than graph tag prefixes.',
-            );
-          return [
-            ...sources.manual,
-            ...sources.subscriptions.flatMap((s) => s.entries),
-            ...(sources.fallback ? [sources.fallback] : []),
-          ];
-        })();
-  if (profile.kind === 'proxy-chain' && refs.length < 2)
-    throw new Error('A saved chain needs at least two hops.');
-  for (const ref of refs) {
-    if (ref.type !== 'profile')
-      throw new Error('Saved prepared outbounds must contain independent copies.');
-    if (policyProfileId(ref.profile) !== ref.id)
-      throw new Error('Invalid prepared outbound identity.');
-    validatePreparedProfile(ref.profile, depth + 1);
-  }
-}
 
 export interface CompositeExpansion {
   graph: GraphState;
@@ -255,6 +47,14 @@ export interface CompositeExpansion {
   changed: boolean;
 }
 /** Internal relay nodes have no canvas wires. Report real problems on their owning card. */
+export function graphError(error: unknown) {
+  const data = error !== null && typeof error === 'object' ? error : {};
+  return {
+    message: 'message' in data && typeof data.message === 'string' ? data.message : String(error),
+    nodeId: 'nodeId' in data && typeof data.nodeId === 'string' ? data.nodeId : undefined,
+    fieldKey: 'fieldKey' in data && typeof data.fieldKey === 'string' ? data.fieldKey : undefined,
+  };
+}
 export function compositeDiagnostics(
   expansion: CompositeExpansion,
   issues: Diagnostic[],
@@ -282,11 +82,10 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
     edges = [...source.edges];
   const rules: Record<string, unknown>[] = [],
     origins = new Map<string, string>();
-  const tags = new Set(original.map((n) => String(n.data.settings.tag ?? '')));
+  const tags = new Set(original.map((n) => settingText(n.data.settings, 'tag')));
   const built = new Map<string, RuleNode>();
   const references = new Set<string>();
-  let serial = 0,
-    changed = false;
+  let serial = 0;
   const allocate = (origin: string) => {
     if (++serial > LIMITS.maxOutbounds)
       throw new Error('Prepared outbounds exceed the executable outbound budget.');
@@ -358,7 +157,6 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       ? { id: node.id, tag: String(node.data.settings.tag) }
       : allocate(owner.id);
     if (node.data.kind === 'proxy-chain') {
-      changed = true;
       const chain = readProxyChain(node.data);
       if (chain.steps.length < 2)
         throw new Error(node.data.label + ': add at least two chain hops.');
@@ -391,7 +189,6 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       return result;
     }
     if (node.data.kind === 'policy-group') {
-      changed = true;
       const groupAllocation = publicRoot && !underlay ? allocated : allocate(owner.id);
       const group = { ...structuredClone(node), id: groupAllocation.id };
       group.data.settings.tag = groupAllocation.tag;
@@ -477,7 +274,7 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       });
     }
   }
-  if (!changed) return { graph: source, rules, origins, references, changed };
+  if (!built.size) return { graph: source, rules, origins, references, changed: false };
   const xray = source.xray && {
     ...source.xray,
     outboundOrder: nodes
@@ -490,6 +287,6 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
     rules,
     origins,
     references,
-    changed,
+    changed: true,
   };
 }

@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { icsNodeProblems } from './internetSharing';
 import { jsonArray, parseJson } from './xrayJson';
 import { enabledInboundGraph, isGraphInbound } from './inboundState';
@@ -31,33 +32,7 @@ import { policyReferenceSet, readPolicySources } from './policySources';
 import { readProxyChain } from './proxyChains';
 import { fakeDnsNodeProblems } from './fakeDns';
 import { dnsProblems, isNativeDnsHandler } from './dns';
-import type {
-  Diagnostic,
-  GraphDocument,
-  GraphState,
-  RuleEdge,
-  RuleNode,
-  RuleNodeData,
-} from './types';
-
-export function updateGraphNode(
-  graph: GraphState,
-  id: string,
-  update: Partial<RuleNodeData>,
-): GraphState {
-  const nodes = graph.nodes.map((node) =>
-    node.id === id ? { ...node, data: { ...node.data, ...update } } : node,
-  );
-  const updated = nodes.find((node) => node.id === id);
-  const ports = updated ? getOutputPorts(updated.data.kind, updated.data) : [];
-  return {
-    ...graph,
-    nodes,
-    edges: graph.edges.filter(
-      (edge) => edge.source !== id || ports.includes(edge.sourceHandle ?? ''),
-    ),
-  };
-}
+import type { Diagnostic, GraphDocument, GraphState, RuleEdge, RuleNode } from './types';
 
 export function toDocument(graph: GraphState): GraphDocument {
   graph = graph.defaults
@@ -70,7 +45,7 @@ export function toDocument(graph: GraphState): GraphDocument {
           data: {
             ...node.data,
             overrides: bindingsFor(node.data.kind)
-              .filter((b) => node.data.settings[b.nodeKey] !== undefined)
+              .filter((b) => Object.hasOwn(node.data.settings, b.nodeKey))
               .map((b) => b.nodeKey),
           },
         })),
@@ -286,7 +261,7 @@ export function parseGraph(text: string): GraphState {
   return resolveGraph(graph);
 }
 
-import { expandCompositeOutbounds, compositeDiagnostics } from './composites';
+import { expandCompositeOutbounds, graphError, compositeDiagnostics } from './composites';
 
 export function diagnoseGraph(graph: GraphState): Diagnostic[] {
   const duplicates = graph.nodes.filter((n) => n.data.kind === 'ics-tun');
@@ -301,15 +276,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
     const expansion = expandCompositeOutbounds(resolveGraph(graph));
     if (expansion.changed) return compositeDiagnostics(expansion, diagnoseGraph(expansion.graph));
   } catch (error) {
-    const problem = error as Error & { nodeId?: string; fieldKey?: string };
-    return [
-      {
-        severity: 'error',
-        message: problem.message,
-        nodeId: problem.nodeId,
-        fieldKey: problem.fieldKey,
-      },
-    ];
+    return [{ severity: 'error', ...graphError(error) }];
   }
   if (graph.xray) return diagnoseXrayGraph(resolveGraph(graph));
   graph = resolveGraph(graph);
@@ -424,7 +391,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
           fieldKey: 'tag',
           message: `${node.data.label}: outbound tag ${tag} is already used.`,
         });
-      const via = String(node.data.settings.dialerProxy ?? '');
+      const via = settingText(node.data.settings, 'dialerProxy');
       if (via) {
         const visited = new Set<string>([String(tag)]);
         let next = via;
@@ -452,7 +419,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
             });
             break;
           }
-          next = String(target.data.settings.dialerProxy ?? '');
+          next = settingText(target.data.settings, 'dialerProxy');
         }
       }
     }

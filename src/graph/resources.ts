@@ -1,10 +1,11 @@
+import { mapChanged } from '@wayrill/core/collections';
 import { currentResourceUrl, iranianResourceProvider } from '@wayrill/core/resourceSources';
 import { policyProfileId } from './profileIdentity';
 import { editSourceConditions } from './ruleSourceEdits';
 import { editSourcedDnsRule } from './dnsRuleSourceEdits';
-import type { DnsRoute } from './dns';
-import type { PolicyProfile } from './policySources';
-import { jsonArray, parseJson } from './xrayJson';
+import { readDnsFilter } from './dns';
+import { isProfile } from '@wayrill/core/profileImport';
+import { oneOf, jsonRecord, requireRecord, hasKey, jsonArray, parseJson } from './xrayJson';
 import { readRuleTable, tableSettings, routingListEntries } from './rules';
 import type { GlobalDefaults, GraphState, RuleNodeData } from './types';
 
@@ -131,11 +132,14 @@ export function validResourceFilename(name: string): boolean {
   );
 }
 export function parseResources(value: unknown): ResourceSet {
-  if (!value || typeof value !== 'object' || jsonArray(value))
-    throw new Error('Invalid resource set.');
-  if (!('files' in value) && 'mode' in value) value = upgradeResources(value);
-  const s = value as ResourceSet;
+  if (!jsonRecord(value)) throw new Error('Invalid resource set.');
+  const s = !('files' in value) && 'mode' in value ? upgradeResources(value) : value;
+  validateResources(s);
+  return { ...s, files: s.files.map((file) => ({ ...file, url: currentResourceUrl(file.url) })) };
+}
+function validateResources(s: unknown): asserts s is ResourceSet {
   if (
+    !jsonRecord(s) ||
     Object.keys(s).some((k) => !['files', 'reloadAfterAutoUpdates'].includes(k)) ||
     typeof s.reloadAfterAutoUpdates !== 'boolean' ||
     !jsonArray(s.files) ||
@@ -147,8 +151,7 @@ export function parseResources(value: unknown): ResourceSet {
   const selected = new Set<ResourceKind>();
   for (const e of s.files) {
     if (
-      !e ||
-      typeof e !== 'object' ||
+      !jsonRecord(e) ||
       Object.keys(e).some(
         (k) =>
           ![
@@ -168,7 +171,7 @@ export function parseResources(value: unknown): ResourceSet {
       typeof e.name !== 'string' ||
       !validResourceFilename(e.name) ||
       names.has(e.name.toLowerCase()) ||
-      !['geoip', 'geosite'].includes(e.kind) ||
+      !oneOf(['geoip', 'geosite'], e.kind) ||
       typeof e.url !== 'string' ||
       typeof e.enabled !== 'boolean' ||
       typeof e.autoUpdate !== 'boolean' ||
@@ -176,7 +179,12 @@ export function parseResources(value: unknown): ResourceSet {
       packagedResources.some((p) => p.id === e.id && p.kind !== e.kind)
     )
       throw new Error('Extra files need unique names such as office.dat and a valid file type.');
-    if (!Number.isInteger(e.intervalHours) || e.intervalHours < 1 || e.intervalHours > 8760)
+    if (
+      typeof e.intervalHours !== 'number' ||
+      !Number.isInteger(e.intervalHours) ||
+      e.intervalHours < 1 ||
+      e.intervalHours > 8760
+    )
       throw new Error(`${e.name}: use an update period of 1–8760 hours.`);
     if (e.url && resourceUrlProblem(e.url))
       throw new Error(`${e.name}: ${resourceUrlProblem(e.url)}`);
@@ -186,22 +194,13 @@ export function parseResources(value: unknown): ResourceSet {
     ids.add(e.id);
     names.add(e.name.toLowerCase());
   }
-  return { ...s, files: s.files.map((file) => ({ ...file, url: currentResourceUrl(file.url) })) };
 }
-/** Normalize the previous menu once; exports and subsequent saves use rows only. */
-function upgradeResources(value: object): ResourceSet {
-  const old = value as {
-    mode: string;
-    packaged: string;
-    geoipUrl: string;
-    geositeUrl: string;
-    autoUpdate: boolean;
-    intervalHours: number;
-    extras: (Pick<ResourceFile, 'id' | 'name' | 'kind' | 'url'> & { source: string })[];
-  };
+function upgradeResources(old: Record<string, unknown>): ResourceSet {
   if (
-    !['packaged', 'url'].includes(old.mode) ||
-    !['original', 'russian'].includes(old.packaged) ||
+    !oneOf(['packaged', 'url'], old.mode) ||
+    !oneOf(['original', 'russian'], old.packaged) ||
+    typeof old.autoUpdate !== 'boolean' ||
+    typeof old.intervalHours !== 'number' ||
     !jsonArray(old.extras)
   )
     throw new Error('Invalid resource set.');
@@ -210,40 +209,51 @@ function upgradeResources(value: object): ResourceSet {
     file.enabled = false;
   });
   for (const kind of ['geoip', 'geosite'] as const) {
-    const file: ResourceFile =
-      old.mode === 'url'
-        ? {
-            id: `global-${kind}`,
-            name: `global-${kind}.dat`,
-            kind,
-            url: '',
-            enabled: true,
-            autoUpdate: false,
-            intervalHours: 24,
-            throughWayrill: false,
-          }
-        : set.files.find(
-            (f) => f.id === `packaged-${old.packaged === 'russian' ? 'ru-' : ''}${kind}`,
-          )!;
-    Object.assign(file, {
-      url: old[`${kind}Url`],
+    const url = old[`${kind}Url`];
+    if (typeof url !== 'string') throw new Error('Invalid resource URL.');
+    const settings = {
+      url,
       enabled: true,
       autoUpdate: old.autoUpdate,
       intervalHours: old.intervalHours,
-    });
-    if (old.mode === 'url') set.files.push(file);
+    };
+    if (old.mode === 'url') {
+      set.files.push({
+        id: `global-${kind}`,
+        name: `global-${kind}.dat`,
+        kind,
+        throughWayrill: false,
+        ...settings,
+      });
+    } else {
+      const id = `packaged-${old.packaged === 'russian' ? 'ru-' : ''}${kind}`;
+      const file = set.files.find((f) => f.id === id);
+      if (!file) throw new Error('Missing packaged resource.');
+      Object.assign(file, settings);
+    }
   }
-  for (const extra of old.extras)
+  for (const extra of old.extras) {
+    if (
+      !jsonRecord(extra) ||
+      typeof extra.id !== 'string' ||
+      typeof extra.name !== 'string' ||
+      !oneOf(['geoip', 'geosite'], extra.kind) ||
+      !oneOf(['disk', 'url'], extra.source)
+    )
+      throw new Error('Invalid extra resource.');
+    const url = extra.source === 'disk' ? '' : extra.url;
+    if (typeof url !== 'string') throw new Error('Invalid extra resource URL.');
     set.files.push({
       id: extra.id,
       name: extra.name,
       kind: extra.kind,
-      url: extra.source === 'disk' ? '' : extra.url,
+      url,
       enabled: false,
       autoUpdate: extra.source === 'url' && old.autoUpdate,
       intervalHours: old.intervalHours,
       throughWayrill: false,
     });
+  }
   return set;
 }
 export function readResources(defaults?: GlobalDefaults): ResourceSet {
@@ -254,14 +264,12 @@ export function readGraphResources({
   poolSettings,
 }: Pick<GraphState, 'defaults' | 'poolSettings'>): ResourceSet {
   const set = readResources(defaults);
-  for (const [key, kind] of Object.entries(poolResourceKinds) as [
-    keyof typeof poolResourceKinds,
-    ResourceKind,
-  ][]) {
+  for (const [key, kind] of Object.entries(poolResourceKinds)) {
+    if (!hasKey(poolResourceKinds, key)) continue;
     const name = poolSettings?.[key];
     if (typeof name !== 'string' || defaults?.localPoolSettings?.includes(key)) continue;
     const index = set.files.findIndex((file) => file.name.toLowerCase() === name.toLowerCase());
-    let file = set.files[index];
+    let file = index < 0 ? undefined : set.files[index];
     if (file?.kind !== kind) {
       const packaged = packagedResources.find((file) => file.name === name.toLowerCase());
       let id = `pool-${kind}`;
@@ -317,8 +325,8 @@ export function resourceCompilationGraph(graph: GraphState): GraphState {
     graph,
     (term) => {
       const match = /^(\s*!*)(geoip|geosite):(.*)$/.exec(term);
-      if (match) {
-        const file = primary(match[2] as ResourceKind);
+      if (match && oneOf(['geoip', 'geosite'], match[2])) {
+        const file = primary(match[2]);
         if (file !== `${match[2]}.dat`) return `${match[1]}ext:${file}:${match[3]}`;
       }
       const ext = /^(\s*!*)(?:ext|ext-ip|ext-domain|ext-site):([^:]+):(.*)$/.exec(term);
@@ -346,8 +354,8 @@ export function renameResourceReferences(graph: GraphState, resources: ResourceS
   for (const node of renamed.nodes) {
     if (node.data.kind === 'dns-routing-filter') {
       const original = graph.nodes.find((old) => old.id === node.id)!;
-      const previous = parseJson(String(original.data.settings.rules)) as DnsRoute[];
-      const rules = parseJson(String(node.data.settings.rules)) as DnsRoute[];
+      const previous = readDnsFilter(original.data.settings).rules;
+      const rules = readDnsFilter(node.data.settings).rules;
       node.data.settings.rules = JSON.stringify(
         rules.map((row) => {
           const old = previous.find((entry) => entry.id === row.id);
@@ -395,7 +403,9 @@ function rewriteResourceGraph(
     'sniffDomainsExcluded',
     'sniffIPsExcluded',
   ]);
-  const rewrite = (v: unknown, key = '', literal = false): unknown => {
+  function rewrite(v: string, key: string): string;
+  function rewrite(v: unknown, key?: string, literal?: boolean): unknown;
+  function rewrite(v: unknown, key = '', literal = false): unknown {
     if (typeof v === 'string') {
       // Baselines describe the authored projection, not executable matchers.
       if (key === 'commonBaseline') return v;
@@ -425,39 +435,41 @@ function rewriteResourceGraph(
       if (!matcherKeys.has(key) && key !== 'host-key') return v;
       const entries =
         !compiling || literal || key === 'host-key' ? v.split('\n') : routingListEntries(v, key);
-      const next = entries.map(selector);
-      return next.some((entry, index) => entry !== entries[index]) ? next.join('\n') : v;
+      const next = mapChanged(entries, selector);
+      return next === entries ? v : next.join('\n');
     }
-    if (jsonArray(v)) {
-      const next = v.map((x) => rewrite(x, key, true));
-      return next.some((x, i) => x !== v[i]) ? next : v;
-    }
-    if (v && typeof v === 'object') {
+    if (jsonArray(v)) return mapChanged(v, (x) => rewrite(x, key, true));
+    if (jsonRecord(v)) {
       let changed = false;
-      const next = Object.fromEntries(
-        Object.entries(v).map(([k, x]) => {
-          const nextKey = key === 'hosts' ? (rewrite(k, 'host-key') as string) : k;
-          const nextValue = rewrite(x, k);
-          changed ||= nextKey !== k || nextValue !== x;
-          return [nextKey, nextValue];
-        }),
-      );
+      const entries: [string, unknown][] = [];
+      for (const [k, x] of Object.entries(v)) {
+        const nextKey = key === 'hosts' ? String(rewrite(k, 'host-key')) : k;
+        const nextValue = rewrite(x, k);
+        changed ||= nextKey !== k || nextValue !== x;
+        entries.push([nextKey, nextValue]);
+      }
       if (!changed) return v;
+      const next = Object.fromEntries(entries);
       // A real matcher change inside a portable definition changes its identity.
       // Never repair an already-invalid identity supplied by an imported graph.
-      const ref = v as PolicyProfile;
+      const ref = v;
       if (
         ref.type === 'profile' &&
-        ref.profile &&
+        isProfile(ref.profile) &&
+        isProfile(next.profile) &&
         next.profile !== ref.profile &&
         typeof ref.id === 'string' &&
         policyProfileId(ref.profile) === ref.id
       )
-        next.id = policyProfileId(next.profile as PolicyProfile['profile']);
+        next.id = policyProfileId(next.profile);
       return next;
     }
     return v;
-  };
+  }
+  function rewriteSettings(settings: RuleNodeData['settings']) {
+    for (const [key, value] of Object.entries(settings))
+      if (typeof value === 'string') settings[key] = rewrite(value, key);
+  }
   for (const node of copy.nodes) {
     if (compiling && node.data.kind === 'routing-filter') {
       const table = readRuleTable(node.data.settings);
@@ -474,12 +486,14 @@ function rewriteResourceGraph(
       }));
       node.data.settings = { ...node.data.settings, ...tableSettings(table) };
     }
-    node.data.settings = rewrite(node.data.settings) as RuleNodeData['settings'];
-    if (node.data.native)
-      node.data.native = rewrite(node.data.native) as NonNullable<RuleNodeData['native']>;
+    rewriteSettings(node.data.settings);
+    const native = node.data.native;
+    if (native) {
+      native.original = requireRecord(rewrite(native.original));
+      native.projection = requireRecord(rewrite(native.projection));
+    }
   }
-  if (copy.defaults)
-    copy.defaults.settings = rewrite(copy.defaults.settings) as GlobalDefaults['settings'];
+  if (copy.defaults) rewriteSettings(copy.defaults.settings);
   return copy;
 }
 
@@ -513,9 +527,9 @@ export function resourceDependencies(config: unknown): string[] {
         if (ext) files.add(ext[1]);
       }
     } else if (jsonArray(v)) v.forEach((x) => visit(x, key, true));
-    else if (v && typeof v === 'object')
+    else if (jsonRecord(v))
       Object.entries(v).forEach(([k, x]) => {
-        const object = v as Record<string, unknown>;
+        const object = v;
         if (k === 'source' && object.sourceIP != null) return;
         if (
           k === 'expectIPs' &&

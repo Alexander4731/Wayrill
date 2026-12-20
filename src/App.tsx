@@ -649,11 +649,11 @@ function GraphEditor({ layer, simulation }: AppProps) {
       notify(`Added ${chosen.name}.`);
       return Promise.resolve();
     }
+    const desiredState = runtime.snapshot?.recovery?.desiredState;
     if (
       !runtime.connected ||
-      (runtime.snapshot?.core.state !== 'running' &&
-        runtime.snapshot?.recovery?.desiredState !== 'running') ||
-      runtime.snapshot?.recovery?.desiredState === 'stopped'
+      (runtime.snapshot?.core.state !== 'running' && desiredState !== 'running') ||
+      desiredState === 'stopped'
     ) {
       notify(`Replaced outbound with ${chosen.name}.`);
       return Promise.resolve();
@@ -719,15 +719,16 @@ function GraphEditor({ layer, simulation }: AppProps) {
     editor.selectNode(nodeId);
     setInspectorVisible(true);
     requestAnimationFrame(() => {
-      const input = document.getElementById('node-label') as HTMLInputElement | null;
+      const input = document.getElementById('node-label');
+      if (!(input instanceof HTMLInputElement)) return;
       if (rename) {
-        input?.focus();
-        input?.select();
+        input.focus();
+        input.select();
       } else {
         const field = document.querySelector<HTMLElement>(
           '.inspector [id^="setting-"]:is(input,select,textarea)',
         );
-        (field ?? input)?.focus();
+        (field ?? input).focus();
       }
     });
   };
@@ -853,7 +854,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
     setConnectionRequest(request);
   };
   const newConnection = () => {
-    const node = editor.selectedNodes[0];
+    const node = editor.selectedNodes.at(0);
     openConnection(
       node && getOutputPorts(node.data.kind, node.data).length ? { sourceId: node.id } : {},
     );
@@ -998,7 +999,8 @@ function GraphEditor({ layer, simulation }: AppProps) {
         document.querySelector('dialog[open]')
       )
         return;
-      const target = event.target as HTMLElement;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
       const typing = target.closest('input,textarea,select,[contenteditable="true"]');
       const key = event.key.toLowerCase();
       const control = event.ctrlKey || event.metaKey;
@@ -1796,7 +1798,8 @@ function GraphEditor({ layer, simulation }: AppProps) {
                               !(event.shiftKey && event.key === 'F10')
                             )
                               return;
-                            const target = event.target as HTMLElement;
+                            const target = event.target;
+                            if (!(target instanceof Element)) return;
                             if (
                               target.closest(
                                 'input,textarea,select,button,[contenteditable="true"]',
@@ -1841,7 +1844,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
                                     <span>
                                       {sharing.error
                                         ? `Windows sharing: ${sharing.error}`
-                                        : sharing.value?.pair && !sharing.value.recoveryPending
+                                        : sharing.value.pair && !sharing.value.recoveryPending
                                           ? `Windows Internet sharing: ${sharing.value.pair.public.name} → ${sharing.value.pair.private.name}`
                                           : 'Windows sharing needs recovery'}
                                     </span>
@@ -1856,7 +1859,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
                                         else setIcsSetupOpen(true);
                                       }}
                                     >
-                                      {sharing.value?.recoveryPending
+                                      {sharing.value.recoveryPending
                                         ? 'Review sharing'
                                         : sharingAction(editor.graph)}
                                     </button>
@@ -1902,9 +1905,10 @@ function GraphEditor({ layer, simulation }: AppProps) {
                                     }}
                                     onNodeContextMenu={(event, node) => {
                                       event.preventDefault();
-                                      const opener = (
-                                        event.target as HTMLElement
-                                      ).closest<HTMLElement>('.react-flow__node');
+                                      const opener =
+                                        event.target instanceof Element
+                                          ? event.target.closest<HTMLElement>('.react-flow__node')
+                                          : null;
                                       if (opener)
                                         openNodeContext(
                                           node.id,
@@ -2399,7 +2403,7 @@ function GraphEditor({ layer, simulation }: AppProps) {
                           onClose={() => setLogsOpen(false)}
                           maskAddress={String(
                             effectiveDefaults(editor.graph.defaults ?? factoryDefaults())
-                              .maskAddress ?? '',
+                              .maskAddress,
                           )}
                         />
                       )}

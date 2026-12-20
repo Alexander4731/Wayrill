@@ -12,7 +12,10 @@ const preferenceFrom = (value: string | null): ThemePreference =>
 
 /** Appearance is a local preference, independent of protected routing data. */
 export function createThemeController(target: Window, document: Document) {
-  const media = target.matchMedia?.('(prefers-color-scheme: dark)');
+  const media =
+    typeof target.matchMedia === 'function'
+      ? target.matchMedia('(prefers-color-scheme: dark)')
+      : undefined;
   let preference: ThemePreference = 'system',
     persistenceError = '';
   try {
@@ -21,17 +24,19 @@ export function createThemeController(target: Window, document: Document) {
     persistenceError =
       'The saved theme could not be read. You can still choose a theme for this session.';
   }
-  let snapshot: ThemeSnapshot;
+  const resolveTheme = (): ResolvedTheme =>
+    preference === 'system' ? (media?.matches ? 'dark' : 'light') : preference;
+  let snapshot: ThemeSnapshot = { preference, resolved: resolveTheme(), persistenceError };
   const listeners = new Set<() => void>();
   const apply = () => {
-    const resolved = preference === 'system' ? (media?.matches ? 'dark' : 'light') : preference;
+    const resolved = resolveTheme();
     document.documentElement.dataset.theme = resolved;
     document.documentElement.style.colorScheme = resolved;
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute('content', themeBackgrounds[resolved]);
     if (
-      snapshot?.preference === preference &&
+      snapshot.preference === preference &&
       snapshot.resolved === resolved &&
       snapshot.persistenceError === persistenceError
     )

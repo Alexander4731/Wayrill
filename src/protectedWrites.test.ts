@@ -158,3 +158,30 @@ it('resumes the same Stash commit after an interruption before the draft is save
   expect(committed).toBe(1);
   expect(files.has('restore')).toBe(false);
 });
+
+it('discards a rejected restore on startup without overwriting the working graph', async () => {
+  mock.checkpoint = true;
+  const files = new Map([
+    ['workspace', 'working graph'],
+    ['restore', JSON.stringify({ id: 'a'.repeat(32), workspace: true, stash: true })],
+    ['restore-workspace', 'staged graph'],
+    ['restore-base', 'original stash'],
+    ['restore-stash', 'invalid stash'],
+  ]);
+  mock.invoke.mockImplementation(async (name, args) => {
+    if (name === 'protected_read') return files.get(args.key) ?? null;
+    if (name === 'protected_finish_restore') {
+      files.delete('restore');
+      return;
+    }
+    throw new Error('Unexpected write during recovery');
+  });
+  mock.restore.mockImplementation(async (_id, _base, _text, reject) => {
+    await reject();
+    throw new Error('Rejected stash');
+  });
+  const { takeBackupRecoveryNotice } = await import('./protectedStorage');
+  await expect(protectedRead('workspace')).resolves.toBe('working graph');
+  expect(files.has('restore')).toBe(false);
+  expect(takeBackupRecoveryNotice()).toContain('Rejected stash');
+});

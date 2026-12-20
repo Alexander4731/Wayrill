@@ -1,5 +1,5 @@
 export { effectiveRoutingFields, projectNativeRule } from '@wayrill/core/routingFields';
-import { jsonText, jsonArray, parseJson } from './xrayJson';
+import { oneOf, stringArray, jsonArray, parseJson } from './xrayJson';
 import { portRangeProblem } from './portRanges';
 import {
   parseApplicationSelectors,
@@ -9,7 +9,7 @@ import {
 import { LIMITS } from '../limits';
 import { ipProblem, domainProblem } from './addressValidation';
 export { ipProblem, domainProblem } from './addressValidation';
-import { parseNativeProjection } from './xrayProjection';
+import { validateNativeProjection } from '@wayrill/core/nativeProjection';
 import type {
   NativeProjection,
   Diagnostic,
@@ -117,29 +117,6 @@ export function routingListEntries(value: string, key: string) {
     })
     .filter(Boolean);
 }
-export function normalizeRuleLists(rule: TableRule): TableRule {
-  return {
-    ...rule,
-    conditions: Object.fromEntries(
-      Object.entries(rule.conditions).map(([key, value]) => [
-        key,
-        routingConditionFields.find((f) => f.key === key)?.list
-          ? value
-              .split(/\r?\n/)
-              .map((line) =>
-                line.trim().startsWith('#')
-                  ? line
-                  : line
-                      .trim()
-                      .replace(/^,+|,+$/g, '')
-                      .trim(),
-              )
-              .join('\n')
-          : value,
-      ]),
-    ),
-  };
-}
 export const ruleTableDefinitions: NodeDefinition[] = [
   {
     kind: 'routing-filter',
@@ -193,13 +170,23 @@ export function readRuleTable(settings: Record<string, SettingValue>): RuleTable
   )
     throw new Error(`Use 1–128 outputs and at most ${LIMITS.maxRoutingRules} rules.`);
   const ids = new Set<string>();
-  for (const output of outputs) {
+  const named = outputs.map((output) => {
     if (!record(output) || !id(output.id) || ids.has(output.id) || !text(output.name, 64))
       throw new Error('Invalid or duplicate output.');
     ids.add(output.id);
-  }
+    return { ...output, id: output.id, name: output.name };
+  });
   if (!ids.has(String(settings.defaultOutput)))
     throw new Error('Choose an existing default output.');
+  validateRules(rules, ids);
+  return {
+    outputs: named,
+    rules,
+    defaultOutput: String(settings.defaultOutput),
+  };
+}
+
+function validateRules(rules: unknown[], ids: ReadonlySet<string>): asserts rules is TableRule[] {
   const ruleIds = new Set<string>();
   for (const rule of rules) {
     if (
@@ -213,22 +200,18 @@ export function readRuleTable(settings: Record<string, SettingValue>): RuleTable
     )
       throw new Error('Invalid or duplicate rule.');
     ruleIds.add(rule.id);
-    if (rule.targetMatch !== undefined && !['any', 'all'].includes(jsonText(rule.targetMatch)))
+    if (rule.targetMatch !== undefined && !oneOf(['any', 'all'], rule.targetMatch))
       throw new Error('Invalid destination matching mode.');
     if (rule.applications !== undefined) parseApplicationSelectors(rule.applications);
-    if (rule.native !== undefined) parseNativeProjection(rule.native);
+    if (rule.native !== undefined) validateNativeProjection(rule.native);
     if (typeof rule.matchAll !== 'boolean') throw new Error('Invalid match-all setting.');
     for (const [key, value] of Object.entries(rule.conditions))
       if (!routingConditionFields.some((field) => field.key === key) || !text(value, 16384))
         throw new Error('Invalid rule condition.');
     if (!ids.has(rule.output)) throw new Error('A rule refers to a missing output.');
   }
-  return {
-    outputs: outputs as NamedOutput[],
-    rules: rules as TableRule[],
-    defaultOutput: String(settings.defaultOutput),
-  };
 }
+
 export function tableSettings(table: RuleTable): Record<string, SettingValue> {
   return {
     outputs: JSON.stringify(table.outputs),
@@ -338,27 +321,6 @@ export function routingRuleFields(rule: TableRule): Record<string, unknown> {
   }
   return fields;
 }
-// A readable view of this node's rules. Runtime compilation also resolves connected paths.
-export function ruleTablePlan(data: RuleNodeData) {
-  const table = readRuleTable(data.settings);
-  return {
-    type: 'wayrill.routing-plan',
-    order: 'first-enabled-match',
-    outputs: table.outputs,
-    rules: table.rules
-      .filter((rule) => rule.enabled)
-      .map((rule) => ({
-        name: rule.name,
-        match:
-          routingRuleVariants(rule).length === 1
-            ? routingRuleVariants(rule)[0]
-            : { any: routingRuleVariants(rule) },
-        ...(rule.applications?.length ? { applications: rule.applications } : {}),
-        output: rule.output,
-      })),
-    fallback: { output: table.defaultOutput },
-  };
-}
 
 /** Internal AND marker survives flattening, then becomes authenticated process metadata. */
 export function captureRuleFields(rule: TableRule, captured = false): Record<string, unknown> {
@@ -374,7 +336,7 @@ export function captureRuleFields(rule: TableRule, captured = false): Record<str
   if (captured && jsonArray(fields.process)) {
     const rows = nativeProcessSelectors(fields.process.map(String));
     fields._wayrillApplications = [
-      ...((fields._wayrillApplications as string[]) ?? []),
+      ...(stringArray(fields._wayrillApplications) ? fields._wayrillApplications : []),
       JSON.stringify(rows),
     ];
     delete fields.process;
@@ -382,11 +344,7 @@ export function captureRuleFields(rule: TableRule, captured = false): Record<str
   return fields;
 }
 
-/** Lower the editor's alternatives to core AND predicates, without changing rule precedence. */
-export function routingRuleVariants(rule: TableRule): Record<string, unknown>[] {
-  return fieldVariants(rule, routingRuleFields(rule));
-}
-
+/** Lower alternatives to Xray's AND predicates while retaining first-match order. */
 function fieldVariants(
   rule: TableRule,
   fields: Record<string, unknown>,

@@ -20,7 +20,6 @@ import {
 } from './trafficRuleImport';
 import { bindOutputs, type PresetBindings, type PresetMode } from './routingPresets';
 import type { RuleEdits, SourceRule, SourceRow, RuleSource } from './ruleSourceModel';
-import type { RuleNodeData } from './types';
 import { LIMITS, CONFIG_LIMIT_LABEL } from '../limits';
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -34,7 +33,7 @@ export function ruleApplications(rule: Pick<SourceRule, 'conditions' | 'applicat
   const rows = new Map<string, RuleApplication>();
   for (const row of [
     ...(rule.applications ?? []),
-    ...nativeProcessSelectors(routingListEntries(rule.conditions.process ?? '', 'process')),
+    ...nativeProcessSelectors(routingListEntries(rule.conditions.process, 'process')),
   ]) {
     const key = applicationIdentity(row);
     if (!rows.get(key)?.enabled) rows.set(key, row);
@@ -44,7 +43,7 @@ export function ruleApplications(rule: Pick<SourceRule, 'conditions' | 'applicat
 export function deduplicateRule(rule: TableRule): TableRule {
   const conditions = { ...rule.conditions };
   for (const key of ['domain', 'ip'])
-    if (conditions[key] !== undefined) conditions[key] = entries(conditions[key], key).join('\n');
+    if (Object.hasOwn(conditions, key)) conditions[key] = entries(conditions[key], key).join('\n');
   if (rule.source) delete conditions.process;
   return {
     ...rule,
@@ -55,7 +54,7 @@ export function deduplicateRule(rule: TableRule): TableRule {
 function plain(rule: SourceRule): SourceRule {
   const conditions = { ...rule.conditions };
   for (const key of ['domain', 'ip'])
-    if (conditions[key] !== undefined) conditions[key] = entries(conditions[key], key).join('\n');
+    if (Object.hasOwn(conditions, key)) conditions[key] = entries(conditions[key], key).join('\n');
   delete conditions.process;
   return {
     name: rule.name,
@@ -222,7 +221,7 @@ function validate(table: RuleTable) {
   const errors = ruleTableProblems({
     kind: 'routing-filter',
     settings: tableSettings(table),
-  } as RuleNodeData).filter((issue) => issue.severity === 'error');
+  }).filter((issue) => issue.severity === 'error');
   if (errors.length) throw new Error(errors[0].message);
   return table;
 }

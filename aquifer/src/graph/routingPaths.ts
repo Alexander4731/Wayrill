@@ -2,10 +2,8 @@ import {
   intersectPredicates as intersect,
   routingPredicateKeys as predicates,
 } from '@wayrill/core/routingPredicates';
-import { setRoutingTrace, type RoutingHop } from './routingTrace';
 import { LIMITS } from '../limits';
-import { readRuleTable, routingRuleVariants, type TableRule } from './rules';
-import { jsonArray } from './xrayJson';
+import { readRuleTable, type TableRule } from './rules';
 import type { GraphState, RuleNode } from './types';
 
 type Fields = Record<string, unknown>;
@@ -21,7 +19,7 @@ export class RoutingPathError extends Error {
 export const intersectPredicates = (a: Fields, b: Fields): Fields | null =>
   intersect(a, b, LIMITS.maxPredicateTerms);
 
-export function routingPaths(graph: GraphState, initialRules = 0) {
+export function routingPaths(graph: GraphState) {
   const byId = new Map(graph.nodes.map((n) => [n.id, n])),
     edges = new Map<string, string[]>();
   for (const edge of graph.edges) {
@@ -41,55 +39,39 @@ export function routingPaths(graph: GraphState, initialRules = 0) {
   // One compiler invocation can enter the same filter through many branches.
   const tables = new Map<RuleNode, ReturnType<typeof readRuleTable>>();
   let visits = 0,
-    emitted = initialRules;
+    emitted = 0;
   const warnings: string[] = [];
-  let defaultTrace: RoutingHop[] | undefined;
   function expand(
     start: RuleNode,
     scope: Fields,
     options: {
       terminal: (node: RuleNode) => Fields;
-      project?: (node: RuleNode, row: TableRule) => Fields | Fields[];
+      project: (node: RuleNode, row: TableRule) => Fields[];
       rootFallback?: boolean;
       implicitFallbackId?: string;
       defaultType?: boolean;
-      onRule?: (node: RuleNode, row: TableRule, fields: Fields) => void;
     },
   ): Fields[] {
     const rules: Fields[] = [],
       active = new Set<string>();
-    const visit = (
-      node: RuleNode,
-      guard: Fields,
-      root = false,
-      entering = 'inbound scope',
-      trail: RoutingHop[] = [],
-    ) => {
+    const visit = (node: RuleNode, guard: Fields, root = false, entering = 'inbound scope') => {
       if (++visits > LIMITS.maxPathVisits)
         throw new RoutingPathError(
           node.id,
           `${node.data.label}: routing path expansion exceeds ${LIMITS.maxPathVisits} steps. Reduce repeated branches.`,
         );
       if (node.data.kind !== 'routing-filter') {
-        if (node.id === options.implicitFallbackId && !Object.keys(guard).length) {
-          defaultTrace = trail;
-          return;
-        }
+        if (node.id === options.implicitFallbackId && !Object.keys(guard).length) return;
         if (++emitted > LIMITS.maxRoutingRules)
           throw new RoutingPathError(
             node.id,
             `${node.data.label}: expanded routing exceeds ${LIMITS.maxRoutingRules} rules.`,
           );
-        rules.push(
-          setRoutingTrace(
-            {
-              ...(options.defaultType === false ? {} : { type: 'field' }),
-              ...guard,
-              ...options.terminal(node),
-            },
-            trail,
-          ),
-        );
+        rules.push({
+          ...(options.defaultType === false ? {} : { type: 'field' }),
+          ...guard,
+          ...options.terminal(node),
+        });
         return;
       }
       if (active.has(node.id))
@@ -103,8 +85,7 @@ export function routingPaths(graph: GraphState, initialRules = 0) {
       let matchedAll = false;
       for (const row of table.rules) {
         if (!row.enabled) continue;
-        const projection = options.project?.(node, row) ?? routingRuleVariants(row);
-        const variants = jsonArray(projection) ? projection : [projection];
+        const variants = options.project(node, row);
         if (!variants.length) continue;
         const child = connected(node, row.output);
         for (const projected of variants) {
@@ -129,16 +110,12 @@ export function routingPaths(graph: GraphState, initialRules = 0) {
           } catch (e) {
             throw new RoutingPathError(
               node.id,
-              `${node.data.label}: ${row.name} cannot combine its predicate with the path from ${entering} (${(e as Error).message}). Use different fields, identical opaque predicates, or compatible full/domain names and literal IP ranges.`,
+              `${node.data.label}: ${row.name} cannot combine its predicate with the path from ${entering} (${e instanceof Error ? e.message : String(e)}). Use different fields, identical opaque predicates, or compatible full/domain names and literal IP ranges.`,
             );
           }
           if (intersection) {
-            options.onRule?.(node, row, fields);
             const output = table.outputs.find((o) => o.id === row.output)?.name ?? row.output;
-            visit(child, intersection, false, `${node.data.label} / ${row.name} → ${output}`, [
-              ...trail,
-              { filterId: node.id, ruleId: row.id, rule: row.name, outputId: row.output, output },
-            ]);
+            visit(child, intersection, false, `${node.data.label} / ${row.name} → ${output}`);
           } else
             warnings.push(
               `${node.data.label}: ${row.name} cannot match the path from ${entering} (${JSON.stringify(guard)}); its predicates are disjoint. Other entering paths may still match.`,
@@ -155,30 +132,11 @@ export function routingPaths(graph: GraphState, initialRules = 0) {
           guard,
           false,
           `${node.data.label} / Unmatched traffic`,
-          [
-            ...trail,
-            {
-              filterId: node.id,
-              ruleId: null,
-              rule: 'Unmatched traffic',
-              outputId: table.defaultOutput,
-              output:
-                table.outputs.find((o) => o.id === table.defaultOutput)?.name ??
-                table.defaultOutput,
-            },
-          ],
         );
       active.delete(node.id);
     };
     visit(start, scope, true);
     return rules;
   }
-  return {
-    connected,
-    expand,
-    warnings,
-    get defaultTrace() {
-      return defaultTrace;
-    },
-  };
+  return { connected, expand, warnings };
 }

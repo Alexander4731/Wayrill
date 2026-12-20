@@ -5,9 +5,17 @@ import shared from './oxlint.shared.ts';
 
 type RuleSet = NonNullable<OxlintConfig['rules']>;
 
-const { version: reactVersion } = JSON.parse(
+const reactPackage: unknown = JSON.parse(
   readFileSync(new URL('./node_modules/react/package.json', import.meta.url), 'utf8'),
-) as { version: string };
+);
+if (
+  !reactPackage ||
+  typeof reactPackage !== 'object' ||
+  !('version' in reactPackage) ||
+  typeof reactPackage.version !== 'string'
+)
+  throw new Error('Missing installed React version.');
+const reactVersion = reactPackage.version;
 const errors = (names: readonly string[]) =>
   Object.fromEntries(names.map((name) => [name, 'error' as const]));
 

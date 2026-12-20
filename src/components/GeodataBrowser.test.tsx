@@ -40,7 +40,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.getAttribute('aria-label') === name || b.textContent?.trim() === name,
+    (b) => b.getAttribute('aria-label') === name || b.textContent.trim() === name,
   )!;
 it.each(['groups', 'entries'] as const)(
   'recovers the %s page when a resource update removes its results',

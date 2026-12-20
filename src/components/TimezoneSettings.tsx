@@ -1,3 +1,4 @@
+import { hasKey } from '@wayrill/core/xrayJson';
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
@@ -124,17 +125,18 @@ export default function TimezoneSettings({ onClose }: { onClose: () => void }) {
   const loadChoices = (selected?: Selection, query = '', groupId = '', delay = 0) => {
     window.clearTimeout(searchTimer.current);
     const token = ++choiceToken.current;
+    const isCurrent = () => alive.current && token === choiceToken.current;
     setSearching(true);
     setError('');
     const read = async () => {
-      if (!alive.current || token !== choiceToken.current) return;
+      if (!isCurrent()) return;
       try {
         const page = await serviceCall<ChoicePage>('subscriptions.timezoneChoices', {
           query,
           ...(groupId ? { groupId } : {}),
           ...(selected ? { selected } : {}),
         });
-        if (!alive.current || token !== choiceToken.current) return;
+        if (!isCurrent()) return;
         setChoices(page);
         setGroup(page.groupId ?? '');
         setSelection(
@@ -147,12 +149,12 @@ export default function TimezoneSettings({ onClose }: { onClose: () => void }) {
             : undefined,
         );
       } catch (reason) {
-        if (alive.current && token === choiceToken.current) {
+        if (isCurrent()) {
           setChoices(undefined);
           setError(errorText(reason));
         }
       } finally {
-        if (alive.current && token === choiceToken.current) setSearching(false);
+        if (isCurrent()) setSearching(false);
       }
     };
     if (delay) searchTimer.current = window.setTimeout(() => void read(), delay);
@@ -180,7 +182,7 @@ export default function TimezoneSettings({ onClose }: { onClose: () => void }) {
           }>('outbounds.testGet', { job: started.job });
           if (!current.busy) {
             completed = true;
-            const result = current.results[0];
+            const result = current.results.at(0);
             if (!result?.timezone || !result.ip)
               throw new Error(result?.error || 'Cannot determine the outbound’s exit timezone.');
             probeJob = started.job;
@@ -462,7 +464,8 @@ export default function TimezoneSettings({ onClose }: { onClose: () => void }) {
                         value={mode}
                         disabled={busy}
                         onChange={(event) => {
-                          const value = event.target.value as Policy['mode'];
+                          const value = event.target.value;
+                          if (!hasKey(modes, value)) return;
                           setMode(value);
                           setError('');
                           if (value !== 'custom') ++choiceToken.current;
@@ -554,7 +557,7 @@ export default function TimezoneSettings({ onClose }: { onClose: () => void }) {
                               </option>
                             ))}
                             {retainedChoice &&
-                              !choices?.items.some(
+                              !choices.items.some(
                                 (item) => choiceKey(item) === choiceKey(retainedChoice),
                               ) && (
                                 <option value={choiceKey(retainedChoice)} disabled>

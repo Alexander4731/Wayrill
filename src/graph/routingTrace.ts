@@ -1,3 +1,4 @@
+import { recordArray } from './xrayJson';
 /** Display names and editor IDs stay outside the configuration. */
 export type RoutingHop = {
   filterId: string;
@@ -34,10 +35,10 @@ export function copyRoutingTrace<T extends object>(from: object, to: T): T {
 export function markIPFallbacks(routing: Record<string, unknown>) {
   if (
     String(routing.domainStrategy).toLowerCase() !== 'ipifnonmatch' ||
-    !Array.isArray(routing.rules)
+    !recordArray(routing.rules)
   )
     return;
-  const rules = routing.rules as Record<string, unknown>[];
+  const rules = routing.rules;
   const ipInputs = new Set<RoutingInput | undefined>();
   const fallbackInputs = new Set<RoutingInput | undefined>();
   for (const rule of rules) {

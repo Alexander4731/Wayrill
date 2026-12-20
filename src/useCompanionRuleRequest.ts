@@ -1,3 +1,4 @@
+import { effectLifetime } from './effectLifetime';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { desktopServiceAvailable } from './serviceClient';
@@ -14,14 +15,15 @@ export default function useCompanionRuleRequest(ready: boolean) {
   const wake = useRef(() => {});
   useEffect(() => {
     if (!desktopServiceAvailable()) return;
-    let active = true,
-      busy = false,
+    const lifetime = effectLifetime();
+    const canOpen = () => enabled.current && !current.current;
+    let busy = false,
       again = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribe: (() => void) | undefined;
     const read = async () => {
       again = true;
-      if (!active || busy || !enabled.current || current.current) return;
+      if (!lifetime.active() || busy || !canOpen()) return;
       clearTimeout(timer);
       // Preserve any open editor and its unsaved draft. Only an incoming intent
       // waits here; an idle desktop does not poll the native command.
@@ -35,25 +37,26 @@ export default function useCompanionRuleRequest(ready: boolean) {
         // Peek until the dialog is dismissed: remounting the renderer must not
         // consume a request whose asynchronous response it can no longer show.
         const next = await invoke<CompanionRuleRequest | null>('companion_rule_request');
-        if (active && next) {
+        if (lifetime.active() && next) {
           // A different editor or activation can begin while the native call waits.
-          if (!enabled.current || document.querySelector('dialog[open]')) again = true;
+          if (!canOpen() || document.querySelector('dialog[open]')) again = true;
           else {
             current.current = next;
             setRequest(next);
           }
         }
       } catch (failure) {
-        if (active) setError(failure instanceof Error ? failure.message : String(failure));
+        if (lifetime.active())
+          setError(failure instanceof Error ? failure.message : String(failure));
       } finally {
         busy = false;
-        if (active && again) void read();
+        if (lifetime.active() && again) void read();
       }
     };
     wake.current = () => void read();
     void listen('wayrill-companion-request', () => void read())
       .then((remove) => {
-        if (!active) {
+        if (!lifetime.active()) {
           remove();
           return;
         }
@@ -61,10 +64,10 @@ export default function useCompanionRuleRequest(ready: boolean) {
         void read();
       })
       .catch((failure: unknown) => {
-        if (active) setError(String(failure));
+        if (lifetime.active()) setError(String(failure));
       });
     return () => {
-      active = false;
+      lifetime.dispose();
       clearTimeout(timer);
       unsubscribe?.();
       wake.current = () => {};

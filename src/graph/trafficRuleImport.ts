@@ -1,6 +1,6 @@
 import { boundedText } from '../text';
 import { LIMITS } from '../limits';
-import { parseXrayJson, jsonRecord, jsonText, jsonArray } from './xrayJson';
+import { oneOf, stringArray, parseXrayJson, jsonRecord, jsonText, jsonArray } from './xrayJson';
 import { parseApplicationSelectors, type ApplicationSelector } from './applications';
 import { readWayrillRules, trafficRulesFormat } from './trafficRuleExport';
 import { remapSourceOutputs as remapTrafficSource } from './ruleSourceRemap';
@@ -66,9 +66,9 @@ function boolean(value: unknown, fallback: boolean, label: string): boolean {
 }
 function strings(value: unknown, label: string): string[] {
   if (value == null) return [];
-  if (!jsonArray(value) || value.some((v) => typeof v !== 'string' || /[\r\n\0]/.test(v)))
+  if (!stringArray(value) || value.some((v) => /[\r\n\0]/.test(v)))
     throw new Error(`${label} must be an array of single-line strings.`);
-  return value as string[];
+  return value;
 }
 function text(value: unknown, label: string): string {
   if (value == null) return '';
@@ -115,8 +115,8 @@ function blockFields(raw: unknown, label: string) {
       key = selectors[selector];
     if (seen.has(selector)) throw new Error(`${label}: duplicate ${key} filter.`);
     seen.add(selector);
-    if (['process', 'windowsApp', 'service'].includes(key)) {
-      const kind = key === 'windowsApp' ? 'package' : (key as 'process' | 'service');
+    if (oneOf(['process', 'windowsApp', 'service'], key)) {
+      const kind = key === 'windowsApp' ? 'package' : key;
       const rows =
         filter.applications == null
           ? strings(filter.values, `${label} ${key}`).map((value) => ({ value }))
@@ -142,10 +142,7 @@ function blockFields(raw: unknown, label: string) {
         applications.push({
           kind,
           value,
-          mode:
-            kind === 'process'
-              ? (['path', 'folder', 'name'][mode] as ApplicationSelector['mode'])
-              : 'name',
+          mode: kind === 'process' ? (['path', 'folder', 'name'] as const)[mode] : 'name',
           enabled: boolean(row.enabled, true, label),
           children: boolean(row.includeChildren, false, label),
         });
@@ -311,12 +308,11 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
       throw new Error(`${label}: a condition exceeds 16,384 characters.`);
     const active = Object.entries(conditions).filter(([, v]) => v.trim());
     if (result.unversioned === 'simple') {
-      const categories = [
-        conditions.domain?.trim(),
-        conditions.ip?.trim(),
-        conditions.process?.trim() || applications?.some((app) => app.enabled),
-      ];
-      if (categories.filter(Boolean).length > 1) result.unversioned = 'combined';
+      const categories = new Set(
+        active.map(([key]) => key).filter((key) => ['domain', 'ip', 'process'].includes(key)),
+      );
+      if (applications?.some((app) => app.enabled)) categories.add('process');
+      if (categories.size > 1) result.unversioned = 'combined';
     }
     const matchAll =
       !applications?.length &&
@@ -376,7 +372,7 @@ export function parseTrafficRules(textValue: string): ImportedTrafficRules {
   const issues = ruleTableProblems({
     kind: 'routing-filter',
     settings: tableSettings(preview),
-  } as Parameters<typeof ruleTableProblems>[0]).filter((i) => i.severity === 'error');
+  }).filter((i) => i.severity === 'error');
   // Display names can coincide across destination namespaces; binding creates unique output names.
   const problem = issues.find((i) => !i.outputId);
   if (problem) throw new Error(problem.message);

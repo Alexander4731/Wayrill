@@ -15,7 +15,7 @@ function compact(points: Point[]) {
   const result: Point[] = [];
   for (const p of points) {
     if (result.length && samePoint(p, result[result.length - 1])) continue;
-    const a = result[result.length - 2],
+    const a = result.at(-2),
       b = result[result.length - 1];
     if (
       a &&
@@ -41,7 +41,7 @@ function valid(points: Point[], edge: EdgeGeometry) {
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1],
       b = points[i],
-      c = points[i + 1];
+      c = points.at(i + 1);
     if (a.x !== b.x && a.y !== b.y) return false;
     if (
       c &&

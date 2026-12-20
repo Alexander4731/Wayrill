@@ -1,6 +1,6 @@
 import type { Viewport, XYPosition } from '@xyflow/react';
 import { parseGraph, toDocument } from './graph/model';
-import { jsonEqual, jsonRecord, parseXrayJson } from './graph/xrayJson';
+import { stringArray, jsonEqual, jsonRecord, parseXrayJson } from './graph/xrayJson';
 import { compileRemote } from './remoteExport';
 import { remoteView, type RemoteView } from './remoteModel';
 import { emptyLibrary, parseUserLibrary, type UserWorkspace } from './users/model';
@@ -85,13 +85,13 @@ export function restoreRemoteDocument(source: string, text: string) {
     typeof v.y === 'number' &&
     Number.isFinite(v.y) &&
     Math.abs(v.y) <= 1e7;
+  const validPositions = (data: unknown): data is Record<string, XYPosition> =>
+    jsonRecord(data) && Object.keys(data).length <= 1500 && Object.values(data).every(point);
   if (
-    !jsonRecord(positions) ||
-    Object.keys(positions).length > 1500 ||
-    Object.values(positions).some((v) => !point(v)) ||
-    !Array.isArray(raw.layout.shown) ||
+    !validPositions(positions) ||
+    !stringArray(raw.layout.shown) ||
     raw.layout.shown.length > 1500 ||
-    raw.layout.shown.some((v) => typeof v !== 'string' || v.length > 128)
+    raw.layout.shown.some((v) => v.length > 128)
   )
     throw new Error('Invalid saved graph layout.');
   const viewport = raw.layout.viewport;
@@ -106,9 +106,11 @@ export function restoreRemoteDocument(source: string, text: string) {
   )
     throw new Error('Invalid saved graph viewport.');
   const layout: RemoteLayout = {
-    positions: positions as Record<string, XYPosition>,
-    shown: raw.layout.shown as string[],
-    ...(viewport ? { viewport: viewport as Viewport } : {}),
+    positions,
+    shown: raw.layout.shown,
+    ...(viewport && typeof zoom === 'number'
+      ? { viewport: { x: viewport.x, y: viewport.y, zoom } }
+      : {}),
   };
   return { view, users, layout, ...(forwarding ? { forwarding } : {}) };
 }

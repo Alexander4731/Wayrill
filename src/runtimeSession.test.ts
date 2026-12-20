@@ -126,6 +126,21 @@ describe('runtime synchronization', () => {
     expect(onRuntime).not.toHaveBeenCalled();
   });
 
+  it('honors a refresh queued by a subscriber as the previous reply settles', async () => {
+    const { session, set } = service();
+    const next = deferred<void>();
+    const unsubscribe = session.subscribe(() => {
+      unsubscribe();
+      queueMicrotask(() => {
+        set(snapshot(2, 'running'));
+        void session.refresh().then(next.resolve, next.reject);
+      });
+    });
+    await session.refresh();
+    await next.promise;
+    expect(session.getSnapshot().savedRevision).toBe(2);
+  });
+
   it('keeps a newer live snapshot when an older status reply finishes afterward', async () => {
     const env = service(),
       old = deferred<ServiceView>();
@@ -250,6 +265,30 @@ describe('runtime synchronization', () => {
       snapshot: { instanceId: 'service-b' },
     });
     expect(env.request.mock.calls.filter(([method]) => method === 'service.sync')).toHaveLength(3);
+  });
+  it('keeps the last valid subscription status across malformed progress and accepts the next update', async () => {
+    const env = service();
+    await env.session.refresh();
+    const event = {
+      type: 'event' as const,
+      apiVersion: 1,
+      instanceId: 'service-a',
+      timestampMs: 1,
+      kind: 'subscriptions.progress',
+    };
+    env.session.message({
+      ...event,
+      sequence: 1,
+      payload: { ...subscriptions, busy: true, statuses: { group: null } },
+    });
+    expect(env.session.getSnapshot().subscriptions).toEqual(subscriptions);
+    const next = {
+      ...subscriptions,
+      busy: true,
+      statuses: { group: { state: 'testing', message: 'Checking servers' } },
+    };
+    env.session.message({ ...event, sequence: 2, payload: next });
+    expect(env.session.getSnapshot().subscriptions).toEqual(next);
   });
   it('does not overwrite newer subscription progress with an in-flight refresh', async () => {
     const env = service(),

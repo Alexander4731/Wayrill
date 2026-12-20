@@ -1,6 +1,6 @@
 import { endpointDisplayName, type DisplayNames } from './graph/displayNames';
 import type { TrafficEndpoint, TrafficSort, TrafficSortColumn } from './traffic';
-import { jsonRecord, parseJson } from './graph/xrayJson';
+import { oneOf, jsonRecord, parseJson } from './graph/xrayJson';
 
 export const defaultTrafficSort: TrafficSort = { column: 'name', direction: 'asc' };
 
@@ -58,19 +58,18 @@ export function sortTrafficEndpoints(
 
 export const TRAFFIC_SORTING_KEY = 'wayrill.traffic.sorting';
 export type TrafficSortPreferences = Record<'inbound' | 'outbound', TrafficSort>;
-const columns = new Set<TrafficSortColumn>([
+const columns = [
   'name',
   'uploadPerSecond',
   'downloadPerSecond',
   'uploadBytes',
   'downloadBytes',
-]);
+] as const satisfies readonly TrafficSortColumn[];
 function storedSort(value: unknown): TrafficSort {
   return jsonRecord(value) &&
-    typeof value.column === 'string' &&
-    columns.has(value.column as TrafficSortColumn) &&
+    oneOf(columns, value.column) &&
     (value.direction === 'asc' || value.direction === 'desc')
-    ? { column: value.column as TrafficSortColumn, direction: value.direction }
+    ? { column: value.column, direction: value.direction }
     : { ...defaultTrafficSort };
 }
 export function loadTrafficSortPreferences(storage?: Pick<Storage, 'getItem'>): {

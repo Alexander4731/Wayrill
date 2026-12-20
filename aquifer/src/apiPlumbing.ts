@@ -1,4 +1,4 @@
-import { jsonArray, jsonRecord } from './graph/xrayJson';
+import { requireRecord, jsonArray, jsonRecord } from './graph/xrayJson';
 import { get, objectAt, setProperty } from './nativeProperties';
 import type { RemoteView } from './remoteModel';
 
@@ -57,7 +57,7 @@ export function apiPlumbing(config: Settings) {
   });
   const listeners = [...inboundIndices].map((index) => ({
     index,
-    value: inbounds[index] as Settings,
+    value: requireRecord(inbounds[index]),
   }));
   return { tag, managedRules, inboundIndices, listeners };
 }

@@ -160,7 +160,7 @@ export default function ProxyChainEditor({
     };
   }, [draftGraph, draft]);
   const pending = checked?.draft !== draft || checked.graph !== draftGraph;
-  const problem = pending ? '' : (checked?.error ?? '');
+  const problem = pending ? '' : (checked.error ?? '');
   const initialChain = useRef(chain);
   const untouchedEmpty = chain === initialChain.current && chain.steps.length < 2;
   const tabs = useEditorTabs(
@@ -303,7 +303,7 @@ export default function ProxyChainEditor({
             <pre className="code-block" tabIndex={0}>
               {pending
                 ? 'Checking chain…'
-                : problem || JSON.stringify(checked?.result?.config, null, 2)}
+                : problem || JSON.stringify(checked.result?.config, null, 2)}
             </pre>
           </section>
         )}

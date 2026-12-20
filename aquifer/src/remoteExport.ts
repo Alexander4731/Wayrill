@@ -1,5 +1,5 @@
 import { compileXrayGraph } from './graph/xrayCompiler';
-import { jsonArray, jsonRecord, parseXrayJson } from './graph/xrayJson';
+import { requireRecord, jsonArray, jsonRecord, parseXrayJson } from './graph/xrayJson';
 import { fixXrayCapitalization } from './graph/xrayConfigNames';
 import { virtualDestinations } from './graph/virtualDestinations';
 import { outboundDependencyProblems } from './graph/protocols';
@@ -42,9 +42,6 @@ export function compileRemote(
   }
   return {
     ...result,
-    config: parseXrayJson(fixXrayCapitalization(JSON.stringify(result.config)).text) as Record<
-      string,
-      unknown
-    >,
+    config: requireRecord(parseXrayJson(fixXrayCapitalization(JSON.stringify(result.config)).text)),
   };
 }

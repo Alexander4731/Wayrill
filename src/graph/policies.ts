@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { jsonText, jsonArray, parseJson } from './xrayJson';
 import { copyOutboundBundle, ProfileDialerTags } from '@wayrill/core/outboundReferences';
 import { generatedTag, generatedTagPrefixes, observedTag, ensureNodeTags } from './tags';
@@ -341,23 +342,8 @@ export function policyProblems(data: RuleNodeData): Diagnostic[] {
           add('tolerance', 'Use a failure ratio from 0 to 1.');
         if (lines(s.baselines).some((v) => !(durationValue(v) > 0)))
           add('baselines', 'Baselines must be positive durations.');
-        if (s.costs) {
-          const weights: unknown = parseJson(String(s.costs));
-          if (
-            !jsonArray(weights) ||
-            weights.some(
-              (w) =>
-                !jsonRecord(w) ||
-                typeof w.match !== 'string' ||
-                !w.match ||
-                typeof w.regexp !== 'boolean' ||
-                typeof w.value !== 'number' ||
-                !Number.isFinite(w.value) ||
-                w.value < 0,
-            )
-          )
-            add('costs', 'Use an array of match, regexp and nonnegative numeric value fields.');
-        }
+        if (s.costs && !validWeights(parseJson(String(s.costs))))
+          add('costs', 'Use an array of match, regexp and nonnegative numeric value fields.');
       }
       extras(data, 'extra', ['tag', 'selector', 'strategy', 'fallbackTag']);
       extras(data, 'strategyExtra', ['costs', 'baselines', 'expected', 'maxRTT', 'tolerance']);
@@ -488,6 +474,23 @@ export interface PolicyCompilation {
   observation: Record<string, unknown>;
   warnings: string[];
 }
+function validWeights(
+  value: unknown,
+): value is { match: string; regexp: boolean; value: number }[] {
+  return (
+    jsonArray(value) &&
+    value.every(
+      (w) =>
+        jsonRecord(w) &&
+        typeof w.match === 'string' &&
+        w.match.length > 0 &&
+        typeof w.regexp === 'boolean' &&
+        typeof w.value === 'number' &&
+        Number.isFinite(w.value) &&
+        w.value >= 0,
+    )
+  );
+}
 export function compilePolicies(
   graph: GraphState,
   available: Record<string, unknown>[],
@@ -521,7 +524,7 @@ export function compilePolicies(
       throw new Error('Policy profile identity collision; the outbound set was not changed.');
     identities.set(node.id, identity);
     profileNodes.set(node.id, node);
-    originalTags.add(String(profile.settings.tag ?? ''), String(node.data.settings.tag));
+    originalTags.add(settingText(profile.settings, 'tag'), String(node.data.settings.tag));
   };
   for (const group of groups) {
     const sources = readPolicySources(group.data);
@@ -651,9 +654,9 @@ export function compilePolicies(
         );
       observedGroups.set(tag, observer.id);
     }
-    let costs = s.costs
-      ? (parseJson(String(s.costs)) as { match: string; regexp: boolean; value: number }[])
-      : [];
+    const weightsInput = s.costs ? parseJson(String(s.costs)) : [];
+    if (!validWeights(weightsInput)) throw new Error('Invalid policy weights.');
+    let costs = weightsInput;
     if (s.strategy === 'leastLoad' && costs.length) {
       const remapped = candidates.filter(
         ({ node: n }) =>
@@ -738,7 +741,9 @@ export function compilePolicies(
     const observer = observedGroups.get(balancer.tag);
     if (observer) subjectsByObserver.get(observer)?.push(...balancer.selector);
   }
-  const observation: Record<string, unknown> = {};
+  const observation: Partial<
+    Record<'observatory' | 'burstObservatory', { subjectSelector: string[] }>
+  > = {};
   let shared: string | undefined;
   for (const observer of observers) {
     const data = observer.data,
@@ -818,7 +823,7 @@ export function compilePolicies(
         `${data.label}: Xray uses one observation provider. Use matching probe settings or connect outbounds to the same Observatory.`,
       );
     shared = signature;
-    const previous = observation[key] as { subjectSelector: string[] } | undefined;
+    const previous = observation[key];
     observation[key] = {
       ...projection,
       subjectSelector: [...new Set([...(previous?.subjectSelector ?? []), ...subjects])],

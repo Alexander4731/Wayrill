@@ -14,35 +14,33 @@ import type { Diagnostic, GraphState } from './types';
 export function capturesSystemDns(graph: GraphState, handlerId: string): boolean {
   for (const node of graph.nodes) {
     if (node.data.enabled === false || node.data.kind !== 'tun-inbound') continue;
-    if (node.data.kind === 'tun-inbound') {
-      let settings: Record<string, unknown>;
-      try {
-        const config = protocolConfig(node.data);
-        if (!jsonRecord(config.settings)) continue;
-        settings = config.settings;
-      } catch {
-        continue;
-      }
-      const routes = jsonArray(settings.autoSystemRoutingTable)
-        ? settings.autoSystemRoutingTable
-        : [];
-      const dns = jsonArray(settings.dns) ? settings.dns : [];
-      const gateways = jsonArray(settings.gateway) ? settings.gateway : [];
-      if (
-        !dns.some(
-          (ip) =>
-            typeof ip === 'string' &&
-            !isLoopbackAddress(ip) &&
-            !gateways.some(
-              (g) =>
-                typeof g === 'string' &&
-                addressInPrefix(ip, `${g.split('/')[0]}/${g.includes(':') ? 128 : 32}`),
-            ) &&
-            (!routes.length || routes.some((r) => typeof r === 'string' && addressInPrefix(ip, r))),
-        )
-      )
-        continue;
+    let settings: Record<string, unknown>;
+    try {
+      const config = protocolConfig(node.data);
+      if (!jsonRecord(config.settings)) continue;
+      settings = config.settings;
+    } catch {
+      continue;
     }
+    const routes = jsonArray(settings.autoSystemRoutingTable)
+      ? settings.autoSystemRoutingTable
+      : [];
+    const dns = jsonArray(settings.dns) ? settings.dns : [];
+    const gateways = jsonArray(settings.gateway) ? settings.gateway : [];
+    if (
+      !dns.some(
+        (ip) =>
+          typeof ip === 'string' &&
+          !isLoopbackAddress(ip) &&
+          !gateways.some(
+            (g) =>
+              typeof g === 'string' &&
+              addressInPrefix(ip, `${g.split('/')[0]}/${g.includes(':') ? 128 : 32}`),
+          ) &&
+          (!routes.length || routes.some((r) => typeof r === 'string' && addressInPrefix(ip, r))),
+      )
+    )
+      continue;
     const pending = graph.edges
       .filter((e) => e.source === node.id && e.sourceHandle === 'dns')
       .map((e) => e.target);

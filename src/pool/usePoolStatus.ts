@@ -1,3 +1,4 @@
+import { recordOrEmpty } from '@wayrill/core/xrayJson';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, serviceCall, type ServiceError } from '../serviceClient';
 
@@ -40,7 +41,7 @@ export default function usePoolStatus(enabled: boolean, dialogOpen: boolean) {
         const next = await serviceCall<PoolStatus>('pool.status');
         if (active && id === request.current) accept(next);
       } catch (reason) {
-        if (active && id === request.current && (reason as ServiceError | null)?.code !== 'BUSY')
+        if (active && id === request.current && recordOrEmpty(reason).code !== 'BUSY')
           setError(errorText(reason));
       } finally {
         if (active) timer = window.setTimeout(() => void read(), dialogOpen ? 3000 : 8000);

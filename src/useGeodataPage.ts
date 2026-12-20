@@ -1,5 +1,6 @@
+import { parseJsonArray, jsonRecord } from '@wayrill/core/xrayJson';
 import { useEffect, useState } from 'react';
-import type { GeoPage } from './geodata';
+import { readGeoPage, type GeoPage } from './geodata';
 import { errorText, serviceCall } from './serviceClient';
 
 type Query = Record<string, unknown> & { file: string; offset: number; limit: number };
@@ -9,9 +10,20 @@ export function useGeodataPage(query: Query | null, revision: string, debounceMs
   const key = JSON.stringify([query, revision]);
   const [settled, setSettled] = useState<SettledPage>();
   useEffect(() => {
-    const [pending] = JSON.parse(key) as [Query | null, string];
-    if (!pending) return;
-    const input = pending;
+    const [pending] = parseJsonArray(key);
+    if (
+      !jsonRecord(pending) ||
+      typeof pending.file !== 'string' ||
+      typeof pending.offset !== 'number' ||
+      typeof pending.limit !== 'number'
+    )
+      return;
+    const input: Query = {
+      ...pending,
+      file: pending.file,
+      offset: pending.offset,
+      limit: pending.limit,
+    };
     let active = true;
     let tracked = true;
     let job: string | undefined;
@@ -27,23 +39,25 @@ export function useGeodataPage(query: Query | null, revision: string, debounceMs
     async function read() {
       try {
         const page = job
-          ? await serviceCall<GeoPage>('resources.browseGet', { job })
-          : await serviceCall<GeoPage & { job?: string }>(
+          ? await serviceCall<unknown>('resources.browseGet', { job })
+          : await serviceCall<unknown>(
               'resources.browse',
               tracked ? { ...input, track: true } : input,
             );
-        if ('job' in page && typeof page.job === 'string') job = page.job;
+        if (!jsonRecord(page)) throw new Error('Invalid resource browser response.');
+        if (typeof page.job === 'string') job = page.job;
         if (!active) {
           // A start reply can arrive after its view has already closed.
           cancel();
           return;
         }
-        if (!page.ready) {
+        if (page.ready === false) {
           timer = setTimeout(() => void read(), 250);
           return;
         }
+        const result = readGeoPage(page, !!input.group);
         job = undefined;
-        setSettled({ key, input, page });
+        setSettled({ key, input, page: result });
       } catch (error) {
         if (!active) return;
         const code =

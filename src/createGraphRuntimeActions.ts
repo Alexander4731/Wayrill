@@ -4,7 +4,7 @@ import { routingCommandSuperseded } from './runtimeSession';
 import { runtimePresentation } from './runtimePresentation';
 import { parseGraph, serializeGraph } from './graph/model';
 import { readSubscriptionDocument, stageSubscriptionGraph } from './profiles/serviceSubscriptions';
-import { jsonArray, jsonEqual } from './graph/xrayJson';
+import { recordArray, jsonEqual } from './graph/xrayJson';
 import { poolRoutingState } from './pool/model';
 import type { ConfigValidationResult } from './serviceClient';
 import type { GraphState } from './graph/types';
@@ -88,18 +88,17 @@ export default function createGraphRuntimeActions(
     ] as const
   ).every(
     ([key, direction]) =>
-      !jsonArray(compiled?.config[key]) ||
-      (compiled.config[key] as Record<string, unknown>[]).every((p) =>
-        ((runtime.protocols?.[direction] ?? []) as readonly string[]).includes(
-          String(p.protocol).toLowerCase(),
-        ),
-      ),
+      compiled?.config[key] === undefined ||
+      (recordArray(compiled.config[key]) &&
+        compiled.config[key].every((p) =>
+          ((runtime.protocols?.[direction] ?? []) as readonly string[]).includes(
+            String(p.protocol).toLowerCase(),
+          ),
+        )),
   );
   const adapterInput =
-    jsonArray(compiled?.config.inbounds) &&
-    (compiled.config.inbounds as Record<string, unknown>[]).some(
-      (i) => String(i.protocol).toLowerCase() === 'tun',
-    );
+    recordArray(compiled?.config.inbounds) &&
+    compiled.config.inbounds.some((i) => String(i.protocol).toLowerCase() === 'tun');
   const capacityAvailable =
     !compiled ||
     (!!runtime.limits &&

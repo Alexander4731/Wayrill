@@ -39,7 +39,16 @@ import {
   specForKind,
   specForProtocol,
 } from '../graph/protocols';
-import { jsonDifferences, jsonRecord, parseXrayJson, jsonText, jsonArray } from '../graph/xrayJson';
+import {
+  ownValue,
+  recordOrEmpty,
+  requireRecord,
+  jsonDifferences,
+  jsonRecord,
+  parseXrayJson,
+  jsonText,
+  jsonArray,
+} from '../graph/xrayJson';
 import type { GlobalDefaults, RuleNode, RuleNodeData } from '../graph/types';
 import { coreDefaultHint, formatDefault, valueAt, type DefaultHint } from '../graph/coreDefaults';
 import NativeObjectFields from './NativeObjectFields';
@@ -100,7 +109,7 @@ function SourceFields({
                   )?.source ?? 'core')
                 : 'native',
           }
-        : coreDefaultHint(field.coreKey!, {
+        : coreDefaultHint(field.coreKey, {
             object,
             root: effective?.raw,
             direction:
@@ -127,51 +136,48 @@ function SourceFields({
           onChange={onChange}
           onValidity={onValidity}
         />
-        {nested.map((field) => (
-          <details
-            className="editor-panel disclosure protocol-object"
-            key={field.key}
-            open={!!nativeValue(object, field.key)}
-          >
-            <summary>
-              {field.label}
-              {field.collection && jsonArray(nativeValue(object, field.key))
-                ? ` (${(nativeValue(object, field.key) as unknown[]).length})`
-                : ''}
-            </summary>
-            {field.collection ? (
-              <SourceCollection
-                object={object}
-                field={field}
-                id={`${id}-${field.key}`}
-                onChange={onChange}
-                onValidity={onValidity}
-                effective={effective}
-                path={[...path, field.key]}
-                depth={depth + 1}
-              />
-            ) : (
-              <SourceFields
-                object={
-                  jsonRecord(nativeValue(object, field.key))
-                    ? (nativeValue(object, field.key) as Record<string, unknown>)
-                    : {}
-                }
-                fields={fieldsForStructure(field.structure!)}
-                id={`${id}-${field.key}`}
-                effective={effective}
-                path={[...path, field.key]}
-                onChange={(value) =>
-                  onChange(
-                    setNative(object, field.key, Object.keys(value).length ? value : undefined),
-                  )
-                }
-                onValidity={onValidity}
-                depth={depth + 1}
-              />
-            )}
-          </details>
-        ))}
+        {nested.map((field) => {
+          const fieldValue = nativeValue(object, field.key);
+          return (
+            <details
+              className="editor-panel disclosure protocol-object"
+              key={field.key}
+              open={!!fieldValue}
+            >
+              <summary>
+                {field.label}
+                {field.collection && jsonArray(fieldValue) ? ` (${fieldValue.length})` : ''}
+              </summary>
+              {field.collection ? (
+                <SourceCollection
+                  object={object}
+                  field={field}
+                  id={`${id}-${field.key}`}
+                  onChange={onChange}
+                  onValidity={onValidity}
+                  effective={effective}
+                  path={[...path, field.key]}
+                  depth={depth + 1}
+                />
+              ) : (
+                <SourceFields
+                  object={recordOrEmpty(fieldValue)}
+                  fields={fieldsForStructure(field.structure!)}
+                  id={`${id}-${field.key}`}
+                  effective={effective}
+                  path={[...path, field.key]}
+                  onChange={(value) =>
+                    onChange(
+                      setNative(object, field.key, Object.keys(value).length ? value : undefined),
+                    )
+                  }
+                  onValidity={onValidity}
+                  depth={depth + 1}
+                />
+              )}
+            </details>
+          );
+        })}
       </>
     );
   };
@@ -439,10 +445,9 @@ export default function ProtocolEditor({
       if (keys.length)
         setData((previous) => {
           const settings = hydrateProtocolCommon(next, previous.settings, direction),
-            baseline = parseXrayJson(String(previous.settings.commonBaseline || '{}')) as Record<
-              string,
-              unknown
-            >;
+            baseline = requireRecord(
+              parseXrayJson(String(previous.settings.commonBaseline || '{}')),
+            );
           for (const key of keys) baseline[key] = settings[key];
           return {
             ...previous,
@@ -463,15 +468,15 @@ export default function ProtocolEditor({
     setRaw(JSON.stringify(next, null, 2));
     setRawError('');
   };
-  const object = (key: string) =>
-    jsonRecord(nativeValue(draft, key)) ? (nativeValue(draft, key) as Record<string, unknown>) : {};
+  const object = (key: string) => recordOrEmpty(nativeValue(draft, key));
   const section = (key: string, value: Record<string, unknown>) =>
     change(setNative(draft, key, Object.keys(value).length ? value : undefined));
+  const sniffingOverrides = object('sniffing').destOverride;
   const stream = object('streamSettings'),
-    transport =
-      transports[
-        jsonText(nativeValue(stream, 'method') ?? nativeValue(stream, 'network') ?? 'raw')
-      ],
+    transport = ownValue(
+      transports,
+      jsonText(nativeValue(stream, 'method') ?? nativeValue(stream, 'network') ?? 'raw'),
+    ),
     security = jsonText(nativeValue(stream, 'security') ?? 'none');
   const current = resolveNodeData(
       { ...data, settings: { ...data.settings, json: JSON.stringify(draft, null, 2) } },
@@ -578,8 +583,8 @@ export default function ProtocolEditor({
                 checked={
                   automaticFakeDnsRecovery ||
                   (object('sniffing').enabled === true &&
-                    jsonArray(object('sniffing').destOverride) &&
-                    (object('sniffing').destOverride as unknown[]).some(
+                    jsonArray(sniffingOverrides) &&
+                    sniffingOverrides.some(
                       (name) => name === 'fakedns' || name === 'fakedns+others',
                     ))
                 }
@@ -656,11 +661,7 @@ export default function ProtocolEditor({
           <>
             <h3>{transport[0]}</h3>
             <SourceFields
-              object={
-                jsonRecord(nativeValue(stream, transport[0]))
-                  ? (nativeValue(stream, transport[0]) as Record<string, unknown>)
-                  : {}
-              }
+              object={recordOrEmpty(nativeValue(stream, transport[0]))}
               fields={fieldsForStructure(transport[1])}
               id="protocol-transport"
               effective={effective}
@@ -681,11 +682,7 @@ export default function ProtocolEditor({
               {security.toUpperCase()} {direction === 'inbound' ? 'server' : 'client'}
             </h3>
             <SourceFields
-              object={
-                jsonRecord(nativeValue(stream, `${security}Settings`))
-                  ? (nativeValue(stream, `${security}Settings`) as Record<string, unknown>)
-                  : {}
-              }
+              object={recordOrEmpty(nativeValue(stream, `${security}Settings`))}
               fields={securityFieldsForRole(
                 fieldsForStructure(security === 'tls' ? 'TLSConfig' : 'REALITYConfig'),
                 security,
@@ -707,11 +704,7 @@ export default function ProtocolEditor({
         )}
         <h3>FinalMask</h3>
         <SourceFields
-          object={
-            jsonRecord(nativeValue(stream, 'finalmask'))
-              ? (nativeValue(stream, 'finalmask') as Record<string, unknown>)
-              : {}
-          }
+          object={recordOrEmpty(nativeValue(stream, 'finalmask'))}
           fields={fieldsForStructure('FinalMask')}
           id="protocol-finalmask"
           effective={effective}
@@ -805,11 +798,7 @@ export default function ProtocolEditor({
         )}
         <h3>Socket settings</h3>
         <SourceFields
-          object={
-            jsonRecord(nativeValue(stream, 'sockopt'))
-              ? (nativeValue(stream, 'sockopt') as Record<string, unknown>)
-              : {}
-          }
+          object={recordOrEmpty(nativeValue(stream, 'sockopt'))}
           fields={fieldsForStructure('SocketConfig')}
           id="protocol-socket"
           effective={effective}
@@ -855,7 +844,7 @@ export default function ProtocolEditor({
                     <InheritableSetting
                       data={current}
                       defaults={defaults}
-                      preparedRoot={effective?.raw ?? null}
+                      preparedRoot={effective.raw}
                       field={field}
                       value={current.settings[field.key]}
                       issues={[]}

@@ -1,6 +1,7 @@
-import { getDefinition } from '../graph/catalog';
-import { jsonArray, jsonRecord } from '../graph/xrayJson';
-import type { Profile, StashGroup } from './import';
+import { isSettings } from '@wayrill/core/settings';
+import { isOutboundKind } from '@wayrill/core/profileImport';
+import { jsonArray, jsonRecord, stringArray } from '../graph/xrayJson';
+import type { StashGroup } from './import';
 import type { SettingValue } from '../graph/types';
 
 // File-local templates freeze the exact values being saved. Reading never fills
@@ -35,15 +36,15 @@ export function decodeStashGroups(groups: unknown[]): void {
   for (const group of groups) {
     if (!jsonRecord(group) || !jsonRecord(group.settingsDefaults) || !jsonArray(group.entries))
       throw new Error('Invalid compact Stash group.');
-    const defaults = new Map(Object.entries(group.settingsDefaults));
-    for (const [kind, value] of defaults) {
+    const defaults = new Map<string, Record<string, SettingValue>>();
+    for (const [kind, value] of Object.entries(group.settingsDefaults)) {
       if (
-        !getDefinition(kind as Profile['kind']) ||
-        !jsonRecord(value) ||
-        ['policy-group', 'proxy-chain'].includes(kind) ||
-        !Object.values(value).every((v) => ['string', 'boolean', 'number'].includes(typeof v))
+        !isOutboundKind(kind) ||
+        !isSettings(value) ||
+        ['policy-group', 'proxy-chain'].includes(kind)
       )
         throw new Error('Invalid Stash settings template.');
+      defaults.set(kind, value);
     }
     for (const entry of group.entries) {
       if (++count > 50000) throw new Error('The stash supports 50,000 entries total.');
@@ -54,12 +55,12 @@ export function decodeStashGroups(groups: unknown[]): void {
       if (
         !jsonRecord(profile.settings) ||
         (profile.omitted !== undefined &&
-          (!jsonArray(profile.omitted) ||
-            !profile.omitted.every((v) => typeof v === 'string' && Object.hasOwn(template, v))))
+          (!stringArray(profile.omitted) ||
+            !profile.omitted.every((v) => Object.hasOwn(template, v))))
       )
         throw new Error('Invalid compact Stash settings.');
-      const settings = { ...(template as Record<string, SettingValue>), ...profile.settings };
-      for (const key of (profile.omitted ?? []) as string[]) {
+      const settings = { ...template, ...profile.settings };
+      for (const key of profile.omitted ?? []) {
         if (Object.hasOwn(profile.settings, key))
           throw new Error('Conflicting Stash setting omission.');
         delete settings[key];

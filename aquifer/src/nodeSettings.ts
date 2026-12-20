@@ -85,10 +85,12 @@ function renameSource(
     newTag = get(next, 'tag');
   if (oldTag === newTag) return;
   const dns = objectAt(config, 'dns');
+  const inbounds = get(config, 'inbounds'),
+    servers = get(dns, 'servers');
   const sources = [
-    ...(Array.isArray(get(config, 'inbounds')) ? (get(config, 'inbounds') as unknown[]) : []),
+    ...(jsonArray(inbounds) ? inbounds : []),
     dns,
-    ...(Array.isArray(get(dns, 'servers')) ? (get(dns, 'servers') as unknown[]) : []),
+    ...(jsonArray(servers) ? servers : []),
   ].filter(jsonRecord);
   const others = sources.filter((source) => source !== previous);
   if (

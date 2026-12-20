@@ -1,8 +1,17 @@
+import { settingText } from '@wayrill/core/settings';
 import { enabledInboundGraph } from './inboundState';
 import { dnsParallelTag, generatedTag, GENERATED_DNS_TAG, resolverActivityId } from './tags';
 import { setRoutingInput, type RoutingInput } from './routingTrace';
 import { capturesSystemDns } from './dnsCapture';
-import { jsonArray, jsonRecord, parseJson } from './xrayJson';
+import {
+  ownValue,
+  oneOf,
+  requireRecord,
+  recordArray,
+  jsonArray,
+  jsonRecord,
+  parseJson,
+} from './xrayJson';
 import { validateRuleSource, type RuleSource } from './ruleSourceModel';
 import { validateDnsSourceRow, type DnsSourceRow } from './dnsRuleSourceModel';
 import { LIMITS } from '../limits';
@@ -257,8 +266,8 @@ export const dnsDefinitions: NodeDefinition[] = [
     ],
   },
 ];
-export const isNativeDnsHandler = (data: RuleNodeData) => data.kind === 'dns-handler';
-export const isDnsEditor = (data: RuleNodeData) =>
+export const isNativeDnsHandler = (data: Pick<RuleNodeData, 'kind'>) => data.kind === 'dns-handler';
+export const isDnsEditor = (data: Pick<RuleNodeData, 'kind'>) =>
   isNativeDnsHandler(data) || data.kind === 'dns-routing-filter' || data.kind === 'dns-servers';
 const object = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !jsonArray(v);
@@ -267,11 +276,10 @@ const integer = (v: unknown, min: number, max: number) =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 function rows(raw: SettingValue, max: number): Record<string, unknown>[] {
   const value: unknown = parseJson(String(raw));
-  if (!jsonArray(value) || value.length > max) throw new Error(`Use at most ${max} entries.`);
+  if (!recordArray(value) || value.length > max) throw new Error(`Use at most ${max} entries.`);
   const ids = new Set<string>();
   for (const row of value) {
     if (
-      !object(row) ||
       !text(row.id, 128) ||
       !/^[a-zA-Z0-9_-]+$/.test(row.id) ||
       ids.has(row.id) ||
@@ -280,66 +288,73 @@ function rows(raw: SettingValue, max: number): Record<string, unknown>[] {
       throw new Error('Invalid or duplicate entry identity.');
     ids.add(row.id);
   }
-  return value as Record<string, unknown>[];
+  return value;
 }
 export function readDnsServers(settings: Record<string, SettingValue>): DnsServer[] {
   const value = rows(settings.servers, 32);
   if (!value.length) throw new Error('Keep at least one DNS server.');
-  for (const r of value)
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.address, 4096) ||
-      !integer(r.port, 1, 65535) ||
-      !families.includes(r.queryStrategy as (typeof families)[number]) ||
-      !text(r.clientIP, 128) ||
-      !integer(r.timeoutMs, 1, 600000) ||
-      !['inherit', 'enabled', 'disabled'].includes(String(r.cache)) ||
-      !['inherit', 'enabled', 'disabled'].includes(String(r.stale)) ||
-      !integer(r.staleTTL, 0, 4294967295)
+  if (
+    !value.every(
+      (r): r is typeof r & DnsServer =>
+        typeof r.enabled === 'boolean' &&
+        text(r.address, 4096) &&
+        integer(r.port, 1, 65535) &&
+        oneOf(families, r.queryStrategy) &&
+        text(r.clientIP, 128) &&
+        integer(r.timeoutMs, 1, 600000) &&
+        oneOf(['inherit', 'enabled', 'disabled'], r.cache) &&
+        oneOf(['inherit', 'enabled', 'disabled'], r.stale) &&
+        integer(r.staleTTL, 0, 4294967295),
     )
-      throw new Error('Invalid DNS server settings.');
-  return value as unknown as DnsServer[];
+  )
+    throw new Error('Invalid DNS server settings.');
+  return value;
 }
 export function readDnsFilter(settings: Record<string, SettingValue>): DnsFilter {
   const outputs = rows(settings.outputs, 16),
     rules = rows(settings.rules, 128);
   if (
-    outputs.some((o) => typeof o.fallback !== 'boolean' || o.id === FAKE_DNS_PORT) ||
+    !outputs.every(
+      (o): o is typeof o & DnsOutput => typeof o.fallback === 'boolean' && o.id !== FAKE_DNS_PORT,
+    ) ||
     outputs.filter((o) => o.fallback).length !== 1
   )
     throw new Error('Keep exactly one Fallback output and up to 15 named resolver outputs.');
-  for (const r of rules) {
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.output, 128) ||
-      !outputs.some((o) => o.id === r.output) ||
-      !text(r.domains) ||
-      !text(r.expectedIPs) ||
-      !text(r.unexpectedIPs) ||
-      typeof r.skipFallback !== 'boolean' ||
-      typeof r.finalQuery !== 'boolean'
-    )
-      throw new Error('Invalid DNS preference rule.');
-    if (r.source !== undefined) validateDnsSourceRow(r.source);
-  }
+  if (
+    !rules.every((r): r is typeof r & DnsRoute => {
+      if (
+        typeof r.enabled !== 'boolean' ||
+        !text(r.output, 128) ||
+        !outputs.some((o) => o.id === r.output) ||
+        !text(r.domains) ||
+        !text(r.expectedIPs) ||
+        !text(r.unexpectedIPs) ||
+        typeof r.skipFallback !== 'boolean' ||
+        typeof r.finalQuery !== 'boolean'
+      )
+        return false;
+      if (r.source !== undefined) validateDnsSourceRow(r.source);
+      return true;
+    })
+  )
+    throw new Error('Invalid DNS preference rule.');
+  const fallbackFirst = ownValue(settings, 'fallbackFirst');
   if (
     !['always', 'when-unmatched', 'disabled'].includes(String(settings.fallbackMode)) ||
     typeof settings.parallel !== 'boolean' ||
-    (settings.fallbackFirst !== undefined && typeof settings.fallbackFirst !== 'boolean')
+    (fallbackFirst !== undefined && typeof fallbackFirst !== 'boolean')
   )
     throw new Error('Invalid DNS fallback policy.');
   return {
     // Keep the stored port identity when a connected node is edited. Its name and role are fixed.
-    outputs: outputs.map((o) =>
-      o.fallback ? { ...o, name: 'Fallback' } : o,
-    ) as unknown as DnsOutput[],
-    rules: rules as unknown as DnsRoute[],
+    outputs: outputs.map((o) => (o.fallback ? { ...o, name: 'Fallback' } : o)),
+    rules,
     fallbackMode: String(settings.fallbackMode),
     parallel: settings.parallel,
     ...(settings.ruleSource
       ? { source: validateRuleSource(parseJson(String(settings.ruleSource))) }
       : {}),
-    ...(settings.fallbackFirst !== undefined ? { fallbackFirst: settings.fallbackFirst } : {}),
+    ...(fallbackFirst !== undefined ? { fallbackFirst } : {}),
   };
 }
 export function dnsFilterSettings(filter: DnsFilter): Record<string, SettingValue> {
@@ -354,16 +369,18 @@ export function dnsFilterSettings(filter: DnsFilter): Record<string, SettingValu
 }
 export function readDnsPolicies(settings: Record<string, SettingValue>): DnsPolicy[] {
   const value = rows(settings.policyRules, 128);
-  for (const r of value)
-    if (
-      typeof r.enabled !== 'boolean' ||
-      !text(r.domain) ||
-      !text(r.qType, 4096) ||
-      !['resolve', 'forward', 'return', 'drop'].includes(String(r.action)) ||
-      !integer(r.rCode, 0, 65535)
+  if (
+    !value.every(
+      (r): r is typeof r & DnsPolicy =>
+        typeof r.enabled === 'boolean' &&
+        text(r.domain) &&
+        text(r.qType, 4096) &&
+        oneOf(['resolve', 'forward', 'return', 'drop'], r.action) &&
+        integer(r.rCode, 0, 65535),
     )
-      throw new Error('Invalid DNS query policy.');
-  return value as unknown as DnsPolicy[];
+  )
+    throw new Error('Invalid DNS query policy.');
+  return value;
 }
 export function dnsOutputs(data: RuleNodeData): { id: string; name: string }[] {
   try {
@@ -383,7 +400,7 @@ export function dnsOutputs(data: RuleNodeData): { id: string; name: string }[] {
   }
   return [];
 }
-export const dnsUsesForward = (data: RuleNodeData) =>
+export const dnsUsesForward = (data: Pick<RuleNodeData, 'settings'>) =>
   data.settings.policyDefault === 'forward' ||
   readDnsPolicies(data.settings).some((r) => r.enabled && r.action === 'forward');
 type DnsDiagnosticContext = { graph: GraphState; nodeId: string };
@@ -428,7 +445,10 @@ function hasHostnameBootstrap(host: string, context: DnsDiagnosticContext | unde
   );
 }
 
-export function dnsProblems(data: RuleNodeData, context?: DnsDiagnosticContext): Diagnostic[] {
+export function dnsProblems(
+  data: Pick<RuleNodeData, 'kind' | 'settings'>,
+  context?: DnsDiagnosticContext,
+): Diagnostic[] {
   if (!isDnsEditor(data)) return [];
   const issues: Diagnostic[] = [];
   let location: Partial<Diagnostic> = {};
@@ -533,7 +553,7 @@ export function dnsProblems(data: RuleNodeData, context?: DnsDiagnosticContext):
       const s = data.settings;
       if (!String(s.tag).trim()) add('Give the handler a tag.', 'tag');
       if (
-        !families.slice(1).includes(s.queryStrategy as 'UseIP') ||
+        !oneOf(families.slice(1), s.queryStrategy) ||
         !['forward', 'return', 'drop'].includes(String(s.policyDefault)) ||
         !integer(s.policyRCode, 0, 65535) ||
         !integer(s.serveExpiredTTL, 0, 4294967295) ||
@@ -652,9 +672,9 @@ export function compileDnsGraph(graph: GraphState, options: DnsCompileOptions = 
   const routing: Record<string, unknown>[] = [],
     outbounds = new Map<string, Record<string, unknown>>();
   const reserved = 'wds-';
-  if (graph.nodes.some((n) => String(n.data.settings.tag ?? '').startsWith('wr-')))
+  if (graph.nodes.some((n) => settingText(n.data.settings, 'tag').startsWith('wr-')))
     throw new Error('Tags starting wr- are reserved for generated outbound paths.');
-  if (graph.nodes.some((n) => String(n.data.settings.tag ?? '').startsWith(reserved)))
+  if (graph.nodes.some((n) => settingText(n.data.settings, 'tag').startsWith(reserved)))
     throw new Error(`Tags starting ${reserved} are reserved for generated DNS paths.`);
   const addOutbound = (data: RuleNodeData, seen = new Set<string>()) => {
     if (!isExecutableOutboundKind(data.kind) && data.kind !== 'xray-outbound')
@@ -723,8 +743,7 @@ export function compileDnsGraph(graph: GraphState, options: DnsCompileOptions = 
       if (problems.length) throw new Error(problems[0].message);
       const entries = fakeDnsServers(group.data);
       for (const [index, entry] of entries.entries()) {
-        const native =
-          typeof entry === 'string' ? { address: entry } : (entry as Record<string, unknown>);
+        const native = typeof entry === 'string' ? { address: entry } : requireRecord(entry);
         trackResolver(output);
         servers.push({
           ...native,

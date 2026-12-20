@@ -1,7 +1,7 @@
 import { propertyKey, get, objectAt } from './nativeProperties';
 export { propertyKey, get, objectAt, setProperty } from './nativeProperties';
-import { isIpLiteral } from './graph/addressValidation';
-import { jsonRecord, jsonText } from './graph/xrayJson';
+import { isIpLiteral, parseIpPrefix } from './graph/addressValidation';
+import { ownValue, jsonRecord, jsonText, stringArray } from './graph/xrayJson';
 
 export type ServerObject = Record<string, unknown>;
 export interface ServerField {
@@ -712,7 +712,7 @@ export function transportFields(stream: ServerObject): { key: string; schema: st
     masque: ['masqueSettings', 'MasqueConfig'],
     xdrive: ['xdriveSettings', 'XDriveConfig'],
   };
-  const entry = keys[name];
+  const entry = ownValue(keys, name);
   return entry ? { key: entry[0], schema: entry[1] } : undefined;
 }
 export const inboundTabs = (root: ServerObject) => [
@@ -764,24 +764,16 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
           .split(',')
           .every((part) => {
             const match = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
-            return (
-              match &&
-              +match[1] >= 1 &&
-              +(match[2] ?? match[1]) <= 65535 &&
-              +(match[2] ?? match[1]) >= +match[1]
-            );
+            if (!match) return false;
+            const start = Number(match[1]);
+            const end = Number(match.at(2) ?? start);
+            return start >= 1 && start <= end && end <= 65535;
           })
       )
         add(at, 'Use ports from 1 to 65535, optionally with ranges.', tab);
       if (field.type === 'boolean' && typeof value !== 'boolean')
         add(at, `Choose on or off for ${field.label}.`, tab);
-      if (
-        field.type === 'lines' &&
-        !(
-          typeof value === 'string' ||
-          (Array.isArray(value) && value.every((item) => typeof item === 'string'))
-        )
-      )
+      if (field.type === 'lines' && typeof value !== 'string' && !stringArray(value))
         add(at, `${field.label} must contain text entries.`, tab);
       if (
         field.type === 'numbers' &&
@@ -877,13 +869,15 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
         );
       const reality = objectAt(stream, 'realitySettings');
       validate(reality, 'REALITYConfig', 'streamSettings.realitySettings.', 'Transport & security');
-      for (const name of ['serverNames', 'shortIds'])
-        if (Array.isArray(get(reality, name)) && (get(reality, name) as unknown[]).length === 0)
+      for (const name of ['serverNames', 'shortIds']) {
+        const values = get(reality, name);
+        if (Array.isArray(values) && values.length === 0)
           add(
             `streamSettings.realitySettings.${name}`,
             `Add at least one ${name === 'serverNames' ? 'server name' : 'short ID'}.`,
             'Transport & security',
           );
+      }
     }
     if (security === 'tls') {
       const tls = objectAt(stream, 'tlsSettings');
@@ -898,20 +892,15 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
       else
         certificates.forEach((cert, index) => {
           if (!jsonRecord(cert) || get(cert, 'usage') === 'verify') return;
-          if (!(
-            get(cert, 'certificateFile') ||
-            (Array.isArray(get(cert, 'certificate')) &&
-              (get(cert, 'certificate') as unknown[]).length)
-          ))
+          const certificate = get(cert, 'certificate'),
+            keyData = get(cert, 'key');
+          if (!(get(cert, 'certificateFile') || (Array.isArray(certificate) && certificate.length)))
             add(
               `streamSettings.tlsSettings.certificates.${index}.certificateFile`,
               'Enter a certificate file on the server or inline PEM.',
               'Transport & security',
             );
-          if (!(
-            get(cert, 'keyFile') ||
-            (Array.isArray(get(cert, 'key')) && (get(cert, 'key') as unknown[]).length)
-          ))
+          if (!(get(cert, 'keyFile') || (Array.isArray(keyData) && keyData.length)))
             add(
               `streamSettings.tlsSettings.certificates.${index}.keyFile`,
               'Enter a private key file on the server or inline PEM.',
@@ -944,23 +933,12 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
       add('settings.password', `Use a base64 server key containing ${expected} bytes.`);
     }
   }
-  const prefixValid = (value: unknown) => {
-    if (typeof value !== 'string') return false;
-    const [address, prefix, extra] = value.split('/');
-    return (
-      !extra &&
-      isIpLiteral(address) &&
-      prefix !== undefined &&
-      /^\d+$/.test(prefix) &&
-      Number(prefix) <= (address.includes(':') ? 128 : 32)
-    );
-  };
   if (protocol === 'masque') {
     const addresses = get(settings, 'address');
     if (
       !Array.isArray(addresses) ||
       !addresses.length ||
-      addresses.some((address) => !prefixValid(address)) ||
+      addresses.some((address) => !parseIpPrefix(address)) ||
       addresses.filter((address) => typeof address === 'string' && address.includes(':')).length >
         1 ||
       addresses.filter((address) => typeof address === 'string' && !address.includes(':')).length >
@@ -971,7 +949,7 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
   if (protocol === 'tun') {
     for (const key of ['gateway', 'autoSystemRoutingTable']) {
       const entries = get(settings, key);
-      if (Array.isArray(entries) && entries.some((entry) => !prefixValid(entry)))
+      if (Array.isArray(entries) && entries.some((entry) => !parseIpPrefix(entry)))
         add(`settings.${key}`, 'Enter IP addresses with a prefix length.');
     }
     const gateways = get(settings, 'gateway');
@@ -981,11 +959,12 @@ export function inboundIssues(root: ServerObject): InboundIssue[] {
     )
       add('settings.gateway', 'Add a gateway address before changing system DNS.');
   }
+  const fallbacks = get(settings, 'fallbacks');
   if (
     protocol === 'vless' &&
     get(settings, 'decryption') !== 'none' &&
-    Array.isArray(get(settings, 'fallbacks')) &&
-    (get(settings, 'fallbacks') as unknown[]).length
+    Array.isArray(fallbacks) &&
+    fallbacks.length
   )
     add('settings.fallbacks', 'VLESS fallbacks require decryption none.');
   return issues;

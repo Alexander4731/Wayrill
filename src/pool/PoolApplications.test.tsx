@@ -43,7 +43,7 @@ afterEach(async () => {
 
 function button(label: string) {
   return [...host.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === label,
+    (button) => button.textContent.trim() === label,
   )!;
 }
 

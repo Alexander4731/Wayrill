@@ -1,3 +1,4 @@
+import { isProfileNode } from '@wayrill/core/profileImport';
 import { graphDependencies } from '../profiles/workspaceDependencies';
 import { graphPoolApplications } from '../graph/poolApplicationGraph';
 import {
@@ -34,14 +35,8 @@ import {
 import { detachTrafficSource } from '../graph/trafficRuleSource';
 import type { GraphState, NodeKind, PoolGraphLink, RuleEdge, RuleNode } from '../graph/types';
 import { generatedTag } from '../graph/tags';
-import { jsonEqual, jsonRecord } from '../graph/xrayJson';
-import {
-  parseStash,
-  serializeStash,
-  type Profile,
-  type Stash,
-  type StashGroup,
-} from '../profiles/import';
+import { oneOf, stringRecord, jsonEqual, jsonRecord } from '../graph/xrayJson';
+import { parseStash, serializeStash, type Stash, type StashGroup } from '../profiles/import';
 
 const routes = ['data', 'dns', 'sharing', 'nat-data', 'nat-dns', 'encrypted-dns'] as const;
 type Route = (typeof routes)[number];
@@ -73,9 +68,10 @@ type PoolBundleContent = {
   stash: string;
   settings?: PoolSettings;
 };
+type BundleLayout =
+  { version: 1; routes: Routes } | { version: 2 | 3; linkedLayers?: PoolGraphLink[] };
 type LegacyPoolBundle = PoolBundleContent & { version: 1; routes: Routes };
-export type PoolBundle =
-  LegacyPoolBundle | (PoolBundleContent & { version: 2 | 3; linkedLayers?: PoolGraphLink[] });
+export type PoolBundle = PoolBundleContent & BundleLayout;
 
 const poolGroupPrefix = (recipient: string) => `pool-${recipient}-`;
 export const poolGroupId = (recipient: string, groupId: string) =>
@@ -101,7 +97,7 @@ export function poolInputs(graph: GraphState) {
   );
 }
 
-function portableSettings(profile: Profile): Profile {
+function portableSettings<T extends { settings: RuleNode['data']['settings'] }>(profile: T): T {
   const settings = { ...profile.settings };
   for (const key of ['interface', 'sendThrough']) {
     if (Object.hasOwn(settings, key)) settings[key] = '';
@@ -182,7 +178,7 @@ function capturePoolContent(
   const nodeIds = new Set(nodes.map((node) => node.id));
   for (const node of nodes) {
     const { kind } = node.data;
-    const settings = portableSettings(node.data as Profile).settings;
+    const settings = portableSettings(node.data).settings;
     node.data = {
       ...node.data,
       settings: {
@@ -318,7 +314,7 @@ export function readPortableGraph(
         typeof roles.data !== 'string' ||
         Object.entries(roles).some(
           ([role, target]) =>
-            !routes.includes(role as Route) || typeof target !== 'string' || !ids.has(target),
+            !oneOf(routes, role) || typeof target !== 'string' || !ids.has(target),
         )
       : !graph.nodes.some((node) => node.data.kind === placeholderKind))
   )
@@ -550,6 +546,13 @@ function resolvePoolBindings(
 }
 
 export function parsePoolBundle(value: unknown): PoolBundle {
+  validateBundle(value);
+  const settings = parsePoolSettings(value.settings);
+  return { ...value, settings };
+}
+function validateBundle(
+  value: unknown,
+): asserts value is Omit<PoolBundleContent, 'settings'> & BundleLayout & { settings?: unknown } {
   if (
     !jsonRecord(value) ||
     value.format !== 'wayrill.pool' ||
@@ -559,7 +562,7 @@ export function parsePoolBundle(value: unknown): PoolBundle {
     value.name.length > 128 ||
     typeof value.graph !== 'string' ||
     typeof value.stash !== 'string' ||
-    (value.version === 1 && !jsonRecord(value.routes)) ||
+    (value.version === 1 && !stringRecord(value.routes)) ||
     (value.linkedLayers !== undefined &&
       (value.version === 1 ||
         !Array.isArray(value.linkedLayers) ||
@@ -571,10 +574,6 @@ export function parsePoolBundle(value: unknown): PoolBundle {
         )))
   )
     throw new Error('Invalid Wayrill Pool configuration.');
-  const settings = parsePoolSettings(value.settings);
-  return settings === value.settings
-    ? (value as PoolBundle)
-    : { ...(value as PoolBundle), settings };
 }
 
 export function publishedTrafficTable(table: ReturnType<typeof readRuleTable>) {
@@ -811,7 +810,9 @@ export function preparePoolWorkspace(
           ...node,
           data: {
             ...data,
-            settings: remapPreparedSubscriptions(node.data as Profile, linkedGroups).settings,
+            settings: isProfileNode(node.data)
+              ? remapPreparedSubscriptions(node.data, linkedGroups).settings
+              : node.data.settings,
             ...(stashLink && groupId ? { stashLink: { ...stashLink, groupId } } : {}),
           },
         };

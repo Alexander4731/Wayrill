@@ -27,8 +27,16 @@ export default defineConfig({
     'unicorn/no-invalid-remove-event-listener': 'error',
     'promise/no-multiple-resolved': 'error',
     'promise/no-return-in-finally': 'error',
+    'typescript/no-unnecessary-condition': ['error', { checkTypePredicates: true }],
+    'eslint/no-unreachable': 'error',
+    'eslint/no-unreachable-loop': 'error',
   },
   overrides: [
+    {
+      files: ['**/*.{ts,tsx}', 'extensions/companion/*.js'],
+      excludeFiles: ['**/*.test.{ts,tsx,js}'],
+      rules: { 'typescript/no-unsafe-type-assertion': 'error' },
+    },
     {
       files: ['**/*.tsx'],
       rules: {

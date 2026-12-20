@@ -1,3 +1,4 @@
+import { hasKey } from '@wayrill/core/xrayJson';
 import { Copy, FlaskConical, Plus, RefreshCw, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { layerNames } from './layers';
@@ -333,15 +334,17 @@ export default function PoolViews({
             value={deliveryState}
             onChange={(event) => {
               const value = event.currentTarget.value;
-              setDeliveryState(value in deliveryStates ? (value as DeliveryState) : '');
+              setDeliveryState(hasKey(deliveryStates, value) ? value : '');
             }}
           >
             <option value="">All delivery statuses</option>
-            {(Object.keys(deliveryStates) as DeliveryState[]).map((state) => (
-              <option key={state} value={state}>
-                {deliveryStates[state]} ({counts[state]})
-              </option>
-            ))}
+            {Object.keys(deliveryStates)
+              .filter((state) => hasKey(deliveryStates, state))
+              .map((state) => (
+                <option key={state} value={state}>
+                  {deliveryStates[state]} ({counts[state]})
+                </option>
+              ))}
           </select>
           {assignedLayer && (
             <button

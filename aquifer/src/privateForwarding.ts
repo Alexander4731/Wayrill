@@ -12,7 +12,7 @@ import { outboundReferences } from '@wayrill/core/outboundReferences';
 import { inboundObjects, inboundUsers, record, scalarText, settingsOf } from './users/model';
 import { generatePoolConnections } from './users/poolConnections';
 import type { NginxRoute } from './nginxRoutes';
-import { jsonArray } from './graph/xrayJson';
+import { oneOf, stringArray, jsonArray } from './graph/xrayJson';
 import { xrayTransport } from './xrayIngress';
 import { localOnlyInbound } from './nginxRoutes';
 
@@ -100,13 +100,13 @@ export function parsePrivateForwarding(value: unknown): PrivateForwarding {
       const viewer = identity(item);
       const grants = record(item).services;
       if (
-        !jsonArray(grants) ||
+        !stringArray(grants) ||
         grants.length > hosts.length ||
-        grants.some((grant) => typeof grant !== 'string' || !hostIds.has(grant)) ||
+        grants.some((grant) => !hostIds.has(grant)) ||
         new Set(grants).size !== grants.length
       )
         invalid();
-      return { ...viewer, services: grants as string[] };
+      return { ...viewer, services: grants };
     }),
   };
 }
@@ -268,9 +268,8 @@ export async function privateProfile(
     route ? { ...route, address, port, serverName } : undefined,
   );
   const { settings, streamSettings } = generated.users[0].outbound;
-  const network = streamSettings.network as PrivateRelay['network'];
-  const security = streamSettings.security as PrivateRelay['security'];
-  if (!['raw', 'ws', 'xhttp'].includes(network) || !['tls', 'reality'].includes(security))
+  const { network, security } = streamSettings;
+  if (!oneOf(['raw', 'ws', 'xhttp'], network) || !oneOf(['tls', 'reality'], security))
     throw new Error('Choose a VLESS raw TCP, WebSocket, or XHTTP relay secured by TLS or REALITY.');
   const secure = record(streamSettings[security + 'Settings']);
   const transport = record(streamSettings[network + 'Settings']);
@@ -299,7 +298,11 @@ export async function privateProfile(
     if (typeof transport.path === 'string' && transport.path) relay.path = transport.path;
     if (typeof transport.host === 'string' && transport.host) relay.host = transport.host;
   }
-  if (network === 'xhttp' && transport.mode) relay.mode = transport.mode as PrivateRelay['mode'];
+  if (network === 'xhttp' && transport.mode) {
+    if (!oneOf(['auto', 'packet-up', 'stream-up', 'stream-one'], transport.mode))
+      throw new Error('Unknown XHTTP mode.');
+    relay.mode = transport.mode;
+  }
   const viewer = 'services' in item;
   const selected = viewer
     ? plan.publishers.filter((host) => item.services.includes(host.id))

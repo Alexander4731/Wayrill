@@ -48,8 +48,7 @@ export default function ConnectionEditor({
   const [port, setPort] = useState(
     editing?.sourceHandle ??
       request.port ??
-      (initialNode ? preferredConnectionOutput(graph, initialNode) : '') ??
-      '',
+      (initialNode ? preferredConnectionOutput(graph, initialNode) : ''),
   );
   const [targetChoice, setTarget] = useState<string>();
   const [search, setSearch] = useState('');

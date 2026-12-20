@@ -1,4 +1,4 @@
-import { jsonArray, jsonRecord, jsonText } from './xrayJson';
+import { ownValue, jsonArray, jsonRecord, jsonText } from './xrayJson';
 import { nativeValue, setNative } from './protocols';
 import type { RuleNodeData } from './types';
 
@@ -45,7 +45,7 @@ export function migrateUdpBufferDefaults(input: RuleNodeData['settings']) {
 export function applyUdpBufferSettings(sockopt: Record<string, unknown>, data: RuleNodeData) {
   let result = sockopt;
   for (const [key, buffer] of Object.entries(udpBufferFields)) {
-    const value = data.settings[key];
+    const value = ownValue(data.settings, key);
     const reset = data.native?.overrideKeys?.includes(key) && !data.overrides?.includes(key);
     if ((value === undefined || value === '' || data.coreDefaults?.includes(key)) && !reset)
       continue;

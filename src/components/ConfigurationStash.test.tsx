@@ -80,12 +80,10 @@ function Harness({
       onClose={close}
     />
   );
-  return maintenance ? (
+  return (
     <SubscriptionMaintenanceContext.Provider value={maintenance}>
       {content}
     </SubscriptionMaintenanceContext.Provider>
-  ) : (
-    content
   );
 }
 beforeEach(() => {
@@ -130,7 +128,7 @@ it('adds an outbound to an existing group and preserves it when the source refre
   const click = (label: string) =>
     act(async () =>
       [...container.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === label)!
+        .find((b) => b.textContent.trim() === label)!
         .click(),
     );
   await click('Add outbound');
@@ -260,7 +258,7 @@ it('serializes overlapping import clicks and preserves the existing stash on fai
   const previous = store.stash;
   await act(async () =>
     [...container.querySelectorAll('button')]
-      .find((b) => b.textContent?.includes('Import / add subscription'))!
+      .find((b) => b.textContent.includes('Import / add subscription'))!
       .click(),
   );
   await act(async () =>
@@ -298,7 +296,7 @@ it('serializes overlapping import clicks and preserves the existing stash on fai
 });
 
 const action = (label: string) =>
-  [...container.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!;
+  [...container.querySelectorAll('button')].find((button) => button.textContent.trim() === label)!;
 
 it('uses a single explicit Replace action with a selected executable profile and closes only on success', async () => {
   await act(async () => root.render(<Harness replace />));
@@ -318,10 +316,10 @@ it('uses a single explicit Replace action with a selected executable profile and
     }),
   );
   const replacementButton = [...container.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === 'Replace',
+    (b) => b.textContent.trim() === 'Replace',
   )!;
   expect(
-    [...container.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Replace'),
+    [...container.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Replace'),
   ).toHaveLength(1);
   expect((replacementButton as HTMLButtonElement).disabled).toBe(true);
   const choices = [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
@@ -370,7 +368,7 @@ it('does not follow an identically named/id profile in another group when the ch
     })),
   );
   const replacement = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-    (b) => b.textContent?.trim() === 'Replace',
+    (b) => b.textContent.trim() === 'Replace',
   )!;
   expect(replacement.disabled).toBe(true);
   await act(async () => replacement.click());
@@ -401,7 +399,7 @@ it('cannot recreate a removed subscription when saving its open draft', async ()
 const selectTab = async (label: string) =>
   act(async () =>
     [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((button) => button.textContent?.trim() === label)!
+      .find((button) => button.textContent.trim() === label)!
       .click(),
   );
 async function groupAction(group: string, label: string) {
@@ -409,7 +407,7 @@ async function groupAction(group: string, label: string) {
     container.querySelector<HTMLButtonElement>(`[aria-label="More actions for ${group}"]`)!.click(),
   );
   const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-    (button) => button.textContent?.trim() === label,
+    (button) => button.textContent.trim() === label,
   )!;
   await act(async () => item.click());
 }

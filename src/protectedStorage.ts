@@ -1,3 +1,4 @@
+import { parseJsonObject } from '@wayrill/core/xrayJson';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   readServiceStash,
@@ -20,6 +21,7 @@ type RestoreDocuments = {
 let restorePhase: 'idle' | 'committing' | 'pending' = 'idle';
 let startupRecovery: Promise<void> | undefined;
 let recoveryNotice: string | undefined;
+const restoreInProgress = () => restorePhase === 'committing';
 export const backupRestorePending = () => restorePhase === 'pending';
 export function takeBackupRecoveryNotice() {
   const notice = recoveryNotice;
@@ -41,30 +43,33 @@ async function finishRestore() {
   restorePhase = 'idle';
 }
 
-async function replayRestore(intent: RestoreIntent) {
+function readRestore(text: string): RestoreIntent {
+  const intent = parseJsonObject(text);
   if (
+    typeof intent.id !== 'string' ||
     !/^[0-9a-f]{32}$/.test(intent.id) ||
     typeof intent.workspace !== 'boolean' ||
     typeof intent.stash !== 'boolean'
   )
     throw new Error('The backup restore record is invalid.');
-  if (intent.preferences) validatePreferences(intent.preferences);
+  return {
+    id: intent.id,
+    workspace: intent.workspace,
+    stash: intent.stash,
+    ...(intent.preferences === undefined
+      ? {}
+      : { preferences: validatePreferences(intent.preferences) }),
+  };
+}
+async function replayRestore(intent: RestoreIntent) {
   const workspace = intent.workspace ? await requiredSlot('restore-workspace') : undefined;
   let stash: string | undefined;
   if (intent.stash) {
     const document = await requiredSlot('restore-stash');
     const base = await requiredSlot('restore-base');
-    let rejected = false;
-    try {
-      stash = await restoreServiceStash(intent.id, base, document, () => {
-        rejected = true;
-      });
-    } catch (error) {
-      // A completed rejection proves no Stash change. A lost reply leaves the
-      // checkpoint intact so the same identity can be reconciled on retry.
-      if (rejected) await finishRestore();
-      throw error;
-    }
+    // Only a confirmed rejection can clear the checkpoint. A lost reply must
+    // leave it available for reconciliation with the same restore identity.
+    stash = await restoreServiceStash(intent.id, base, document, finishRestore);
   }
   if (workspace !== undefined) {
     await writeSlot('workspace', workspace);
@@ -81,9 +86,9 @@ function recoverRestore() {
     if (pending !== null) {
       restorePhase = 'committing';
       try {
-        await replayRestore(JSON.parse(pending) as RestoreIntent);
+        await replayRestore(readRestore(pending));
       } catch (error) {
-        if (restorePhase === 'committing') {
+        if (restoreInProgress()) {
           restorePhase = 'pending';
           throw error;
         }
@@ -99,13 +104,13 @@ function recoverRestore() {
 
 export async function restoreProtectedWorkspace(documents: RestoreDocuments) {
   await recoverRestore();
-  if (restorePhase === 'committing') throw new Error('A backup restore is already running.');
+  if (restoreInProgress()) throw new Error('A backup restore is already running.');
   restorePhase = 'committing';
   return enqueue('workspace', async () => {
     try {
       const pending = await readSlot('restore');
       if (pending !== null) {
-        const intent = JSON.parse(pending) as RestoreIntent;
+        const intent = readRestore(pending);
         if (
           (intent.workspace ? await requiredSlot('restore-workspace') : undefined) !==
             documents.workspace ||

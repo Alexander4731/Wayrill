@@ -1,19 +1,19 @@
-import { jsonRecord as object, valueAt, jsonArray, parseJson } from './xrayJson';
+import { jsonText, jsonRecord as object, valueAt, jsonArray, parseJson } from './xrayJson';
 import type { SettingValue } from './settings';
 
 // These keys are derived by resolveNodeData, never saved in graph documents.
 // Omit native settings instead of baking resolved core values into JSON. This
 // preserves contextual defaults, and naturally follows the embedded core.
 export function omitCoreDefaults(
-  data: { kind: string; settings: Record<string, SettingValue>; coreDefaults?: string[] },
+  data: { kind: string; settings: Partial<Record<string, SettingValue>>; coreDefaults?: string[] },
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!data.coreDefaults?.length) return raw;
   const result = structuredClone(raw),
     s = data.settings,
-    network = String(s.network ?? valueAt(raw, ['streamSettings', 'network']) ?? 'raw'),
-    security = String(s.security ?? valueAt(raw, ['streamSettings', 'security']) ?? 'none');
-  const paths: Record<string, string[]> = {
+    network = jsonText(s.network ?? valueAt(raw, ['streamSettings', 'network']) ?? 'raw'),
+    security = jsonText(s.security ?? valueAt(raw, ['streamSettings', 'security']) ?? 'none');
+  const paths: Partial<Record<string, string[]>> = {
     udp: ['settings', 'udp'],
     sniffing: ['sniffing', 'enabled'],
     routeOnly: ['sniffing', 'routeOnly'],
@@ -111,8 +111,8 @@ export function omitCoreDefaults(
     else {
       let target: Record<string, unknown> = result;
       for (const part of path.slice(0, -1)) {
-        if (!object(target[part])) target[part] = {};
-        target = target[part] as Record<string, unknown>;
+        const child = target[part];
+        target = object(child) ? child : (target[part] = {});
       }
       target[path.at(-1)!] = advanced;
     }

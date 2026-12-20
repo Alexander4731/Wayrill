@@ -1,4 +1,4 @@
-import { jsonRecord } from '../graph/xrayJson';
+import { oneOf, jsonRecord } from '../graph/xrayJson';
 import { THEME_STORAGE_KEY } from '../theme';
 import {
   testSettingsKey,
@@ -22,10 +22,7 @@ const keys = [
 export type Preferences = Partial<Record<(typeof keys)[number], string | null>>;
 
 export function validatePreferences(value: unknown): Preferences {
-  if (
-    !jsonRecord(value) ||
-    Object.keys(value).some((key) => !keys.includes(key as (typeof keys)[number]))
-  )
+  if (!jsonRecord(value) || Object.keys(value).some((key) => !oneOf(keys, key)))
     throw new Error('Invalid application preferences.');
   for (const [key, text] of Object.entries(value)) {
     if (text === null) continue;

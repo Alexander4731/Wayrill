@@ -1,4 +1,4 @@
-import { Capture } from './capture.js';
+import { Capture, isSavedPage } from './capture.js';
 import { extensionApi } from './api.js';
 
 const api = extensionApi();
@@ -9,10 +9,8 @@ let storageError = '';
 const ready = Promise.all([api.storage.session.get('pages'), api.tabs.query({})])
   .then(([saved, tabs]) => {
     const open = new Set(tabs.filter((tab) => !tab.incognito).map((tab) => tab.id));
-    const pages = /** @type {import('./capture.js').Page[]} */ (
-      Array.isArray(saved.pages) ? saved.pages : []
-    );
-    capture = new Capture(pages.filter((page) => open.has(page.tabId)));
+    const pages = Array.isArray(saved.pages) ? saved.pages : [];
+    capture = new Capture(pages.filter((page) => isSavedPage(page) && open.has(page.tabId)));
   })
   .catch(() => {
     capture = new Capture();
@@ -71,9 +69,11 @@ api.webRequest.onErrorOccurred.addListener((request) => {
 api.tabs.onRemoved.addListener((tabId) => {
   change(() => capture.pages.delete(tabId));
 });
-api.tabs.onReplaced?.addListener((_added, removed) => {
-  change(() => capture.pages.delete(removed));
-});
+// Firefox does not expose the Chromium tab replacement event.
+if ('onReplaced' in api.tabs)
+  api.tabs.onReplaced.addListener((_added, removed) => {
+    change(() => capture.pages.delete(removed));
+  });
 api.runtime.onMessage.addListener((message, sender, respond) => {
   if (
     sender.id !== api.runtime.id ||

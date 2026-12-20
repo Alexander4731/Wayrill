@@ -1,4 +1,5 @@
-import type { SavedSession, ServerStatus } from './remoteClient';
+import { jsonRecord, hasKey } from '@wayrill/core/xrayJson';
+import { profileSourceNames, type SavedSession, type ServerStatus } from './remoteClient';
 
 export interface ManagedServer {
   id: string;
@@ -10,8 +11,8 @@ export interface ManagedServer {
 const storageKey = 'wayrill.aquifer.servers.v1';
 
 function validServer(value: unknown): value is ManagedServer {
-  if (!value || typeof value !== 'object') return false;
-  const { id, name, link, configPath } = value as ManagedServer;
+  if (!jsonRecord(value)) return false;
+  const { id, name, link, configPath } = value;
   return (
     typeof id === 'string' &&
     !!id &&
@@ -19,13 +20,16 @@ function validServer(value: unknown): value is ManagedServer {
     !!name.trim() &&
     typeof configPath === 'string' &&
     configPathProblem(configPath) === '' &&
-    !!link &&
+    jsonRecord(link) &&
+    (link.source === undefined || hasKey(profileSourceNames, link.source)) &&
+    (link.issue === undefined || typeof link.issue === 'string') &&
     typeof link.id === 'string' &&
     !!link.id &&
     typeof link.name === 'string' &&
     typeof link.host === 'string' &&
     !!link.host &&
     typeof link.user === 'string' &&
+    typeof link.port === 'number' &&
     Number.isInteger(link.port) &&
     link.port > 0 &&
     link.port <= 65535

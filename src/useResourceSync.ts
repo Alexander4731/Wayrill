@@ -1,4 +1,5 @@
-import { parseJson } from './graph/xrayJson';
+import { effectLifetime } from './effectLifetime';
+import { parseJsonObject } from './graph/xrayJson';
 import { useEffect, useMemo, useState } from 'react';
 import {
   desktopServiceAvailable,
@@ -30,23 +31,23 @@ export default function useResourceSync(graph: GraphState | null, instanceId: st
   }, [loaded, defaults]);
   useEffect(() => {
     if (!key || !instanceId || !desktopServiceAvailable()) return;
-    const schedule = parseJson(key) as Record<string, unknown>;
-    let active = true;
+    const schedule = parseJsonObject(key);
+    const lifetime = effectLifetime();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let wake: (() => void) | undefined;
     pending = pending
       .catch(() => {})
       .then(async () => {
-        if (!active) return;
-        for (let delay = 250; active; delay = Math.min(delay * 2, 5000)) {
+        if (!lifetime.active()) return;
+        for (let delay = 250; lifetime.active(); delay = Math.min(delay * 2, 5000)) {
           try {
             const base = await serviceCall<ResourceScheduleVersion>('resources.scheduleVersion');
-            if (!active || base.instanceId !== instanceId) return;
+            if (!lifetime.active() || base.instanceId !== instanceId) return;
             await serviceCall('resources.configure', { base, schedule });
-            if (active) setError('');
+            if (lifetime.active()) setError('');
             return;
           } catch (e) {
-            if (!active) return;
+            if (!lifetime.active()) return;
             const busy = !!e && typeof e === 'object' && 'code' in e && e.code === 'BUSY';
             const conflict =
               !!e && typeof e === 'object' && 'code' in e && e.code === 'RESOURCE_SCHEDULE_CHANGED';
@@ -64,7 +65,7 @@ export default function useResourceSync(graph: GraphState | null, instanceId: st
         }
       });
     return () => {
-      active = false;
+      lifetime.dispose();
       clearTimeout(timer);
       wake?.();
     };

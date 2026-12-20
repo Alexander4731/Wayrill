@@ -1,4 +1,10 @@
-import { isIpLiteral, dnsAddressProblem, domainProblem, ipProblem } from './addressValidation';
+import {
+  parseListenEndpoint,
+  isIpLiteral,
+  dnsAddressProblem,
+  domainProblem,
+  ipProblem,
+} from './addressValidation';
 import { cloneJson, jsonRecord, jsonText, jsonArray } from './xrayJson';
 export interface NativeField {
   key: string;
@@ -213,13 +219,8 @@ export function createNativeFieldEditor(parseJson: (text: string) => unknown) {
       if (problem) throw new Error(problem);
     }
     if (field.key === 'listen') {
-      const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(text);
-      if (
-        !match ||
-        !isIpLiteral(match[1] ?? match[2]) ||
-        Number(match[3]) < 1 ||
-        Number(match[3]) > 65535
-      )
+      const endpoint = parseListenEndpoint(text);
+      if (!endpoint || !isIpLiteral(endpoint.listen) || endpoint.port < 1 || endpoint.port > 65535)
         throw new Error(
           'Use an IP:port or [IPv6]:port. The service requires a loopback address and port 1024–65535.',
         );

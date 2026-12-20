@@ -1,3 +1,5 @@
+import { mapChanged } from '@wayrill/core/collections';
+import { isSettings } from '@wayrill/core/settings';
 import { parseResources, factoryResources, renameResourceReferences } from './resources';
 import { parseLocalPoolSettings } from './poolSettings';
 import {
@@ -15,7 +17,16 @@ import { fieldProblem } from './settingValidation';
 import { migrateUdpBufferDefaults, socketBufferValue, udpBufferFields } from './socketBuffers';
 import { proxyDefinition, inboundPreview, isInboundKind } from './inbounds';
 import { clearJsonUserAgents, rangeParts, validRange } from './trafficTuning';
-import { jsonEqual, jsonText, jsonArray, parseJson, parseJsonObject } from './xrayJson';
+import {
+  ownValue,
+  stringArray,
+  hasKey,
+  jsonEqual,
+  jsonText,
+  jsonArray,
+  parseJson,
+  parseJsonObject,
+} from './xrayJson';
 import {
   commonPath,
   commonKeys,
@@ -328,7 +339,7 @@ export const bindingsFor = (kind: NodeKind) => bindings.filter((b) => b.kinds.in
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !jsonArray(value);
 export function parseDefaults(raw: unknown): GlobalDefaults {
-  if (!record(raw) || raw.version !== 1 || !record(raw.settings))
+  if (!record(raw) || raw.version !== 1 || !isSettings(raw.settings))
     throw new Error('Invalid global defaults.');
   if (
     Object.keys(raw).some(
@@ -338,7 +349,7 @@ export function parseDefaults(raw: unknown): GlobalDefaults {
   )
     throw new Error('Unknown global default.');
   // Absence means core inheritance. Never replace missing keys with app factory values.
-  const settings = migrateUdpBufferDefaults({ ...raw.settings } as Record<string, SettingValue>);
+  const settings = migrateUdpBufferDefaults({ ...raw.settings });
   for (const field of fields) {
     if (!Object.hasOwn(settings, field.key)) continue;
     const problem = fieldProblem(field, settings);
@@ -356,13 +367,13 @@ export function parseDefaults(raw: unknown): GlobalDefaults {
 }
 export function parseOverrides(kind: NodeKind, raw: unknown): string[] {
   if (
-    !jsonArray(raw) ||
+    !stringArray(raw) ||
     raw.length > bindings.length ||
-    raw.some((k) => typeof k !== 'string' || !bindingFor(kind, k)) ||
+    raw.some((k) => !bindingFor(kind, k)) ||
     new Set(raw).size !== raw.length
   )
     throw new Error('Invalid node default overrides.');
-  return [...raw] as string[];
+  return [...raw];
 }
 export function resolveNodeData(data: RuleNodeData, defaults?: GlobalDefaults): RuleNodeData {
   if (!defaults || data.overrides === undefined) return data;
@@ -370,7 +381,7 @@ export function resolveNodeData(data: RuleNodeData, defaults?: GlobalDefaults): 
   const coreDefaults: string[] = [];
   for (const binding of bindingsFor(data.kind)) {
     if (data.overrides.includes(binding.nodeKey)) continue;
-    const configured = defaults.settings[binding.key];
+    const configured = ownValue(defaults.settings, binding.key);
     const field = sources.find((field) => field.key === binding.nodeKey);
     const value =
       configured ??
@@ -398,14 +409,12 @@ export function resolveNodeData(data: RuleNodeData, defaults?: GlobalDefaults): 
 }
 export function resolveGraph(graph: GraphState): GraphState {
   if (!graph.defaults) return graph;
-  let changed = false;
-  const nodes = graph.nodes.map((node) => {
+  const nodes = mapChanged(graph.nodes, (node) => {
     const data = resolveNodeData(node.data, graph.defaults);
     if (data === node.data) return node;
-    changed = true;
     return { ...node, data };
   });
-  return changed ? { ...graph, nodes } : graph;
+  return nodes === graph.nodes ? graph : { ...graph, nodes };
 }
 // New examples infer overrides by value. Saved graphs store explicit override keys.
 export function enableDefaults(graph: GraphState): GraphState {
@@ -496,13 +505,9 @@ export function defaultsProblems(defaults: GlobalDefaults): Diagnostic[] {
   try {
     parseResources(defaults.resources ?? factoryResources());
   } catch (e) {
-    add('resources', (e as Error).message);
+    add('resources', e instanceof Error ? e.message : String(e));
   }
-  if (
-    s.metricsEnabled &&
-    !String(s.metricsTag ?? '').trim() &&
-    !String(s.metricsListen ?? '').trim()
-  )
+  if (s.metricsEnabled && !String(s.metricsTag).trim() && !String(s.metricsListen).trim())
     add('metricsTag', 'Metrics needs a tag or a listen address.');
   if (
     s.metricsEnabled &&
@@ -680,7 +685,7 @@ export function settingDefaultState(
       network: jsonText(
         valueAt(root, ['streamSettings', 'method']) ??
           valueAt(root, ['streamSettings', 'network']) ??
-          data.settings.network ??
+          ownValue(data.settings, 'network') ??
           'raw',
       ),
     },
@@ -767,19 +772,15 @@ export function settingDefaultHint(
       network: jsonText(
         valueAt(root, ['streamSettings', 'method']) ??
           valueAt(root, ['streamSettings', 'network']) ??
-          data.settings.network ??
+          ownValue(data.settings, 'network') ??
           'raw',
       ),
     };
   if (binding) {
-    if (field.key in udpBufferFields && !data.overrides?.includes(field.key)) {
+    if (hasKey(udpBufferFields, field.key) && !data.overrides?.includes(field.key)) {
       const socket = valueAt(root, ['streamSettings', 'sockopt']);
       if (record(socket)) {
-        const size = socketBufferValue(
-          socket,
-          'udp',
-          udpBufferFields[field.key as keyof typeof udpBufferFields],
-        ).value;
+        const size = socketBufferValue(socket, 'udp', udpBufferFields[field.key]).value;
         if (size !== undefined && size !== Number(data.settings[field.key]) * 1024)
           return {
             text: `${size / 1024}`,

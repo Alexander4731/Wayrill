@@ -79,7 +79,7 @@ it('previews filtering, all candidate origins, exclusions and fallback across ta
   const table = container.querySelector('.policy-candidate-table')!;
   expect(table.textContent).toContain('Manual set · Public subscription');
   const search = [...container.querySelectorAll('input')].find((e) =>
-    e.parentElement?.textContent?.includes('Search resulting outbounds'),
+    e.parentElement?.textContent.includes('Search resulting outbounds'),
   )!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(

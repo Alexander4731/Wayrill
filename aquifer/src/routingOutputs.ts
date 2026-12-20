@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { readRuleTable, tableSettings } from './graph/rules';
 import { remoteView, routingDestinations, type RemoteView } from './remoteModel';
 import { get } from './nativeProperties';
@@ -31,7 +32,7 @@ export function readRoutingOutputs(view: RemoteView): RoutingOutput[] {
       ? [
           {
             ...output,
-            tag: String(target.data.settings.tag ?? ''),
+            tag: settingText(target.data.settings, 'tag'),
             group: target.data.kind === 'policy-group',
             targetId: target.id,
             fallback: table.defaultOutput === output.id,
@@ -177,10 +178,7 @@ export function retainRoutingOutputs(previous: RemoteView, next: RemoteView) {
   const current = readRoutingOutputs(next);
   const retained = readRoutingOutputs(previous).flatMap((output) => {
     const target = next.nodes.find((node) => node.id === output.targetId);
-    const tag =
-      target?.data.raw && typeof target.data.raw === 'object'
-        ? get(target.data.raw as Settings, 'tag')
-        : undefined;
+    const tag = jsonRecord(target?.data.raw) ? get(target.data.raw, 'tag') : undefined;
     return target && (typeof tag === 'string' || (output.fallback && tag === undefined))
       ? [
           {

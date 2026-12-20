@@ -1,10 +1,8 @@
-import { copyRoutingTrace } from './routingTrace';
-import { jsonArray, parseJson } from './xrayJson';
+import { requireRecords, requireRecord, stringArray, jsonArray, parseJson } from './xrayJson';
 import { isDisabledInbound } from './inboundState';
 import type { GraphState } from './types';
 import { intersectNativeProcesses } from '@wayrill/core/nativePredicates';
 import { LIMITS } from '../limits';
-import { readRuleTable } from './rules';
 
 import {
   parseApplicationSelectors,
@@ -14,7 +12,7 @@ import {
   processMaskPattern,
   type ApplicationSelector as CaptureSelector,
 } from './applications';
-export interface CapturePlan {
+interface CapturePlan {
   version: 2;
   tunSharing?: {
     tag: string;
@@ -31,40 +29,7 @@ export interface CapturePlan {
     masks: string[];
   }[];
 }
-/** Only enabled traffic paths grant a shared filter access to capture metadata. */
-export function captureReachableFilters(graph: GraphState): Set<string> {
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
-  const edges = new Map<string, typeof graph.edges>();
-  for (const edge of graph.edges) {
-    const outgoing = edges.get(edge.source) ?? [];
-    outgoing.push(edge);
-    edges.set(edge.source, outgoing);
-  }
-  const pending = graph.nodes.filter(
-    (node) => node.data.kind === 'tun-inbound' && !isDisabledInbound(node.data),
-  );
-  const filters = new Set<string>();
-  while (pending.length) {
-    const node = pending.pop()!;
-    const table =
-      node.data.kind === 'routing-filter' ? readRuleTable(node.data.settings) : undefined;
-    const outputs =
-      table &&
-      new Set([
-        table.defaultOutput,
-        ...table.rules.filter((rule) => rule.enabled).map((rule) => rule.output),
-      ]);
-    for (const edge of edges.get(node.id) ?? []) {
-      if (outputs && !outputs.has(edge.sourceHandle!)) continue;
-      const target = byId.get(edge.target);
-      if (target?.data.kind !== 'routing-filter' || filters.has(target.id)) continue;
-      filters.add(target.id);
-      pending.push(target);
-    }
-  }
-  return filters;
-}
-export function compileCapturePlan(graph: GraphState): CapturePlan | undefined {
+function compileCapturePlan(graph: GraphState): CapturePlan | undefined {
   const tuns = graph.nodes.filter(
     (n) => n.data.kind === 'tun-inbound' && !isDisabledInbound(n.data),
   );
@@ -99,19 +64,16 @@ export function compileCapturePlan(graph: GraphState): CapturePlan | undefined {
 
 /** Keep Xray's first-match rules intact; carry every matching Windows predicate
  * in TUN identity metadata so Xray chooses the route. */
-export function compileCaptureRouting(
-  graph: GraphState,
-  config: Record<string, unknown>,
-): CapturePlan | undefined {
+export function compileCaptureRouting(graph: GraphState, config: Record<string, unknown>): void {
   const plan = compileCapturePlan(graph);
-  const routing = config.routing as { rules?: Record<string, unknown>[] } | undefined;
-  const rules = routing?.rules ?? [];
+  const routing = config.routing === undefined ? undefined : requireRecord(config.routing);
+  const rules = requireRecords(routing?.rules ?? []);
   if (!plan) {
     if (rules.some((r) => r._wayrillApplications))
       throw new Error(
         'Windows apps, services and child-process conditions require a connected TUN source.',
       );
-    return undefined;
+    return;
   }
   const predicates: CaptureSelector[][] = [],
     keys = new Map<string, number>();
@@ -128,17 +90,17 @@ export function compileCaptureRouting(
     return predicates.length - 1;
   };
   const captureTags = new Set(plan.inputs.map((i) => i.tag));
-  const allTags = (config.inbounds as Record<string, unknown>[]).map((i) => String(i.tag));
+  const allTags = requireRecords(config.inbounds).map((i) => String(i.tag));
   const icsTag = plan.tunSharing?.tag;
-  const output: Record<string, unknown>[] = [];
+  const output: (Record<string, unknown> & { _wayrillRequired?: number[] })[] = [];
   for (const rule of rules) {
-    const groups =
-      (rule._wayrillApplications as string[] | undefined)?.map((s) =>
-        parseApplicationSelectors(parseJson(s)),
-      ) ?? [];
+    const selectors = rule._wayrillApplications;
+    if (selectors !== undefined && !stringArray(selectors))
+      throw new Error('Invalid routing application selectors.');
+    const groups = selectors?.map((s) => parseApplicationSelectors(parseJson(s))) ?? [];
     if (jsonArray(rule.process) && rule.process.length)
       groups.push(nativeProcessSelectors(rule.process.map(String)));
-    const clean = copyRoutingTrace(rule, { ...rule });
+    const clean = { ...rule };
     delete clean._wayrillApplications;
     if (!groups.length) {
       output.push(clean);
@@ -160,10 +122,7 @@ export function compileCaptureRouting(
           (previous, names) =>
             intersectNativeProcesses(previous, names, LIMITS.maxPredicateTerms) ?? [],
         );
-        if (processes.length)
-          output.push(
-            copyRoutingTrace(clean, { ...clean, inboundTag: ordinary, process: processes }),
-          );
+        if (processes.length) output.push({ ...clean, inboundTag: ordinary, process: processes });
       }
     }
     if (captured.length) {
@@ -172,19 +131,17 @@ export function compileCaptureRouting(
           'A local capture application condition cannot also match an inbound account email.',
         );
       delete clean.process;
-      output.push(
-        copyRoutingTrace(clean, {
-          ...clean,
-          inboundTag: captured,
-          _wayrillRequired: groups.map(index),
-        }),
-      );
+      output.push({
+        ...clean,
+        inboundTag: captured,
+        _wayrillRequired: groups.map(index),
+      });
     }
   }
   const masks = processProfiles(predicates);
   for (const rule of output) {
     if (rule._wayrillRequired) {
-      rule.user = [processMaskPattern(rule._wayrillRequired as number[], predicates.length)];
+      rule.user = [processMaskPattern(rule._wayrillRequired, predicates.length)];
       delete rule._wayrillRequired;
     }
   }
@@ -195,6 +152,4 @@ export function compileCaptureRouting(
   }
   if (new TextEncoder().encode(JSON.stringify(plan)).length > 2 * 1024 * 1024)
     throw new Error('Windows capture plan exceeds 2 MiB.');
-  plan.inputs = plan.inputs.filter((input) => input.predicates.length > 0);
-  return plan.inputs.length || plan.tunSharing ? plan : undefined;
 }

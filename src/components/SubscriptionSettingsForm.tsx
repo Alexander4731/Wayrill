@@ -4,10 +4,11 @@ import useModalDialog from './useModalDialog';
 import type { StashGroup } from '../profiles/import';
 import {
   maintenanceDefaults,
-  validMaintenance,
+  validRefreshMinutes,
+  validMaxRetries,
   type SubscriptionMaintenance,
 } from '../profiles/subscriptionState';
-import { jsonArray, parseJson } from '../graph/xrayJson';
+import { stringRecord, parseJson } from '../graph/xrayJson';
 import { boundedText } from '../text';
 import { appVersion } from '../version';
 import { subscriptionUrlKey } from '../profiles/subscriptionManagement';
@@ -50,16 +51,16 @@ export default function SubscriptionSettingsForm({
   const [name, setName] = useState(group?.name ?? 'Imported configurations');
   const [url, setUrl] = useState(group?.url ?? '');
   const [acknowledgedUrl, setAcknowledgedUrl] = useState('');
+  const address = url.trim();
+  const hasUrl = address.length > 0;
+  const urlKey = hasUrl ? subscriptionUrlKey(address) : '';
   const duplicate =
-    url.trim() &&
-    (!group || subscriptionUrlKey(group.url ?? '') !== subscriptionUrlKey(url)) &&
+    hasUrl &&
+    (!group || subscriptionUrlKey(group.url) !== urlKey) &&
     groups.find(
-      (value) =>
-        value.id !== group?.id &&
-        value.url &&
-        subscriptionUrlKey(value.url) === subscriptionUrlKey(url),
+      (value) => value.id !== group?.id && value.url && subscriptionUrlKey(value.url) === urlKey,
     );
-  const duplicatePending = !!duplicate && acknowledgedUrl !== subscriptionUrlKey(url);
+  const duplicatePending = !!duplicate && acknowledgedUrl !== urlKey;
   const [urlFocused, setUrlFocused] = useState(false);
   const [agent, setAgent] = useState(group?.userAgent ?? '');
   const [headers, setHeaders] = useState(JSON.stringify(group?.headers ?? {}, null, 2));
@@ -73,38 +74,37 @@ export default function SubscriptionSettingsForm({
   );
   const [error, setError] = useState('');
   const advanced = useRef<HTMLDetailsElement>(null);
-  const hasUrl = !!url.trim();
   const set = (patch: Partial<SubscriptionMaintenance>) => {
     const next = { ...maintenance, ...patch };
-    const interval = (n: number) => Number.isInteger(n) && n >= 1 && n <= 10080;
     // Hidden options must never leave an invalid draft that cannot be saved.
-    if (!next.autoRefresh && !interval(next.refreshMinutes))
+    if (!next.autoRefresh && !validRefreshMinutes(next.refreshMinutes))
       next.refreshMinutes = maintenanceDefaults.refreshMinutes;
-    if (
-      !next.removeUnreachable &&
-      (!Number.isInteger(next.maxRetries) || next.maxRetries < 0 || next.maxRetries > 5)
-    )
+    if (!next.removeUnreachable && !validMaxRetries(next.maxRetries))
       next.maxRetries = maintenanceDefaults.maxRetries;
     setMaintenance(next);
   };
   const effectiveMaintenance = hasUrl
     ? maintenance
     : { ...maintenance, autoRefresh: false, refreshMinutes: maintenanceDefaults.refreshMinutes };
+  const canSubmit =
+    !busy &&
+    !!name.trim() &&
+    (mode === 'paste'
+      ? !!content.trim()
+      : (!!group || hasUrl) &&
+        !duplicatePending &&
+        validRefreshMinutes(effectiveMaintenance.refreshMinutes) &&
+        validMaxRetries(effectiveMaintenance.maxRetries));
   const submit = (refresh = false) => {
-    if (
-      busy ||
-      !name.trim() ||
-      (mode === 'url' && (duplicatePending || !validMaintenance(effectiveMaintenance)))
-    )
-      return;
+    if (!canSubmit) return;
     setError('');
     if (mode === 'paste') {
       onSubmit({ kind: 'paste', name: name.trim(), content });
       return;
     }
     try {
-      const address = url.trim();
-      if (address || !group) {
+      let parsed = group?.headers ?? {};
+      if (hasUrl) {
         let parsedUrl: URL;
         try {
           parsedUrl = new URL(address);
@@ -124,18 +124,10 @@ export default function SubscriptionSettingsForm({
           if (advanced.current) advanced.current.open = true;
           throw new Error('Enable Allow unencrypted HTTP, or use HTTPS.');
         }
-      }
-      let parsed: unknown = group?.headers ?? {};
-      if (hasUrl) {
         try {
-          parsed = parseJson(headers);
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            jsonArray(parsed) ||
-            !Object.values(parsed).every((value) => typeof value === 'string')
-          )
-            throw new Error('Expected text values.');
+          const values = parseJson(headers);
+          if (!stringRecord(values)) throw new Error('Expected text values.');
+          parsed = values;
         } catch {
           if (advanced.current) advanced.current.open = true;
           throw new Error('Request headers must be a JSON object with text values.');
@@ -148,7 +140,7 @@ export default function SubscriptionSettingsForm({
           name: name.trim(),
           url: address,
           userAgent: agent,
-          headers: parsed as Record<string, string>,
+          headers: parsed,
           allowHttp,
           maintenance: effectiveMaintenance,
         },
@@ -188,7 +180,7 @@ export default function SubscriptionSettingsForm({
         aria-label={group ? 'Subscription settings' : 'Import configurations'}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy) submit();
+          submit();
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
@@ -295,9 +287,7 @@ export default function SubscriptionSettingsForm({
                       <input
                         type="checkbox"
                         checked={!duplicatePending}
-                        onChange={(event) =>
-                          setAcknowledgedUrl(event.target.checked ? subscriptionUrlKey(url) : '')
-                        }
+                        onChange={(event) => setAcknowledgedUrl(event.target.checked ? urlKey : '')}
                       />
                       Use it in a separate group
                     </label>
@@ -314,26 +304,24 @@ export default function SubscriptionSettingsForm({
                         />
                         Refresh automatically
                       </label>
-                      {hasUrl && (
-                        <label className="editor-field">
-                          <span>Update interval (minutes)</span>
-                          <input
-                            className="text-control"
-                            type="number"
-                            min="1"
-                            max="10080"
-                            disabled={!maintenance.autoRefresh}
-                            value={
-                              Number.isNaN(maintenance.refreshMinutes)
-                                ? ''
-                                : maintenance.refreshMinutes
-                            }
-                            onChange={(event) =>
-                              set({ refreshMinutes: event.currentTarget.valueAsNumber })
-                            }
-                          />
-                        </label>
-                      )}
+                      <label className="editor-field">
+                        <span>Update interval (minutes)</span>
+                        <input
+                          className="text-control"
+                          type="number"
+                          min="1"
+                          max="10080"
+                          disabled={!maintenance.autoRefresh}
+                          value={
+                            Number.isNaN(maintenance.refreshMinutes)
+                              ? ''
+                              : maintenance.refreshMinutes
+                          }
+                          onChange={(event) =>
+                            set({ refreshMinutes: event.currentTarget.valueAsNumber })
+                          }
+                        />
+                      </label>
                     </div>
                     <details
                       ref={advanced}
@@ -412,28 +400,14 @@ export default function SubscriptionSettingsForm({
           )}
         </fieldset>
         <div className="action-row subscription-settings-actions">
-          <button
-            type="submit"
-            className="primary-button"
-            disabled={
-              busy ||
-              !name.trim() ||
-              (mode === 'paste'
-                ? !content.trim()
-                : (!group && !hasUrl) ||
-                  duplicatePending ||
-                  !validMaintenance(effectiveMaintenance))
-            }
-          >
+          <button type="submit" className="primary-button" disabled={!canSubmit}>
             {group ? 'Save settings' : mode === 'paste' ? 'Import into stash' : 'Add & download'}
           </button>
           {group && hasUrl && (
             <button
               type="button"
               className="secondary-button"
-              disabled={
-                busy || !name.trim() || duplicatePending || !validMaintenance(effectiveMaintenance)
-              }
+              disabled={!canSubmit}
               onClick={() => submit(true)}
             >
               Save & refresh

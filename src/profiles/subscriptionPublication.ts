@@ -1,4 +1,6 @@
-import { encodeStashGroup, decodeStashGroups } from './stashEncoding';
+import { parseJsonObject, stringArray } from '../graph/xrayJson';
+import { validateStash } from './import';
+import { encodeStashGroup } from './stashEncoding';
 import { policyProfileId } from '../graph/profileIdentity';
 import type { Stash, StashEntry, StashGroup } from './import';
 
@@ -8,9 +10,12 @@ interface Publication {
   availability?: string[];
 }
 export function readPublication(text: string): Publication {
-  const value = JSON.parse(text) as Publication;
-  decodeStashGroups([value.group]);
-  return value;
+  const { group, availability } = parseJsonObject(text);
+  if (availability !== undefined && !stringArray(availability))
+    throw new Error('Invalid subscription availability.');
+  const stash: unknown = { format: 'wayrill.stash', version: 4, groups: [group] };
+  validateStash(stash, 'service');
+  return { group: stash.groups[0], availability };
 }
 function encode({ group, availability }: Publication) {
   return JSON.stringify({ group: JSON.parse(encodeStashGroup(group)) as unknown, availability });

@@ -17,11 +17,12 @@ export function maskLogDestination(destination: string, mask: string): string {
     if (mask === 'full') return `[masked IPv6]${port}`;
     try {
       const canonical = new URL(`http://${host}`).hostname.slice(1, -1);
-      const [left, right] = canonical.split('::');
+      const halves = canonical.split('::');
+      const [left, right] = halves;
       const leading = left ? left.split(':') : [];
       const trailing = right ? right.split(':') : [];
       const groups =
-        right === undefined
+        halves.length === 1
           ? leading
           : [
               ...leading,

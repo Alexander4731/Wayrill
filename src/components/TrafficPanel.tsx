@@ -137,7 +137,7 @@ function TrafficPanel({
         ? 'Loading endpoint counters…'
         : runtime.desktop && !runtime.connected
           ? 'Endpoint counters are unavailable while the service is offline.'
-          : runtime.snapshot?.core?.state === 'stopped'
+          : runtime.snapshot?.core.state === 'stopped'
             ? 'No endpoint counters. Start the applied graph to collect statistics.'
             : 'No endpoint counters available for this session.';
   const ratesAvailable = paused ? paused.ratesAvailable : live;
@@ -210,7 +210,8 @@ function TrafficPanel({
         const menu = event.currentTarget.querySelector<HTMLDetailsElement>(
           '.traffic-display-disclosure',
         );
-        if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
+        if (menu?.open && event.target instanceof Node && !menu.contains(event.target))
+          menu.open = false;
       }}
     >
       <div className="rule-editor-titlebar">

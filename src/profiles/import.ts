@@ -1,21 +1,27 @@
+import { isSettings } from '@wayrill/core/settings';
 import { encodeStashGroup, decodeStashGroups } from './stashEncoding';
 import { validHealth, normalizeMaintenance, validMaintenance } from './subscriptionState';
-import { jsonArray, jsonRecord, parseJson } from '../graph/xrayJson';
+import {
+  stringArray,
+  recordOrEmpty as record,
+  jsonArray,
+  jsonRecord,
+  parseJson,
+} from '../graph/xrayJson';
 import { DEFAULT_GROUP_ID, type StashDraft } from './stashModel';
 import { parseOverrides } from '../graph/defaults';
-import { parseNativeProjection } from '../graph/xrayProjection';
+import { validateNativeProjection } from '@wayrill/core/nativeProjection';
 import { validatePreparedProfile, remapPreparedSubscriptions } from '../graph/composites';
 import { LIMITS } from '../limits';
 import { getDefinition, validateSettings } from '../graph/catalog';
 import { outboundProblems } from '../graph/outbounds';
 import { fieldProblem } from '../graph/settingValidation';
 import { normalizeUserAgent } from '../graph/trafficTuning';
-import type { NodeKind, SettingValue } from '../graph/types';
+import type { SettingValue } from '../graph/types';
 import {
   commonKeys,
   hydrateProtocolCommon,
   isProtocolOutbound,
-  protocolOutboundKinds,
   specForProtocol,
 } from '../graph/protocols';
 import {
@@ -27,19 +33,17 @@ import {
   type ImportedGroup,
   type ProfileImportResult,
 } from '@wayrill/core/subscriptionImport';
-import { basicOutboundSettings, vlessLinkSettings } from '@wayrill/core/profileImport';
+export type { Profile, ProfileKind } from '@wayrill/core/profileImport';
+import {
+  basicOutboundSettings,
+  vlessLinkSettings,
+  isProfile,
+  isOutboundKind,
+  type Profile,
+  type ProfileKind,
+} from '@wayrill/core/profileImport';
 export { decodeBase64 } from '@wayrill/core/base64';
 export { MAX_IMPORT, MAX_STASH, MAX_ENTRIES } from '@wayrill/core/subscriptionImport';
-export type ProfileKind =
-  | Extract<NodeKind, 'vless-outbound' | 'socks-outbound' | 'direct-outbound' | 'block-outbound'>
-  | (typeof protocolOutboundKinds)[number]
-  | 'policy-group'
-  | 'proxy-chain'
-  | 'xray-outbound';
-export interface Profile {
-  kind: ProfileKind;
-  settings: Record<string, SettingValue>;
-}
 export interface StashEntry extends ImportedEntry<Profile> {
   starred?: boolean;
   sourceCopyOf?: string;
@@ -59,8 +63,6 @@ export interface Stash {
   groups: StashGroup[];
 }
 export type ImportResult = ProfileImportResult<StashGroup>;
-const record = (x: unknown): Record<string, unknown> =>
-  x && typeof x === 'object' && !jsonArray(x) ? (x as Record<string, unknown>) : {};
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const json = (x: unknown) => JSON.stringify(x);
 function checked(kind: ProfileKind, settings: Record<string, SettingValue>): Profile {
@@ -124,7 +126,15 @@ export const { parseEntry, importProfiles } = createSubscriptionImporter({
 export function parseStash(text: string): Stash {
   if (new TextEncoder().encode(text).length > 64 * 1024 * 1024)
     throw new Error('Stash exceeds 64 MiB.');
-  const value = record(parseJson(text));
+  const value = parseJson(text);
+  validateStash(value);
+  return value;
+}
+export function validateStash(
+  value: unknown,
+  source: 'import' | 'service' = 'import',
+): asserts value is Stash {
+  if (!jsonRecord(value)) throw new Error('Unsupported stash file.');
   if (
     value.format === 'wayrill.stash' &&
     value.version === 4 &&
@@ -149,6 +159,7 @@ export function parseStash(text: string): Stash {
       typeof g.id !== 'string' ||
       ids.has(g.id) ||
       typeof g.name !== 'string' ||
+      (g.updatedAt != null && typeof g.updatedAt !== 'number') ||
       typeof g.url !== 'string' ||
       !jsonArray(g.entries) ||
       typeof g.userAgent !== 'string' ||
@@ -168,6 +179,7 @@ export function parseStash(text: string): Stash {
       )
     )
       throw new Error('Invalid subscription maintenance settings.');
+    g.updatedAt ??= null;
     ids.add(g.id);
     count += g.entries.length;
     const entryIds = new Set<string>();
@@ -193,49 +205,33 @@ export function parseStash(text: string): Stash {
       if (e.draft !== undefined) {
         const d = record(e.draft);
         if (
-          ![
-            'vless-outbound',
-            'socks-outbound',
-            'direct-outbound',
-            'block-outbound',
-            ...protocolOutboundKinds,
-            'policy-group',
-            'proxy-chain',
-            'xray-outbound',
-          ].includes(str(d.kind)) ||
+          !isOutboundKind(d.kind) ||
           typeof d.description !== 'string' ||
           d.description.length > 4096
         )
           throw new Error('Invalid Stash draft.');
-        validateSettings(d.kind as NodeKind, d.settings);
-        parseOverrides(d.kind as NodeKind, d.overrides);
-        if (d.native !== undefined) parseNativeProjection(d.native);
+        if (!isSettings(d.settings)) throw new Error('Invalid Stash draft settings.');
+        if (source === 'import') {
+          validateSettings(d.kind, d.settings);
+          parseOverrides(d.kind, d.overrides);
+        } else if (d.overrides !== undefined && !stringArray(d.overrides))
+          throw new Error('Invalid Stash overrides.');
+        if (d.native !== undefined) validateNativeProjection(d.native);
         if (e.profile && record(e.profile).kind !== d.kind)
           throw new Error('Stash draft and profile kinds differ.');
       }
-      if (e.profile) {
-        const p = record(e.profile);
-        if (
-          ![
-            'vless-outbound',
-            'socks-outbound',
-            'direct-outbound',
-            'block-outbound',
-            ...protocolOutboundKinds,
-            'policy-group',
-            'proxy-chain',
-            'xray-outbound',
-          ].includes(str(p.kind))
-        )
-          throw new Error('Invalid stash node kind.');
-        checked(p.kind as ProfileKind, record(p.settings) as Record<string, SettingValue>);
-        if (['policy-group', 'proxy-chain'].includes(str(p.kind)))
-          validatePreparedProfile(p as unknown as Profile);
+      if (e.profile != null) {
+        const p = e.profile;
+        if (!isProfile(p)) throw new Error('Invalid stash node kind or settings.');
+        if (source === 'service') continue;
+        checked(p.kind, p.settings);
+        if (p.kind === 'policy-group' || p.kind === 'proxy-chain') validatePreparedProfile(p);
+      } else {
+        e.profile = null;
       }
     }
   }
   if (count > MAX_ENTRIES) throw new Error('The stash supports 50,000 entries total.');
-  return value as unknown as Stash;
 }
 // History retains old Stash objects. WeakMap values would therefore retain a
 // full serialized subscription for every undo snapshot. Cache only the latest

@@ -1,3 +1,4 @@
+import { effectLifetime } from '../effectLifetime';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, Pause, Play, RotateCcw, Search } from 'lucide-react';
 import { desktopServiceAvailable, errorText, serviceCall } from '../serviceClient';
@@ -130,13 +131,13 @@ function FilterRoutingLog({
   const [position, setPosition] = useState({ top: 0, height: 320 });
   useEffect(() => {
     if (paused || !desktopServiceAvailable()) return;
-    let disposed = false;
+    const lifetime = effectLifetime();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       // A pause/resume can happen while a pipe response is still in flight.
       // Wait for it without applying data requested before the pause.
       if (inFlight.current) await inFlight.current.catch(() => {});
-      if (disposed) return;
+      if (!lifetime.active()) return;
       try {
         const request = serviceCall<RoutingLogSnapshot>('routing.log', {
           filterId,
@@ -144,21 +145,21 @@ function FilterRoutingLog({
         });
         inFlight.current = request;
         const page = await request;
-        if (!disposed) {
+        if (lifetime.active()) {
           cursor.current = page.cursor;
           setLive((previous) => applyPage(previous, page));
           setError(null);
         }
       } catch (failure) {
-        if (!disposed) setError(errorText(failure));
+        if (lifetime.active()) setError(errorText(failure));
       } finally {
         inFlight.current = null;
-        if (!disposed) timer = setTimeout(() => void poll(), 1000);
+        if (lifetime.active()) timer = setTimeout(() => void poll(), 1000);
       }
     };
     void poll();
     return () => {
-      disposed = true;
+      lifetime.dispose();
       clearTimeout(timer);
     };
   }, [filterId, paused]);
@@ -239,7 +240,7 @@ function FilterRoutingLog({
     if (!paused && following.current) {
       top = bottom;
     } else if (previous.rows !== rows && previous.instanceId === instanceId) {
-      const anchor = previous.rows[Math.floor(previous.top / rowHeight)];
+      const anchor = previous.rows.at(Math.floor(previous.top / rowHeight));
       const index = anchor ? rows.findIndex((row) => !precedes(row.id, anchor.id)) : -1;
       if (index >= 0) top = index * rowHeight + (previous.top % rowHeight);
     }

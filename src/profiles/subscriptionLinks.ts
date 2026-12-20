@@ -1,3 +1,5 @@
+import { mapChanged } from '@wayrill/core/collections';
+import { isProfileNode } from '@wayrill/core/profileImport';
 import { readPolicySources, type PolicyReference } from '../graph/policySources';
 import { readProxyChain } from '../graph/proxyChains';
 import { policyProfileId } from '../graph/profileIdentity';
@@ -63,31 +65,29 @@ export function bindSubscriptionLinks(
     }
     return value;
   };
-  let changed = false;
-  const groups = stash.groups.map((group) => {
-    let groupChanged = false;
-    const entries = group.entries.map((entry) => {
+  const groups = mapChanged(stash.groups, (group) => {
+    const entries = mapChanged(group.entries, (entry) => {
       if (entry.locked || !entry.profile) return entry;
       const next = profile(entry.profile);
       if (next === entry.profile) return entry;
-      groupChanged = changed = true;
       return {
         ...entry,
         profile: next,
         ...(entry.draft ? { draft: { ...entry.draft, settings: next.settings } } : {}),
       };
     });
-    return groupChanged ? { ...group, entries } : group;
+    return entries === group.entries ? group : { ...group, entries };
   });
-  let graphChanged = false;
-  const nodes = graph?.nodes.map((node) => {
-    const next = profile(node.data as Profile);
-    if (next === node.data) return node;
-    graphChanged = true;
-    return { ...node, data: { ...node.data, settings: next.settings } };
-  });
+  const nodes =
+    graph &&
+    mapChanged(graph.nodes, (node) => {
+      if (!isProfileNode(node.data)) return node;
+      const next = profile(node.data);
+      if (next === node.data) return node;
+      return { ...node, data: { ...node.data, settings: next.settings } };
+    });
   return {
-    stash: changed ? { ...stash, groups } : stash,
-    graph: graph && graphChanged ? { ...graph, nodes: nodes! } : graph,
+    stash: groups === stash.groups ? stash : { ...stash, groups },
+    graph: graph && nodes && nodes !== graph.nodes ? { ...graph, nodes } : graph,
   };
 }

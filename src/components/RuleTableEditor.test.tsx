@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.getAttribute('aria-label') === name || b.textContent?.trim() === name,
+    (b) => b.getAttribute('aria-label') === name || b.textContent.trim() === name,
   )!;
 it('requires a matching choice for combined v2rayN lists and saves that choice with the source', async () => {
   const graph = createRoutingExample();
@@ -311,7 +311,7 @@ it('keeps authored enable switches and entries when missing geodata is skipped a
     ),
   );
   const enabled = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((i) =>
-    i.parentElement?.textContent?.includes('Rule enabled'),
+    i.parentElement?.textContent.includes('Rule enabled'),
   )!;
   expect(enabled.checked).toBe(true);
   expect(node.data).toEqual(before);

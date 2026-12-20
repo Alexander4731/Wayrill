@@ -1,3 +1,5 @@
+import type { Profile } from '@wayrill/core/profileImport';
+import { settingText } from '@wayrill/core/settings';
 import { jsonText, jsonArray, parseJson } from './xrayJson';
 import { copyOutboundBundle, ProfileDialerTags } from '@wayrill/core/outboundReferences';
 import { LIMITS } from '../limits';
@@ -25,7 +27,6 @@ const jsonRecord = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !jsonArray(v);
 const isXrayOutbound = (n: RuleNode) =>
   isExecutableOutboundKind(n.data.kind) || n.data.kind === 'xray-outbound';
-export const isPolicyKind = (kind: string) => kind === 'policy-group' || kind === 'observatory';
 
 export const strategies = ['random', 'roundRobin', 'leastPing', 'leastLoad'] as const;
 const jsonField = (
@@ -340,23 +341,8 @@ export function policyProblems(data: RuleNodeData): Diagnostic[] {
           add('tolerance', 'Use a failure ratio from 0 to 1.');
         if (lines(s.baselines).some((v) => !(durationValue(v) > 0)))
           add('baselines', 'Baselines must be positive durations.');
-        if (s.costs) {
-          const weights: unknown = parseJson(String(s.costs));
-          if (
-            !jsonArray(weights) ||
-            weights.some(
-              (w) =>
-                !jsonRecord(w) ||
-                typeof w.match !== 'string' ||
-                !w.match ||
-                typeof w.regexp !== 'boolean' ||
-                typeof w.value !== 'number' ||
-                !Number.isFinite(w.value) ||
-                w.value < 0,
-            )
-          )
-            add('costs', 'Use an array of match, regexp and nonnegative numeric value fields.');
-        }
+        if (s.costs && !validWeights(parseJson(String(s.costs))))
+          add('costs', 'Use an array of match, regexp and nonnegative numeric value fields.');
       }
       extras(data, 'extra', ['tag', 'selector', 'strategy', 'fallbackTag']);
       extras(data, 'strategyExtra', ['costs', 'baselines', 'expected', 'maxRTT', 'tolerance']);
@@ -414,40 +400,6 @@ export function policyProblems(data: RuleNodeData): Diagnostic[] {
   }
   return issues;
 }
-// Candidate and fallback references live inside the group; only observation is a wire.
-export function editPolicyGraph(
-  graph: GraphState,
-  nodeId: string,
-  settings: RuleNodeData['settings'],
-  observerId?: string,
-  observer?: RuleNode,
-): GraphState {
-  const node = graph.nodes.find((n) => n.id === nodeId);
-  if (!node || !(isPolicyKind(node.data.kind) || node.data.kind === 'proxy-chain'))
-    throw new Error('Policy node no longer exists.');
-  const nodes = graph.nodes.map((n) =>
-    n.id === nodeId
-      ? { ...n, data: { ...n.data, settings } }
-      : observer?.id === n.id
-        ? observer
-        : n,
-  );
-  if (observer && !nodes.some((n) => n.id === observer.id)) nodes.push(observer);
-  const edges = graph.edges.filter((e) => e.source !== nodeId);
-  if (['policy-group', 'proxy-chain'].includes(node.data.kind) && observerId) {
-    edges.push({
-      id:
-        graph.edges.find(
-          (e) => e.source === nodeId && e.target === observerId && e.sourceHandle === 'observation',
-        )?.id ?? crypto.randomUUID(),
-      source: nodeId,
-      sourceHandle: 'observation',
-      target: observerId,
-      targetHandle: 'in',
-    });
-  }
-  return { ...graph, nodes, edges };
-}
 
 export function policyGraphProblems(graph: GraphState): Diagnostic[] {
   const issues: Diagnostic[] = [],
@@ -490,11 +442,27 @@ export function policyGraphProblems(graph: GraphState): Diagnostic[] {
 
 export interface PolicyCompilation {
   rules?: Record<string, unknown>[];
-  displayNames: Record<string, string>;
   balancers: Record<string, unknown>[];
   outbounds: Record<string, unknown>[];
   observation: Record<string, unknown>;
   warnings: string[];
+}
+function validWeights(
+  value: unknown,
+): value is { match: string; regexp: boolean; value: number }[] {
+  return (
+    jsonArray(value) &&
+    value.every(
+      (w) =>
+        jsonRecord(w) &&
+        typeof w.match === 'string' &&
+        w.match.length > 0 &&
+        typeof w.regexp === 'boolean' &&
+        typeof w.value === 'number' &&
+        Number.isFinite(w.value) &&
+        w.value >= 0,
+    )
+  );
 }
 export function compilePolicies(
   graph: GraphState,
@@ -506,7 +474,6 @@ export function compilePolicies(
     throw new Error(
       'Use one shared observatory per graph. Xray strategies consume one observation provider.',
     );
-  const displayNames: Record<string, string> = {};
   const extraOutbounds: Record<string, unknown>[] = [],
     usedTags = new Set(available.map((o) => String(o.tag))),
     aliases = new Map<string, string>(),
@@ -524,7 +491,7 @@ export function compilePolicies(
   const profileNodes = new Map<string, RuleNode>();
   const identities = new Map<string, string>(),
     originalTags = new ProfileDialerTags();
-  const addProfile = (node: RuleNode, profile: import('../profiles/import').Profile) => {
+  const addProfile = (node: RuleNode, profile: Profile) => {
     if (graph.nodes.some((n) => n.id === node.id))
       throw new Error('A graph node ID conflicts with an internal policy profile.');
     const identity = policyProfileIdentity(profile),
@@ -533,7 +500,7 @@ export function compilePolicies(
       throw new Error('Policy profile identity collision; the outbound set was not changed.');
     identities.set(node.id, identity);
     profileNodes.set(node.id, node);
-    originalTags.add(String(profile.settings.tag ?? ''), String(node.data.settings.tag));
+    originalTags.add(settingText(profile.settings, 'tag'), String(node.data.settings.tag));
   };
   for (const group of groups) {
     const sources = readPolicySources(group.data);
@@ -568,8 +535,6 @@ export function compilePolicies(
         throw new Error('Generated policy destination conflicts with an existing tag.');
       usedTags.add(String(item.tag));
       extraOutbounds.push(item);
-      displayNames[String(item.tag)] =
-        item.tag === tag ? node.data.label : `${node.data.label} (transport)`;
     }
   };
   for (const node of profileNodes.values()) rewriteBundle(node, String(node.data.settings.tag));
@@ -659,9 +624,9 @@ export function compilePolicies(
         );
       observedGroups.add(tag);
     }
-    let costs = s.costs
-      ? (parseJson(String(s.costs)) as { match: string; regexp: boolean; value: number }[])
-      : [];
+    const weightsInput = s.costs ? parseJson(String(s.costs)) : [];
+    if (!validWeights(weightsInput)) throw new Error('Invalid policy weights.');
+    let costs = weightsInput;
     if (s.strategy === 'leastLoad' && costs.length) {
       const remapped = candidates.filter(
         ({ node: n }) =>
@@ -813,7 +778,6 @@ export function compilePolicies(
   return {
     balancers,
     outbounds: extraOutbounds,
-    displayNames,
     observation,
     warnings: [...new Set(warnings)],
   };

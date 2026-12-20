@@ -1,7 +1,6 @@
-import { applyDefaults, defaultsProblems, factoryDefaults } from './defaults';
-import { coreProjection } from './xrayProjection';
-import { jsonRecord, patchProjection, parseJson, parseJsonObject } from './xrayJson';
-import type { GlobalDefaults, GraphState, SettingValue } from './types';
+import { defaultsProblems, factoryDefaults } from './defaults';
+import { jsonRecord } from './xrayJson';
+import type { GlobalDefaults, SettingValue } from './types';
 
 const read = (o: Record<string, unknown>, key: string) =>
   o[Object.keys(o).find((k) => k.toLowerCase() === key.toLowerCase()) ?? key];
@@ -46,54 +45,4 @@ export function hydrateCoreDefaults(
   )
     delete d.metricsEnabled;
   return candidate;
-}
-export function updateImportedCoreDefaults(
-  graph: GraphState,
-  defaults: GlobalDefaults,
-): GraphState {
-  const next = applyDefaults(graph, defaults);
-  if (!graph.xray) return next;
-  return {
-    ...next,
-    xray: { ...graph.xray, defaultsProjection: coreProjection(next.defaults!) },
-    nodes: next.nodes.map((n) =>
-      n.id === graph.xray!.optionsNodeId
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              settings: {
-                ...n.data.settings,
-                json: JSON.stringify(
-                  patchProjection(
-                    parseJson(String(n.data.settings.json)),
-                    coreProjection(graph.defaults!),
-                    coreProjection(next.defaults!),
-                  ),
-                  null,
-                  2,
-                ),
-              },
-            },
-          }
-        : n,
-    ),
-  };
-}
-
-export function syncImportedCoreDefaults(graph: GraphState): GraphState {
-  if (!graph.xray) return graph;
-  const node = graph.nodes.find((n) => n.id === graph.xray!.optionsNodeId);
-  if (!node) return graph;
-  const defaults = hydrateCoreDefaults(
-    parseJsonObject(String(node.data.settings.json)),
-    graph.defaults,
-  );
-  // A form edit already changed the root JSON. Move the defaults comparison
-  // baseline with it so clearing a field remains an omission on compilation.
-  return {
-    ...graph,
-    defaults,
-    xray: { ...graph.xray, defaultsProjection: coreProjection(defaults) },
-  };
 }

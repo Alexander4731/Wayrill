@@ -14,3 +14,9 @@ it('keeps resource matchers out of DNS server addresses and FakeDNS pool CIDRs',
   });
   expect(() => fakeDnsPools(node.data)).toThrow('IPv4 or IPv6 CIDR');
 });
+
+it('detects loopback even when a FakeDNS pool uses dotted IPv4 inside IPv6', () => {
+  const node = makeNode('fakedns', { x: 0, y: 0 });
+  node.data.settings.pools = JSON.stringify({ ipPool: '::ffff:127.0.0.0/104', poolSize: 16 });
+  expect(() => fakeDnsPools(node.data)).toThrow(/loopback/);
+});

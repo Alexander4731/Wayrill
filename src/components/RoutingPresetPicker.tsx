@@ -12,26 +12,18 @@ import {
 } from '../graph/routingPresets';
 import type { GraphState, RuleNode } from '../graph/types';
 import type { NamedOutput } from '../graph/rules';
-import type { DnsOutput } from '../graph/dns';
 
-export default function RoutingPresetPicker({
-  kind,
-  outputs,
-  graph,
-  node,
-  onImport,
-}: {
-  kind: 'traffic' | 'dns';
-  outputs: (NamedOutput | DnsOutput)[];
-  graph: GraphState;
-  node: RuleNode;
-  onImport: (
-    preset: TrafficPreset | DnsPreset,
-    bindings: PresetBindings,
-    mode: PresetMode,
-    strategy: string | null,
-  ) => void;
-}) {
+type ImportPreset<P> = (
+  preset: P,
+  bindings: PresetBindings,
+  mode: PresetMode,
+  strategy: string | null,
+) => void;
+type PickerProps = { outputs: NamedOutput[]; graph: GraphState; node: RuleNode } & (
+  | { kind: 'traffic'; onImport: ImportPreset<TrafficPreset> }
+  | { kind: 'dns'; onImport: ImportPreset<DnsPreset> }
+);
+export default function RoutingPresetPicker({ kind, outputs, graph, node, onImport }: PickerProps) {
   const presets = kind === 'traffic' ? trafficPresets : dnsPresets;
   const [chosen, setChosen] = useState(presets[0].id);
   const [mode, setMode] = useState<PresetMode>('replace');
@@ -39,8 +31,8 @@ export default function RoutingPresetPicker({
   const [setStrategy, setSetStrategy] = useState(true);
   const [problem, setProblem] = useState('');
   const preset = presets.find((p) => p.id === chosen)!;
-  const roles =
-    kind === 'traffic' ? rolesForTraffic(preset as TrafficPreset) : (preset as DnsPreset).roles;
+  const roles: (NamedOutput & { servers?: string[] })[] =
+    'roles' in preset ? preset.roles : rolesForTraffic(preset);
   const fallback = outputs.find((o) => 'fallback' in o && o.fallback);
   const destination = (id: string) => {
     const edge = graph.edges.find((e) => e.source === node.id && e.sourceHandle === id);
@@ -60,7 +52,7 @@ export default function RoutingPresetPicker({
   const resolved = Object.fromEntries(
     roles.map((r) => [r.id, bindings[r.id] ?? guess(r.id, r.name)]),
   );
-  const strategy = kind === 'traffic' ? (preset as TrafficPreset).domainStrategy : null;
+  const strategy = 'domainStrategy' in preset ? preset.domainStrategy : null;
   const rows = preset.rules;
   return (
     <div className="routing-presets">
@@ -94,7 +86,7 @@ export default function RoutingPresetPicker({
           <select
             aria-label="Preset import mode"
             value={mode}
-            onChange={(e) => setMode(e.target.value as PresetMode)}
+            onChange={(e) => setMode(e.target.value === 'append' ? 'append' : 'replace')}
           >
             <option value="replace">Replace rules</option>
             <option value="append">Append rules · keep current default</option>
@@ -120,7 +112,7 @@ export default function RoutingPresetPicker({
                 </option>
               ))}
             </select>
-            {'servers' in role && <small>Servers: {(role.servers as string[]).join(', ')}</small>}
+            {role.servers && <small>Servers: {role.servers.join(', ')}</small>}
           </label>
         ))}
       </div>
@@ -143,7 +135,9 @@ export default function RoutingPresetPicker({
         className="primary-button preset-import-button"
         onClick={() => {
           try {
-            onImport(preset, resolved, mode, mode === 'replace' && setStrategy ? strategy : null);
+            if (kind === 'dns' && 'roles' in preset) onImport(preset, resolved, mode, null);
+            else if (kind === 'traffic' && 'defaultOutput' in preset)
+              onImport(preset, resolved, mode, mode === 'replace' && setStrategy ? strategy : null);
             setProblem('');
           } catch (error) {
             setProblem(error instanceof Error ? error.message : String(error));
@@ -161,11 +155,8 @@ export default function RoutingPresetPicker({
             </li>
           ))}
         </ol>
-        {kind === 'traffic' && (
-          <p>
-            Unmatched traffic →{' '}
-            {roles.find((r) => r.id === (preset as TrafficPreset).defaultOutput)?.name}
-          </p>
+        {'defaultOutput' in preset && (
+          <p>Unmatched traffic → {roles.find((r) => r.id === preset.defaultOutput)?.name}</p>
         )}
         {kind === 'dns' && !rows.length && <p>All DNS requests use Fallback.</p>}
       </div>
@@ -174,17 +165,14 @@ export default function RoutingPresetPicker({
           ? 'Configure the listed servers in connected DNS server groups; handler hosts stay unchanged.'
           : 'Existing output connections stay intact. Connect any new outputs before running.'}
       </p>
-      {kind === 'dns' &&
-        Object.keys((preset as DnsPreset).hosts).filter((h) => h !== 'proxy.example.com').length >
-          0 && (
+      {'hosts' in preset &&
+        Object.keys(preset.hosts).filter((h) => h !== 'proxy.example.com').length > 0 && (
           <details className="disclosure preset-hosts">
             <summary>Suggested DNS handler hosts</summary>
             <pre className="code-block" tabIndex={0}>
               {JSON.stringify(
                 Object.fromEntries(
-                  Object.entries((preset as DnsPreset).hosts).filter(
-                    ([key]) => key !== 'proxy.example.com',
-                  ),
+                  Object.entries(preset.hosts).filter(([key]) => key !== 'proxy.example.com'),
                 ),
                 null,
                 2,

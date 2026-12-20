@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { describe, expect, it } from 'vitest';
-import { coreDefaultHint, formatDefault } from './coreDefaults';
+import { coreDefaultField, coreDefaultHint, formatDefault } from './coreDefaults';
 import {
   applyDefaults,
   enableDefaults,
@@ -53,6 +53,7 @@ describe('versioned Xray defaults and two-level inheritance', () => {
     );
   });
   it('resolves transport ALPN and inherited DNS values', () => {
+    expect(coreDefaultHint(coreDefaultField('unknown-setting')).text).toBe('Not configured');
     expect(coreDefaultHint('TLSConfig.alpn', { network: 'ws' }).text).toBe('http/1.1');
     expect(
       coreDefaultHint('NameServerConfig.queryStrategy', { parent: { queryStrategy: 'UseIPv4' } })

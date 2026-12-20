@@ -1,10 +1,10 @@
+import { recordOrEmpty } from '@wayrill/core/xrayJson';
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   desktopServiceAvailable,
   errorText,
   mutationOutcomeUnknown,
   serviceCall,
-  type ServiceError,
 } from '../serviceClient';
 import { protectedWrite } from '../protectedStorage';
 import { serializeStash } from './import';
@@ -121,6 +121,7 @@ export default function useSubscriptionMaintenance(
       checkCancelled();
       const { job } = await serviceCall<{ job: number }>('subscriptions.prepareRun');
       let cancellation: Promise<unknown> | undefined;
+      const isCancelling = () => cancellation !== undefined;
       const abort = () => {
         if (!viewClosed()) {
           cancellation ??= readSubscriptionProgress('subscriptions.cancel', { job }).catch(
@@ -131,7 +132,7 @@ export default function useSubscriptionMaintenance(
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       try {
-        if (!cancellation) {
+        if (!isCancelling()) {
           try {
             await serviceCall('subscriptions.run', {
               job,
@@ -142,7 +143,7 @@ export default function useSubscriptionMaintenance(
           } catch (error) {
             // The job query settles a lost start reply. An unused reservation
             // is closed by the query so a late submission cannot run.
-            if (!mutationOutcomeUnknown(error) && !cancellation) throw error;
+            if (!mutationOutcomeUnknown(error) && !isCancelling()) throw error;
           }
         }
         if (cancellation) await cancellation;
@@ -201,8 +202,8 @@ export default function useSubscriptionMaintenance(
         } catch (error) {
           if (!active) return;
           setContextError(errorText(error));
-          const failure = error as Partial<ServiceError> | null;
-          if (failure?.retryable || failure?.code === 'BUSY' || mutationOutcomeUnknown(error))
+          const failure = recordOrEmpty(error);
+          if (failure.retryable || failure.code === 'BUSY' || mutationOutcomeUnknown(error))
             timer = setTimeout(() => void sync(), 15000);
         }
       };
@@ -217,7 +218,7 @@ export default function useSubscriptionMaintenance(
     appliedRevision: serviceStatus?.appliedRevision ?? null,
     appliedSourceHash: serviceStatus?.appliedSourceHash ?? null,
     statuses:
-      contextError && !statuses.service
+      contextError && !Object.hasOwn(statuses, 'service')
         ? { ...statuses, service: { state: 'error' as const, message: contextError } }
         : statuses,
     run,

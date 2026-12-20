@@ -69,14 +69,13 @@ function addDns(graph: GraphState, source: string, port = 'dns') {
 }
 
 function createTunStarter(): GraphState {
-  const kind = 'tun-inbound';
-  const input = makeNode(kind, { x: 32, y: 64 }, 'capture');
+  const input = makeNode('tun-inbound', { x: 32, y: 64 }, 'capture');
   const direct = makeNode('direct-outbound', { x: 640, y: 64 }, 'direct');
   const graph: GraphState = {
     name: 'TUN · Direct',
     mainOutboundId: direct.id,
     nodes: [input, direct],
-    edges: [wire(input.id, kind === 'tun-inbound' ? 'traffic' : 'data', direct.id)],
+    edges: [wire(input.id, 'traffic', direct.id)],
   };
   addDns(graph, input.id);
   return enableDefaults(graph);

@@ -1,9 +1,10 @@
+import { settingText } from '@wayrill/core/settings';
 import { isOutboundKind } from '../graph/outbounds';
 import { preparedEntry, profileNode, samePreparedDefinition } from '../graph/composites';
 import { jsonEqual } from '../graph/xrayJson';
 import { applyStashedEntry } from './graph';
 import { DEFAULT_GROUP_ID, findStashEntry, putStashEntries } from './stashModel';
-import type { Stash, StashEntry, ProfileKind } from './import';
+import { type Stash, type StashEntry } from './import';
 import type { GraphState, RuleNode, RuleNodeData, StashLink } from '../graph/types';
 
 export function stashEditorNode(entry: StashEntry, graph: GraphState, id: string): RuleNode {
@@ -15,7 +16,6 @@ export function stashEditorNode(entry: StashEntry, graph: GraphState, id: string
       data: {
         ...structuredClone(entry.draft),
         label: entry.name,
-        description: entry.draft.description ?? '',
       },
     };
   if (!entry.profile) throw new Error('This entry has no editable outbound settings.');
@@ -27,6 +27,8 @@ export function snapshotGraphEntry(
   id: string = crypto.randomUUID(),
   previous?: StashEntry,
 ): StashEntry {
+  if (!isOutboundKind(node.data.kind))
+    throw new Error('Only outbound nodes can be saved to Stash.');
   let profile: StashEntry['profile'] = null,
     problem = '';
   try {
@@ -40,7 +42,7 @@ export function snapshotGraphEntry(
       ? profile.settings
       : node.data.settings;
   const draft = {
-    kind: node.data.kind as ProfileKind,
+    kind: node.data.kind,
     description: node.data.description,
     settings: structuredClone(settings),
     overrides: [...(node.data.overrides ?? [])],
@@ -51,7 +53,7 @@ export function snapshotGraphEntry(
     id,
     name: node.data.label,
     protocol: previous?.protocol ?? (profile?.kind ?? node.data.kind).replace(/-outbound$/, ''),
-    address: String(node.data.settings.address ?? ''),
+    address: settingText(node.data.settings, 'address'),
     raw: '',
     profile,
     problem,
@@ -169,10 +171,11 @@ export function syncStashEdits(
 
 function mergeEditedFields<T extends object>(before: T, draft: T, latest: T): T {
   const merged = { ...latest };
-  for (const key of new Set([...Object.keys(before), ...Object.keys(draft)]) as Set<keyof T>) {
-    if (jsonEqual(before[key], draft[key])) continue;
-    if (Object.hasOwn(draft, key)) merged[key] = draft[key];
-    else delete merged[key];
+  for (const key in draft) {
+    if (Object.hasOwn(draft, key) && !jsonEqual(before[key], draft[key])) merged[key] = draft[key];
+  }
+  for (const key in before) {
+    if (Object.hasOwn(before, key) && !Object.hasOwn(draft, key)) delete merged[key];
   }
   return merged;
 }

@@ -60,7 +60,7 @@ export class EdgeRoutingClient {
       if (!this.worker) {
         this.worker = this.createWorker();
         this.worker.onmessage = (
-          event: MessageEvent<{ id: number; paths?: [string, EdgePath][]; error?: string }>,
+          event: MessageEvent<{ id: number; paths?: [string, EdgePath][]; error?: string } | null>,
         ) => {
           const finished = this.running;
           if (!finished || event.data?.id !== finished.id) return;

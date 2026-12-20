@@ -1,13 +1,51 @@
-import { jsonArray, parseJson } from './xrayJson';
-import type { SettingValue } from './settings';
+import { isProtocolOutbound, type ProtocolOutboundKind } from './protocolCatalog';
+import { jsonRecord, recordOrEmpty as record, jsonArray, parseJson } from './xrayJson';
+import { isSettings, settingValue, type SettingValue } from './settings';
 
-const record = (x: unknown): Record<string, unknown> =>
-  x && typeof x === 'object' && !jsonArray(x) ? (x as Record<string, unknown>) : {};
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const json = (x: unknown) => JSON.stringify(x);
 const list = (x: unknown) => (jsonArray(x) ? x.join(', ') : str(x));
 const keys = (x: Record<string, unknown>, excluded: string[]) =>
   Object.fromEntries(Object.entries(x).filter(([key]) => !excluded.includes(key)));
+
+export type ProfileKind =
+  | BasicOutboundProfile['kind']
+  | ProtocolOutboundKind
+  | 'policy-group'
+  | 'proxy-chain'
+  | 'xray-outbound';
+export interface Profile {
+  kind: ProfileKind;
+  settings: Record<string, SettingValue>;
+}
+
+export const isExecutableOutboundKind = (kind: string) =>
+  isProtocolOutbound(kind) ||
+  kind === 'vless-outbound' ||
+  kind === 'socks-outbound' ||
+  kind === 'direct-outbound' ||
+  kind === 'block-outbound';
+
+export function isOutboundKind(kind: unknown): kind is ProfileKind {
+  return (
+    typeof kind === 'string' &&
+    (kind === 'policy-group' ||
+      kind === 'proxy-chain' ||
+      kind === 'xray-outbound' ||
+      isExecutableOutboundKind(kind))
+  );
+}
+
+export function isProfile(value: unknown): value is Profile {
+  return jsonRecord(value) && isOutboundKind(value.kind) && isSettings(value.settings);
+}
+
+export function isProfileNode(data: {
+  kind: string;
+  settings: Record<string, SettingValue>;
+}): data is Profile {
+  return isOutboundKind(data.kind);
+}
 
 export interface BasicOutboundProfile {
   kind: 'vless-outbound' | 'socks-outbound' | 'direct-outbound' | 'block-outbound';
@@ -171,7 +209,7 @@ export function basicOutboundSettings(raw: unknown, canonical: string): BasicOut
     'tcpKeepAliveInterval',
     'tcpUserTimeout',
   ])
-    if (key in socket) s[key] = socket[key] as SettingValue;
+    if (key in socket) s[key] = settingValue(socket[key], key);
   if ('tcpFastOpen' in socket) s.tcpFastOpen = socket.tcpFastOpen ? 'enabled' : 'disabled';
   const socketExtra = keys(socket, [
     'domainStrategy',
@@ -368,7 +406,7 @@ export function basicOutboundSettings(raw: unknown, canonical: string): BasicOut
         initial_windows_size: 'grpcInitialWindow',
         user_agent: 'userAgent',
       };
-      for (const [key, out] of Object.entries(m)) if (key in t) s[out] = t[key] as SettingValue;
+      for (const [key, out] of Object.entries(m)) if (key in t) s[out] = settingValue(t[key], key);
       if (Object.keys(keys(t, Object.keys(m))).length) throw new Error('Unmapped gRPC fields.');
     }
     if (s.network === 'kcp') {
@@ -380,7 +418,7 @@ export function basicOutboundSettings(raw: unknown, canonical: string): BasicOut
         cwndMultiplier: 'kcpCwnd',
         maxSendingWindow: 'kcpWindow',
       };
-      for (const [key, out] of Object.entries(m)) if (key in t) s[out] = t[key] as SettingValue;
+      for (const [key, out] of Object.entries(m)) if (key in t) s[out] = settingValue(t[key], key);
       if (Object.keys(keys(t, Object.keys(m))).length)
         throw new Error('Legacy mKCP fields require a native FinalMask configuration.');
     }
@@ -425,7 +463,7 @@ export function basicOutboundSettings(raw: unknown, canonical: string): BasicOut
             verifyPeerCertByName: 'verifyPeerCertByName',
           };
     for (const [key, out] of Object.entries(m))
-      if (key in secure) s[out] = secure[key] as SettingValue;
+      if (key in secure) s[out] = settingValue(secure[key], key);
     if (s.security === 'tls') {
       if (secure.alpn) s.alpn = list(secure.alpn);
       if (secure.curvePreferences) s.curvePreferences = list(secure.curvePreferences);
@@ -448,7 +486,8 @@ export function basicOutboundSettings(raw: unknown, canonical: string): BasicOut
           xudpConcurrency: 'xudpConcurrency',
           xudpProxyUDP443: 'xudpProxyUDP443',
         };
-      for (const [key, out] of Object.entries(m)) if (key in mux) s[out] = mux[key] as SettingValue;
+      for (const [key, out] of Object.entries(m))
+        if (key in mux) s[out] = settingValue(mux[key], key);
       if (Object.keys(keys(mux, Object.keys(m))).length) throw new Error('Unmapped mux fields.');
     }
   }

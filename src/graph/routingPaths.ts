@@ -169,7 +169,7 @@ export function routingPaths(graph: GraphState, initialRules = 0) {
           } catch (e) {
             throw new RoutingPathError(
               node.id,
-              `${node.data.label}: ${row.name} cannot combine its predicate with the path from ${entering} (${(e as Error).message}). Use different fields, identical opaque predicates, or compatible full/domain names and literal IP ranges.`,
+              `${node.data.label}: ${row.name} cannot combine its predicate with the path from ${entering} (${e instanceof Error ? e.message : String(e)}). Use different fields, identical opaque predicates, or compatible full/domain names and literal IP ranges.`,
             );
           }
           if (intersection) {

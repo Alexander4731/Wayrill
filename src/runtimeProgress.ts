@@ -1,3 +1,4 @@
+import { ownValue, jsonRecord, oneOf, hasKey } from './graph/xrayJson';
 export type RuntimeOperation = 'start' | 'restart' | 'reloadResources' | 'apply' | 'stop';
 export type RuntimeStage =
   | 'preflight'
@@ -20,15 +21,25 @@ export type RuntimeStage =
   | 'startTun'
   | 'applySettings'
   | 'commit';
+const phases = [
+  'checkSharing',
+  'enablePublic',
+  'enablePrivate',
+  'disableSharing',
+  'restoreServices',
+  'waitAdapter',
+  'verifySharing',
+] as const;
+export function isNativeActivity(payload: unknown): payload is NativeActivity {
+  return (
+    jsonRecord(payload) &&
+    oneOf(phases, payload.phase) &&
+    typeof payload.elapsedMs === 'number' &&
+    Number.isFinite(payload.elapsedMs)
+  );
+}
 export interface NativeActivity {
-  phase:
-    | 'checkSharing'
-    | 'enablePublic'
-    | 'enablePrivate'
-    | 'disableSharing'
-    | 'restoreServices'
-    | 'waitAdapter'
-    | 'verifySharing';
+  phase: (typeof phases)[number];
   elapsedMs: number;
 }
 export interface RuntimeProgress {
@@ -37,18 +48,17 @@ export interface RuntimeProgress {
   percent: number | null;
   recovering: boolean;
 }
+const operations = {
+  'core.start': 'start',
+  'core.restart': 'restart',
+  'config.applyAndStart': 'apply',
+  'config.rebuildRouting': 'apply',
+  'config.apply': 'apply',
+  'config.refreshOutbounds': 'apply',
+  'core.stop': 'stop',
+} as const;
 export function runtimeOperation(method: string): RuntimeOperation | undefined {
-  return (
-    {
-      'core.start': 'start',
-      'core.restart': 'restart',
-      'config.applyAndStart': 'apply',
-      'config.rebuildRouting': 'apply',
-      'config.apply': 'apply',
-      'config.refreshOutbounds': 'apply',
-      'core.stop': 'stop',
-    } as const
-  )[method as 'core.start'];
+  return hasKey(operations, method) ? operations[method] : undefined;
 }
 const titles: Record<RuntimeOperation, string> = {
   start: 'Starting networking',
@@ -124,7 +134,7 @@ export function runtimeProgress(runtime: {
   if (active)
     return {
       title: active.recovering ? 'Restoring previous configuration' : titles[active.operation],
-      stage: nativeStage ?? stages[active.stage] ?? 'Waiting for service',
+      stage: nativeStage ?? ownValue(stages, active.stage) ?? 'Waiting for service',
       ...elapsed,
       percent:
         nativeStage || active.percent === null || !Number.isFinite(active.percent)

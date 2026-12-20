@@ -1,3 +1,4 @@
+import { mapChanged } from '@wayrill/core/collections';
 import type { Stash, StashEntry, StashGroup, ProfileKind } from './import';
 import type { RuleNodeData, StashLink } from '../graph/types';
 import { policyProfileId } from '../graph/profileIdentity';
@@ -164,14 +165,12 @@ export function removeStashEntries(stash: Stash, links: StashLink[]): Stash {
     ids.add(link.entryId);
     byGroup.set(link.groupId, ids);
   }
-  let changed = false;
-  const groups = stash.groups.map((group) => {
+  const groups = mapChanged(stash.groups, (group) => {
     const ids = byGroup.get(group.id);
     if (!ids || !group.entries.some((e) => ids.has(e.id))) return group;
-    changed = true;
     return { ...group, entries: group.entries.filter((e) => !ids.has(e.id)) };
   });
-  return changed ? { ...stash, groups } : stash;
+  return groups === stash.groups ? stash : { ...stash, groups };
 }
 export function lockStashEntry(stash: Stash, link: StashLink): Stash {
   const entry = findStashEntry(stash, link);

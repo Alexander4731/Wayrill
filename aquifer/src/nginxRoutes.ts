@@ -1,3 +1,4 @@
+import { jsonArray } from './graph/xrayJson';
 import { inboundObjects, record, scalarText } from './users/model';
 import {
   children,
@@ -60,8 +61,8 @@ function uniqueInbound(inbounds: BoundInbound[], target: Address, network: Relay
 }
 
 function stringList(value: unknown): string[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === 'string')
+  return jsonArray(value)
+    ? value.filter((item) => typeof item === 'string')
     : typeof value === 'string' && value
       ? [value]
       : [];
@@ -310,7 +311,8 @@ export function nginxCredentialRoute(routes: NginxRoute[], index: number) {
         Number(a.http?.grpc?.multiMode === true) - Number(b.http?.grpc?.multiMode === true) ||
         Number(b.network === 'tcp') - Number(a.network === 'tcp') ||
         Number(b.alpn?.[0] === 'h2') - Number(a.alpn?.[0] === 'h2'),
-    )[0];
+    )
+    .at(0);
 }
 
 export function nginxRouteLabel(route: NginxRoute) {

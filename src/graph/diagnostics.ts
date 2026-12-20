@@ -1,3 +1,5 @@
+import { ownValue } from './xrayJson';
+import { settingText } from '@wayrill/core/settings';
 import { listenerProblem, listenerEndpointsConflict } from './listeners';
 import { isGeneratedTag } from './tags';
 import { enabledInboundGraph, isGraphInbound, isDisabledInbound } from './inboundState';
@@ -5,11 +7,10 @@ import { RoutingPathError } from './routingPaths';
 import { policyCandidates, readPolicySources, resolvePolicyReference } from './policySources';
 import { diagnoseXrayGraph } from './xrayCompiler';
 import { loopbackProblems, outboundDependencyProblems } from './protocols';
-import { inboundPreview, inboundEndpoints } from './inbounds';
 import { compileRuntimeGraph, type RuntimeCompilation } from './runtime';
 import { diagnoseGraph } from './model';
 import { getOutputPorts, portLabel } from './catalog';
-import { isInboundKind } from './inbounds';
+import { inboundPreview, inboundEndpoints, isInboundKind } from './inbounds';
 import { isExecutableOutboundKind } from './outbounds';
 import { isXrayOutbound } from './xrayNodes';
 import { isNativeDnsHandler } from './dns';
@@ -17,7 +18,7 @@ import { listEntries, readRuleTable, resolveRuleApplications } from './rules';
 import { effectivePoolApplications, selectorKey } from './applications';
 import { resolveGraph } from './defaults';
 import type { Diagnostic, GraphState, RuleNode } from './types';
-import { expandCompositeOutbounds, compositeDiagnostics } from './composites';
+import { expandCompositeOutbounds, graphError, compositeDiagnostics } from './composites';
 
 export function inspectRuntimeGraph(
   source: GraphState,
@@ -35,21 +36,21 @@ export function inspectRuntimeGraph(
         },
       ],
     };
-  let compilation: RuntimeCompilation | null = null;
-  let attempted = false;
+  const result: { compilation?: RuntimeCompilation | null } = {};
   const compile = () => {
-    attempted = true;
-    return (compilation = compileRuntimeGraph(source));
+    result.compilation = null;
+    result.compilation = compileRuntimeGraph(source);
+    return result.compilation;
   };
   const issues = checkRuntimeGraph(source, compile);
-  if (preview && !attempted) {
+  if (preview && result.compilation === undefined) {
     try {
       compile();
     } catch {
       // Structural checks already explain why this draft cannot run.
     }
   }
-  return { issues, compilation };
+  return { issues, compilation: result.compilation ?? null };
 }
 
 export function diagnoseRuntimeGraph(source: GraphState): Diagnostic[] {
@@ -79,8 +80,7 @@ function checkRuntimeGraph(
     if (expansion.changed)
       return compositeDiagnostics(expansion, checkRuntimeGraph(expansion.graph, compile, true));
   } catch (error) {
-    const p = error as Error & { nodeId?: string; fieldKey?: string };
-    return [{ severity: 'error', message: p.message, nodeId: p.nodeId, fieldKey: p.fieldKey }];
+    return [{ severity: 'error', ...graphError(error) }];
   }
   const graph = resolveGraph(source),
     issues = diagnoseGraph(graph),
@@ -130,7 +130,7 @@ function checkRuntimeGraph(
       );
   };
   for (const node of graph.nodes) {
-    const tag = String(node.data.settings.tag ?? '');
+    const tag = settingText(node.data.settings, 'tag');
     if (isGeneratedTag(tag) && !internal)
       add(node, 'This tag prefix is reserved for generated runtime destinations.', 'tag');
     if (isInboundKind(node.data.kind)) {
@@ -166,7 +166,7 @@ function checkRuntimeGraph(
         add(node, 'Another inbound uses an overlapping listen address, port and network.', 'port');
     }
     if (isExecutableOutboundKind(node.data.kind)) {
-      const via = String(node.data.settings.dialerProxy ?? '');
+      const via = settingText(node.data.settings, 'dialerProxy');
       if (via && !graph.nodes.some((n) => isXrayOutbound(n) && n.data.settings.tag === via))
         add(node, 'Define the dial-through outbound before running.', 'dialerProxy');
       if (graph.nodes.some((n) => isNativeDnsHandler(n.data) && n.data.settings.tag === tag))
@@ -187,7 +187,7 @@ function checkRuntimeGraph(
           if (!row.enabled) continue;
           const predicate = JSON.stringify({
             conditions: Object.entries(row.conditions)
-              .filter(([, v]) => v?.trim())
+              .filter(([, v]) => v.trim())
               .sort(([a], [b]) => a.localeCompare(b)),
             applications: selectorKey((row.applications ?? []).filter((r) => r.kind !== 'pool')),
             targetMatch: row.targetMatch ?? 'any',
@@ -202,7 +202,7 @@ function checkRuntimeGraph(
             );
           if (row.matchAll) catchAll = true;
           else predicates.add(predicate);
-          const inbound = row.conditions.inboundTag;
+          const inbound = ownValue(row.conditions, 'inboundTag');
           if (inbound?.trim()) {
             const incoming = graph.edges
               .filter(

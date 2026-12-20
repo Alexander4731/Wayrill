@@ -167,7 +167,7 @@ it('recovers lost DAT begin and commit replies without leaving an open transfer 
   const button = (name: string) =>
     [...container.querySelectorAll<HTMLButtonElement>('button')].find(
       (element) =>
-        element.textContent?.trim() === name || element.getAttribute('aria-label') === name,
+        element.textContent.trim() === name || element.getAttribute('aria-label') === name,
     )!;
   const select = async () => {
     await act(() => button('Add GeoSite file').click());

@@ -1,7 +1,8 @@
+import { effectLifetime } from '../effectLifetime';
 import { invoke } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import Dialog from '../components/Dialog';
-import { jsonRecord, parseJson } from '../graph/xrayJson';
+import { hasKey, jsonRecord, parseJson } from '../graph/xrayJson';
 import { layerNames } from './layers';
 
 type Entry = { id: string; name: string; kind: string };
@@ -18,7 +19,7 @@ export default function PoolInbox({
 }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   useEffect(() => {
-    let active = true;
+    const lifetime = effectLifetime();
     void (async () => {
       for (const id of ids) {
         let entry = { id, name: 'Unreadable export', kind: '' };
@@ -28,23 +29,23 @@ export default function PoolInbox({
             jsonRecord(data) &&
             typeof data.name === 'string' &&
             typeof data.kind === 'string' &&
-            Object.hasOwn(layerNames, data.kind)
+            hasKey(layerNames, data.kind)
           ) {
             entry = {
               id,
               name: data.name.slice(0, 128),
-              kind: layerNames[data.kind as keyof typeof layerNames],
+              kind: layerNames[data.kind],
             };
           }
         } catch {
           // Keep invalid entries visible so the manager can discard them.
         }
-        if (!active) return;
+        if (!lifetime.active()) return;
         setEntries((current) => [...current.filter((item) => item.id !== id), entry]);
       }
     })();
     return () => {
-      active = false;
+      lifetime.dispose();
     };
   }, [ids]);
   return (

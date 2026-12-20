@@ -330,7 +330,7 @@ export default function UserLibraryDialog({
         </button>
         {workspace && (
           <button
-            className={workspace ? 'primary-button' : 'secondary-button'}
+            className="primary-button"
             disabled={
               busy ||
               !draft ||

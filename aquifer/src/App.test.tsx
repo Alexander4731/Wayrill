@@ -192,8 +192,8 @@ const button = (label: string) =>
   ].find(
     (b) =>
       b.getAttribute('aria-label') === label ||
-      (b.querySelector('.menu-item-text')?.textContent ?? b.textContent)?.trim() === label ||
-      (label === 'Read server' && b.textContent?.trim() === 'Open graph'),
+      (b.querySelector('.menu-item-text')?.textContent ?? b.textContent).trim() === label ||
+      (label === 'Read server' && b.textContent.trim() === 'Open graph'),
   )!;
 
 async function menuAction(menu: string, item: string) {
@@ -379,9 +379,9 @@ it('opens User sets while an inbound has an invalid port and returns to the unsa
   await act(async () => button('Read server').click());
   const entry = [...host.querySelectorAll('button')].find(
     (item) =>
-      item.textContent?.includes('public-vless') &&
-      item.textContent?.includes('VLESS') &&
-      !item.textContent?.includes('users'),
+      item.textContent.includes('public-vless') &&
+      item.textContent.includes('VLESS') &&
+      !item.textContent.includes('users'),
   )!;
   await act(async () => entry.click());
   await act(async () => button('Edit…').click());
@@ -1231,7 +1231,7 @@ it('updates the server snapshot and draft baseline only after confirmed successf
   await act(async () => button('Validate on server').click());
   const modalApply = () =>
     [...host.querySelectorAll<HTMLButtonElement>('dialog button')].find(
-      (item) => item.textContent?.trim() === 'Apply…',
+      (item) => item.textContent.trim() === 'Apply…',
     )!;
   await act(async () => modalApply().click());
   await act(async () => button('Apply & restart').click());
@@ -1387,7 +1387,7 @@ it('adds a hidden stashed outbound to the graph and remembers its placement', as
   expect(nodeButton('spare')).toBeUndefined();
   await act(async () => button('Stash').click());
   const row = [...host.querySelectorAll('tbody tr')].find((row) =>
-    row.textContent?.includes('spare'),
+    row.textContent.includes('spare'),
   )!;
   expect(row.textContent).toContain('Not on graph');
   await act(async () =>

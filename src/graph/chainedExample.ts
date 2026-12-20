@@ -44,7 +44,7 @@ export function createChainedExample() {
     }),
   );
   graph.nodes.push(root, shared);
-  const positions: Record<string, { x: number; y: number }> = {
+  const positions: Partial<Record<string, { x: number; y: number }>> = {
     'policy-input': { x: 16, y: 64 },
     'test-group': { x: 1008, y: 32 },
     'test-observatory': { x: 1008, y: 400 },
@@ -52,7 +52,10 @@ export function createChainedExample() {
     'test-second': { x: 1344, y: 208 },
     'test-block': { x: 680, y: 440 },
   };
-  for (const n of graph.nodes) if (positions[n.id]) n.position = positions[n.id];
+  for (const node of graph.nodes) {
+    const position = positions[node.id];
+    if (position) node.position = position;
+  }
   graph.edges.find((e) => e.source === 'policy-input' && e.sourceHandle === 'data')!.target =
     root.id;
   const wire = (source: string, sourceHandle: string, target: string) => ({

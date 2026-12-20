@@ -376,7 +376,7 @@ export default function RoutingDiagnostics({
               <select
                 value={source}
                 onChange={(e) => {
-                  setSource(e.target.value as 'draft' | 'applied');
+                  setSource(e.target.value === 'applied' ? 'applied' : 'draft');
                   change();
                 }}
               >

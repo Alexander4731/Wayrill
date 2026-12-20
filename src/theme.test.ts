@@ -7,7 +7,7 @@ const media = {
   addEventListener: events.addEventListener.bind(events),
   removeEventListener: events.removeEventListener.bind(events),
 } as unknown as MediaQueryList;
-let controller: ReturnType<typeof createThemeController>;
+let controller: ReturnType<typeof createThemeController> | undefined;
 beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal(
@@ -18,6 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   controller?.dispose();
+  controller = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete document.documentElement.dataset.theme;

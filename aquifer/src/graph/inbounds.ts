@@ -184,35 +184,6 @@ function configuredInboundPreview(data: RuleNodeData): Record<string, unknown> {
   return proxyInboundConfig(data.settings);
 }
 
-// Ordered branch predicates for the runtime graph compiler. These are not SOCKS protocol output channels.
-// Plain and encrypted DNS classify configured destination ports, without parsing or decrypting packets.
-export function inboundPreFilters(data: RuleNodeData) {
-  if (!isInboundKind(data.kind)) throw new Error('No routing branches for this inbound type.');
-  return [
-    {
-      branch: 'dns' as const,
-      match: {
-        inboundTag: [String(data.settings.tag)],
-        network: isHttpInbound(data) ? 'tcp' : 'tcp,udp',
-        port: String(data.settings.dnsPorts || '53'),
-      },
-    },
-    ...(data.settings.encryptedDnsPorts
-      ? [
-          {
-            branch: 'encrypted-dns' as const,
-            match: {
-              inboundTag: [String(data.settings.tag)],
-              network: isHttpInbound(data) ? 'tcp' : 'tcp,udp',
-              port: String(data.settings.encryptedDnsPorts),
-            },
-          },
-        ]
-      : []),
-    { branch: 'data' as const, match: { inboundTag: [String(data.settings.tag)] } },
-  ];
-}
-
 export function inboundPreview(data: RuleNodeData): Record<string, unknown> {
   return omitCoreDefaults(data, configuredInboundPreview(data));
 }

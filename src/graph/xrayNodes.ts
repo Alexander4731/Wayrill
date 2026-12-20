@@ -1,5 +1,6 @@
 import type { Diagnostic, NodeDefinition, RuleNode, RuleNodeData } from './types';
 import {
+  requireArray,
   checkJson,
   jsonRecord,
   patchProjection,
@@ -44,10 +45,7 @@ export function nativeConfig(data: RuleNodeData): Record<string, unknown> {
     throw new Error('Node tags are managed automatically. Remove tag from native options.');
   const current = { ...json, ...(data.settings.tag ? { tag: String(data.settings.tag) } : {}) };
   return data.native
-    ? (patchProjection(data.native.original, data.native.projection, current) as Record<
-        string,
-        unknown
-      >)
+    ? patchProjection(data.native.original, data.native.projection, current)
     : current;
 }
 export function nativeOutputs(data: RuleNodeData): { id: string; name: string }[] {
@@ -58,7 +56,7 @@ export function nativeOutputs(data: RuleNodeData): { id: string; name: string }[
       const ids = new Set<string>();
       if (!jsonArray(value) || value.length > 128)
         throw new Error('Use at most 128 resolver outputs.');
-      for (const o of value) {
+      return value.map((o) => {
         if (
           !jsonRecord(o) ||
           typeof o.id !== 'string' ||
@@ -70,8 +68,8 @@ export function nativeOutputs(data: RuleNodeData): { id: string; name: string }[
         )
           throw new Error('Invalid resolver outputs.');
         ids.add(o.id);
-      }
-      return value as { id: string; name: string }[];
+        return { id: o.id, name: o.name };
+      });
     }
     if (data.kind === 'xray-dns-servers') {
       const servers = nativeJson(data).servers;
@@ -213,7 +211,7 @@ export function nativeProblems(data: RuleNodeData): Diagnostic[] {
         ['inbounds', 'outbounds', 'dns', 'observatory', 'burstObservatory'].includes(k),
       ) ||
         (jsonRecord(j.routing) &&
-          ['rules', 'balancers'].some((k) => Object.hasOwn(j.routing as object, k))))
+          (Object.hasOwn(j.routing, 'rules') || Object.hasOwn(j.routing, 'balancers'))))
     )
       throw new Error('Managed sections belong in their graph nodes rather than core options.');
     const fields = (object: Record<string, unknown>, definitions: typeof dnsHandlerFields) => {
@@ -221,7 +219,7 @@ export function nativeProblems(data: RuleNodeData): Diagnostic[] {
     };
     if (data.kind === 'xray-dns') fields(j, dnsHandlerFields);
     if (data.kind === 'xray-dns-servers')
-      for (const server of j.servers as unknown[]) {
+      for (const server of requireArray(j.servers)) {
         const object =
           typeof server === 'string' ? { address: server } : jsonRecord(server) ? server : {};
         if (typeof object.address !== 'string' || !object.address)
@@ -230,8 +228,9 @@ export function nativeProblems(data: RuleNodeData): Diagnostic[] {
       }
     if (data.kind === 'xray-options') {
       if (j.metrics !== undefined && jsonRecord(j.metrics)) {
-        fields(j.metrics, metricsFields);
-        if (!metricsFields.some((f) => nativeFieldText(j.metrics as Record<string, unknown>, f)))
+        const metrics = j.metrics;
+        fields(metrics, metricsFields);
+        if (!metricsFields.some((f) => nativeFieldText(metrics, f)))
           throw new Error('Metrics needs a tag or listen address.');
       }
       if (jsonRecord(j.policy)) {

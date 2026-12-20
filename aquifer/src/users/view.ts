@@ -44,8 +44,9 @@ export function withUserNodes(
   const nodes = view.nodes.map((node): ViewNode => {
     if (!/^native-in-\d+$/.test(node.id)) return node;
     const index = Number(node.id.slice(10)),
-      inbound = inbounds[index],
-      protocol = inboundUserProtocol(inbound ?? {});
+      inbound = inbounds.at(index);
+    if (!inbound) return node;
+    const protocol = inboundUserProtocol(inbound);
     if (!protocol) return node;
     const count = compilation.errors.length
       ? workspace.bindings

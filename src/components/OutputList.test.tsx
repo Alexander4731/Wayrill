@@ -28,7 +28,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.getAttribute('aria-label') === name || b.textContent?.trim() === name,
+    (b) => b.getAttribute('aria-label') === name || b.textContent.trim() === name,
   )!;
 const order = () =>
   [...host.querySelectorAll<HTMLElement>('[data-diagnostic-output]')].map(

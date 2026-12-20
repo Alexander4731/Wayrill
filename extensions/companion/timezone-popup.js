@@ -1,23 +1,54 @@
-import { extensionApi } from './api.js';
+import { extensionApi, isRecord } from './api.js';
 import { timezoneMessage } from './timezone.js';
 const api = extensionApi();
-const mode = /** @type {HTMLSelectElement} */ (document.getElementById('timezone-mode'));
-const zone = /** @type {HTMLSelectElement} */ (document.getElementById('timezone-zone'));
-const manual = /** @type {HTMLElement} */ (document.getElementById('timezone-manual'));
-const custom = /** @type {HTMLElement} */ (document.getElementById('timezone-custom'));
-const group = /** @type {HTMLSelectElement} */ (document.getElementById('timezone-group'));
-const search = /** @type {HTMLInputElement} */ (document.getElementById('timezone-search'));
-const outbound = /** @type {HTMLSelectElement} */ (document.getElementById('timezone-outbound'));
-const choicesStatus = /** @type {HTMLElement} */ (
-  document.getElementById('timezone-choices-status')
-);
-const status = /** @type {HTMLElement} */ (document.getElementById('timezone-status'));
-const apply = /** @type {HTMLButtonElement} */ (document.getElementById('timezone-apply'));
+/** @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag @param {string} id */
+function element(tag, id) {
+  const item = [...document.querySelectorAll(tag)].find((el) => el.id === 'timezone-' + id);
+  if (!item) throw new Error('Missing timezone control ' + id);
+  return item;
+}
+const mode = element('select', 'mode');
+const zone = element('select', 'zone');
+const manual = element('label', 'manual');
+const custom = element('div', 'custom');
+const group = element('select', 'group');
+const search = element('input', 'search');
+const outbound = element('select', 'outbound');
+const choicesStatus = element('p', 'choices-status');
+const status = element('p', 'status');
+const apply = element('button', 'apply');
 /** @type {import('./timezone.js').Selection|undefined} */
 let selection;
 /** @type {{groupId:string,entryId:string,name:string,kind:string}[]} */
 let items = [];
 /** @typedef {{version:number,groupId:string|null,groups:{id:string,name:string}[],items:typeof items,selected:(typeof items)[number]|null,more:boolean}} ChoicePage */
+/** @param {unknown} value */
+function isChoice(value) {
+  return (
+    isRecord(value) &&
+    typeof value.groupId === 'string' &&
+    typeof value.entryId === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.kind === 'string'
+  );
+}
+/** @param {unknown} value @returns {value is ChoicePage} */
+function isPage(value) {
+  return (
+    isRecord(value) &&
+    Number.isSafeInteger(value.version) &&
+    (value.groupId === null || typeof value.groupId === 'string') &&
+    Array.isArray(value.groups) &&
+    value.groups.every(
+      (item) => isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string',
+    ) &&
+    Array.isArray(value.items) &&
+    value.items.every(isChoice) &&
+    (value.selected === null || isChoice(value.selected)) &&
+    typeof value.more === 'boolean'
+  );
+}
 let version = 0,
   request = 0,
   initializing = true,
@@ -59,11 +90,12 @@ async function choices() {
       type: 'timezone.choices',
       query: search.value,
       groupId: group.value,
-      selection,
+      selected: selection,
     });
     if (ticket !== request) return;
     if (reply.error) throw new Error(reply.error);
-    const result = /** @type {ChoicePage} */ (reply.result);
+    const result = reply.result;
+    if (!isPage(result)) throw new Error('Invalid Stash response.');
     group.replaceChildren(new Option('All groups', ''));
     for (const item of result.groups) group.add(new Option(item.name, item.id));
     group.value = result.groupId ?? '';

@@ -132,9 +132,11 @@ export default function IcsEditor({
   };
   const resolved = resolveNodeData(draft, graph.defaults);
   const outdated =
-    value?.version !== draft.settings.sharingVersion ||
-    value?.pair?.public.id !== draft.settings.publicId ||
-    value?.pair?.private.id !== draft.settings.privateId;
+    !value ||
+    value.version !== draft.settings.sharingVersion ||
+    !value.pair ||
+    value.pair.public.id !== draft.settings.publicId ||
+    value.pair.private.id !== draft.settings.privateId;
   function apply(confirm: boolean, hostIpv6 = false) {
     try {
       if (!draft.label.trim()) throw new Error('Enter a name.');

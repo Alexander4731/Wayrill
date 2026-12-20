@@ -11,7 +11,7 @@ const startup = vi.mocked(invoke);
 let root: Root, host: HTMLDivElement, runtime: RuntimeController;
 const close = vi.fn();
 const apply = () =>
-  [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Apply'))!;
+  [...host.querySelectorAll('button')].find((b) => b.textContent.startsWith('Apply'))!;
 const checkbox = (index = 0) =>
   host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[index];
 const render = () => act(() => root.render(<StartupSettings runtime={runtime} onClose={close} />));

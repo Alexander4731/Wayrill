@@ -1,3 +1,4 @@
+import { valueAt } from './xrayJson';
 /// <reference types="node" />
 import { describe, it, expect } from 'vitest';
 import { observedTag } from './tags';
@@ -51,8 +52,11 @@ function setup() {
 }
 const outbound = (config: Record<string, unknown>, tag: string) =>
   (config.outbounds as Record<string, unknown>[]).find((o) => o.tag === tag)!;
-const via = (o: Record<string, unknown>) =>
-  (o.streamSettings as { sockopt?: { dialerProxy?: string } })?.sockopt?.dialerProxy;
+const via = (o: Record<string, unknown>) => {
+  const tag = valueAt(o, ['streamSettings', 'sockopt', 'dialerProxy']);
+  if (tag !== undefined && typeof tag !== 'string') throw new Error('Invalid dialer proxy tag');
+  return tag;
+};
 function addGroup(graph: GraphState, refs: string[], id = 'group') {
   const group = makeNode('policy-group', { x: 0, y: 0 }, id);
   group.data.settings.tag = id;

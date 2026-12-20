@@ -1,3 +1,4 @@
+import { effectLifetime } from '../effectLifetime';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useInstallerExit } from '@wayrill/ui/useInstallerExit';
@@ -156,14 +157,14 @@ export default function PoolWorkspace() {
 
   useEffect(() => {
     const state = inboxState.current;
-    let active = true;
+    const lifetime = effectLifetime();
     const updateInbox = () =>
       void refreshInbox().catch((reason: unknown) => {
-        if (active) setFailure(errorText(reason));
+        if (lifetime.active()) setFailure(errorText(reason));
       });
     void readPublishers()
       .then(async ({ pools: items, acceptedImports: accepted }) => {
-        if (!active) return;
+        if (!lifetime.active()) return;
         state.accepted = new Set(accepted);
         updateInbox();
         const recovered: Publisher[] = [];
@@ -172,7 +173,7 @@ export default function PoolWorkspace() {
         for (const item of items) {
           let pool = item;
           for (const member of item.members) {
-            if (!active) return;
+            if (!lifetime.active()) return;
             try {
               const next = await recoverDelivery(pool, member);
               if (next !== member) {
@@ -185,16 +186,16 @@ export default function PoolWorkspace() {
           }
           recovered.push(pool);
         }
-        if (!active) return;
+        if (!lifetime.active()) return;
         try {
           if (changed) await writePublishers(recovered, [...state.accepted]);
-          if (active) {
+          if (lifetime.active()) {
             savedPools.current = recovered;
             setPools(recovered);
             if (errors.length) setFailure(errors.slice(0, 5).join('\n'));
           }
         } catch (reason) {
-          if (active) {
+          if (lifetime.active()) {
             savedPools.current = items;
             setPools(items);
             setFailure(errorText(reason));
@@ -202,29 +203,29 @@ export default function PoolWorkspace() {
         }
       })
       .catch((reason: unknown) => {
-        if (active) setFailure(errorText(reason));
+        if (lifetime.active()) setFailure(errorText(reason));
       });
     const updateAccounts = () =>
       void readObservedServers().then(
         (items) => {
-          if (active) {
+          if (lifetime.active()) {
             setServers(items);
             setAccountError('');
           }
         },
         (reason: unknown) => {
-          if (active) setAccountError(errorText(reason));
+          if (lifetime.active()) setAccountError(errorText(reason));
         },
       );
     updateAccounts();
     const subscription = listen('pool-inbox-changed', updateInbox);
     void subscription.catch((reason: unknown) => {
-      if (active) setFailure(errorText(reason));
+      if (lifetime.active()) setFailure(errorText(reason));
     });
     window.addEventListener('focus', updateInbox);
     window.addEventListener('focus', updateAccounts);
     return () => {
-      active = false;
+      lifetime.dispose();
       state.read++;
       state.accepted = undefined;
       window.removeEventListener('focus', updateInbox);
@@ -432,7 +433,7 @@ export default function PoolWorkspace() {
         {!!pools?.length && (
           <button
             className="secondary-button"
-            disabled={!pools || busy}
+            disabled={busy}
             onClick={() => setModal({ kind: 'settings' })}
           >
             <Plus size={15} /> Create Pool

@@ -1,4 +1,4 @@
-import { jsonArray, jsonRecord } from './xrayJson';
+import { oneOf, jsonArray, jsonRecord } from './xrayJson';
 import { readRuleApplications, type RuleApplication } from './applications';
 import type { TableRule } from './rules';
 
@@ -33,25 +33,32 @@ export interface RuleSource {
   /** v2rayN clipboard and URL lists need not carry the profile's RuleVersion. */
   v2rayNMatch?: 'any' | 'all';
 }
-const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && value.length <= max && !value.includes('\0');
-const strings = (value: unknown, max = 16384): value is string[] =>
-  jsonArray(value) && value.length <= 4096 && value.every((v) => text(v, max));
+const withinLimit = (value: string, max: number) => value.length <= max && !value.includes('\0');
+export const sourceText = (value: unknown, max = 16384): value is string =>
+  typeof value === 'string' && withinLimit(value, max);
+export const sourceTextList = (value: unknown, max = 16384) =>
+  jsonArray(value) && value.length <= 4096 && value.every((v) => sourceText(v, max));
 export function validateRuleSource(raw: unknown): RuleSource {
+  checkRuleSource(raw);
+  return raw;
+}
+function checkRuleSource(raw: unknown): asserts raw is RuleSource {
   if (
     !jsonRecord(raw) ||
     raw.version !== 1 ||
-    !['url', 'file'].includes(String(raw.kind)) ||
-    !text(raw.location, 32768) ||
+    !oneOf(['url', 'file'], raw.kind) ||
+    !sourceText(raw.location, 32768) ||
     !raw.location.trim() ||
     typeof raw.allowHttp !== 'boolean' ||
     typeof raw.viaWayrill !== 'boolean' ||
-    !text(raw.updatedAt, 64) ||
+    !sourceText(raw.updatedAt, 64) ||
     !Number.isFinite(Date.parse(raw.updatedAt)) ||
     (raw.v2rayNMatch !== undefined && raw.v2rayNMatch !== 'any' && raw.v2rayNMatch !== 'all') ||
     !jsonRecord(raw.bindings) ||
     Object.keys(raw.bindings).length > 128 ||
-    Object.entries(raw.bindings).some(([key, value]) => !text(key, 512) || !text(value, 128))
+    Object.entries(raw.bindings).some(
+      ([key, value]) => !withinLimit(key, 512) || !sourceText(value, 128),
+    )
   )
     throw new Error('Invalid filter source.');
   if (raw.kind === 'url') {
@@ -70,18 +77,25 @@ export function validateRuleSource(raw: unknown): RuleSource {
     )
       throw new Error('Invalid filter source URL.');
   }
-  return raw as unknown as RuleSource;
 }
 export function validateSourceRow(
   raw: unknown,
-  validateBase: (base: SourceRule) => void,
+  validateBase: (base: { output: string }) => void,
   conditionKeys: ReadonlySet<string>,
 ): SourceRow {
+  checkSourceRow(raw, validateBase, conditionKeys);
+  return raw;
+}
+function checkSourceRow(
+  raw: unknown,
+  validateBase: (base: { output: string }) => void,
+  conditionKeys: ReadonlySet<string>,
+): asserts raw is SourceRow {
   if (
     !jsonRecord(raw) ||
     typeof raw.named !== 'boolean' ||
-    !text(raw.role, 512) ||
-    (raw.identity !== undefined && (!text(raw.identity, 512) || !raw.identity.trim())) ||
+    !sourceText(raw.role, 512) ||
+    (raw.identity !== undefined && (!sourceText(raw.identity, 512) || !raw.identity.trim())) ||
     (raw.missing !== undefined && typeof raw.missing !== 'boolean') ||
     !jsonRecord(raw.base) ||
     raw.base.source !== undefined ||
@@ -89,7 +103,8 @@ export function validateSourceRow(
     !jsonRecord(raw.edits)
   )
     throw new Error('Invalid sourced traffic rule.');
-  validateBase(raw.base as unknown as SourceRule);
+  if (!sourceText(raw.base.output, 128)) throw new Error('Invalid source rule output.');
+  validateBase({ ...raw.base, output: raw.base.output });
   const edits = raw.edits;
   if (
     Object.keys(edits).some(
@@ -103,9 +118,8 @@ export function validateSourceRow(
       if (key === 'enabled' || key === 'matchAll') {
         if (typeof value !== 'boolean') throw new Error('Invalid traffic rule switch.');
       } else if (key === 'targetMatch') {
-        if (!['any', 'all'].includes(String(value)))
-          throw new Error('Invalid traffic matching mode.');
-      } else if (!['name', 'output'].includes(key) || !text(value, 128))
+        if (!oneOf(['any', 'all'], value)) throw new Error('Invalid traffic matching mode.');
+      } else if (!['name', 'output'].includes(key) || !sourceText(value, 128))
         throw new Error('Invalid traffic rule field override.');
     }
   }
@@ -116,19 +130,21 @@ export function validateSourceRow(
         ([key, value]) =>
           !conditionKeys.has(key) ||
           ['domain', 'ip', 'process'].includes(key) ||
-          (value !== null && !text(value, 16384)),
+          (value !== null && !sourceText(value, 16384)),
       ))
   )
     throw new Error('Invalid traffic condition override.');
   for (const key of ['domain', 'ip']) {
     const list = edits[key];
-    if (list !== undefined && (!jsonRecord(list) || !strings(list.added) || !strings(list.removed)))
+    if (
+      list !== undefined &&
+      (!jsonRecord(list) || !sourceTextList(list.added) || !sourceTextList(list.removed))
+    )
       throw new Error('Invalid local domain or IP entries.');
   }
   if (edits.applications !== undefined) {
-    if (!jsonRecord(edits.applications) || !strings(edits.applications.removed, 8192))
+    if (!jsonRecord(edits.applications) || !sourceTextList(edits.applications.removed, 8192))
       throw new Error('Invalid local process entries.');
     readRuleApplications(edits.applications.added);
   }
-  return raw as unknown as SourceRow;
 }

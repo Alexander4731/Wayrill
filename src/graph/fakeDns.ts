@@ -1,5 +1,6 @@
+import { settingText } from '@wayrill/core/settings';
 import { coreDefaultHint } from './coreDefaults';
-import { ipProblem, isIpLiteral } from './addressValidation';
+import { parseIpPrefix } from './addressValidation';
 import { prefixesOverlap } from './ipNetwork';
 import {
   checkJson,
@@ -147,7 +148,7 @@ export function fakeDnsServers(data: RuleNodeData): unknown[] {
   return value;
 }
 export function fakeDnsPools(data: RuleNodeData): unknown {
-  const text = String(data.settings.pools ?? '').trim();
+  const text = settingText(data.settings, 'pools').trim();
   if (!text) return undefined;
   const pools = parseXrayJson(text);
   const rows = jsonArray(pools) ? pools : [pools];
@@ -156,25 +157,23 @@ export function fakeDnsPools(data: RuleNodeData): unknown {
   for (const row of rows) {
     const ip = valueAt(row, ['ipPool']),
       size = valueAt(row, ['poolSize']);
-    if (
-      typeof ip !== 'string' ||
-      !ip.includes('/') ||
-      ipProblem(ip) ||
-      !isIpLiteral(ip.split('/')[0])
-    )
-      throw new Error('Every FakeDNS pool needs an IPv4 or IPv6 CIDR.');
+    const network = parseIpPrefix(ip);
+    if (!network) throw new Error('Every FakeDNS pool needs an IPv4 or IPv6 CIDR.');
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1)
       throw new Error(
         'Every custom pool needs a positive, exact mapping capacity; the core does not supply missing custom fields.',
       );
-    const bits = ip.includes(':') ? 128 : 32,
-      prefix = Number(ip.split('/')[1]);
+    const { bits, prefix } = network;
     // The pinned Holder.initialize rejects capacity equal to subnet size too.
     if (BigInt(size) >= 1n << BigInt(bits - prefix))
       throw new Error(
         'Mapping capacity must be smaller than the pool’s address count in the embedded core.',
       );
-    if (['127.0.0.0/8', '::1/128', '::ffff:7f00:0/104'].some((local) => prefixesOverlap(ip, local)))
+    if (
+      ['127.0.0.0/8', '::1/128', '::ffff:7f00:0/104'].some((local) =>
+        prefixesOverlap(`${network.address}/${prefix}`, local),
+      )
+    )
       throw new Error(
         'FakeDNS pools must not overlap loopback addresses; local traffic bypasses capture.',
       );

@@ -6,7 +6,7 @@ export interface ApplicationSelector {
   children: boolean;
   enabled: boolean;
 }
-export function parseApplicationSelectors(raw: unknown): ApplicationSelector[] {
+function validateSelectors(raw: unknown): asserts raw is ApplicationSelector[] {
   if (!jsonArray(raw) || raw.length > 4096)
     throw new Error('Choose at most 4,096 application selectors.');
   for (const row of raw) {
@@ -33,7 +33,10 @@ export function parseApplicationSelectors(raw: unknown): ApplicationSelector[] {
     )
       throw new Error('Executable and folder paths must be absolute.');
   }
-  return raw as ApplicationSelector[];
+}
+export function parseApplicationSelectors(raw: unknown): ApplicationSelector[] {
+  validateSelectors(raw);
+  return raw;
 }
 export function nativeProcessSelectors(values: string[]): ApplicationSelector[] {
   return values.map((value) => ({

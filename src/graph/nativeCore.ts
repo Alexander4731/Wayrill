@@ -12,7 +12,7 @@ export function graphMetricsTag(graph: GraphState): string {
     return node ? (editableTag(node.data, node.id)?.value ?? '') : '';
   }
   const defaults = effectiveDefaults(graph.defaults ?? factoryDefaults());
-  return defaults.metricsEnabled ? String(defaults.metricsTag ?? '') : '';
+  return defaults.metricsEnabled ? String(defaults.metricsTag) : '';
 }
 
 const read = (o: Record<string, unknown>, key: string) =>

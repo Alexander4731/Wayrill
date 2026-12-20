@@ -1,16 +1,9 @@
 import { parseJson, parseJsonObject, jsonArray, jsonRecord, jsonText } from './xrayJson';
 import { dnsIpLiteral } from './addressValidation';
-import { readProxyChain } from './composites';
+import { readProxyChain } from './proxyChains';
 import type { Diagnostic, GraphState, RuleNode } from './types';
 
 export const isUdpResolver = (address: string) => dnsIpLiteral(address);
-
-/** TCP endpoints carry their port in the URL; the separate core port applies to UDP only. */
-export function tcpResolverAddress(address: string, port = 53): string {
-  if (!isUdpResolver(address) || !Number.isInteger(port) || port < 1 || port > 65535)
-    throw new Error('Choose a valid UDP resolver address and port first.');
-  return `tcp://${address.includes(':') ? `[${address}]` : address}:${port}`;
-}
 
 function routedPolicies(graph: GraphState, start: RuleNode): string[] {
   const seen = new Set<string>(),

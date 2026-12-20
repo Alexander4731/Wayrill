@@ -72,7 +72,7 @@ it('reviews a backup, restores only chosen components and stages rather than act
   );
   await selectFile();
   const label = [...host.querySelectorAll('label')].find((l) =>
-    l.textContent?.startsWith('Stash ·'),
+    l.textContent.startsWith('Stash ·'),
   )!;
   await act(() => label.querySelector('input')!.click());
   await act(() =>

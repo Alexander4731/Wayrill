@@ -1,3 +1,4 @@
+import { oneOf } from '@wayrill/core/xrayJson';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { X, RefreshCw } from 'lucide-react';
 import { EditorTabs, EditorTabPanels, useEditorTabs } from './EditorTabs';
@@ -174,7 +175,7 @@ function ProxySection({
               onChange={(e) =>
                 setRequest((r) => ({
                   ...r,
-                  mode: e.target.value as CaptureRequest['mode'],
+                  mode: e.target.value === 'automatic' ? 'automatic' : 'proxy',
                   pacUrl: '',
                   autoDetect: false,
                 }))
@@ -211,9 +212,10 @@ function ProxySection({
                       <select
                         aria-label="ALL_PROXY protocol"
                         value={request.allProtocol}
-                        onChange={(e) =>
-                          field('allProtocol', e.target.value as CaptureRequest['allProtocol'])
-                        }
+                        onChange={(e) => {
+                          if (oneOf(['http', 'socks5h', 'socks5'], e.target.value))
+                            field('allProtocol', e.target.value);
+                        }}
                       >
                         <option value="http">HTTP</option>
                         <option value="socks5h">SOCKS5 · proxy DNS</option>
@@ -269,7 +271,7 @@ function ProxySection({
       <div className="action-row runtime-actions">
         <button
           className="primary-button"
-          disabled={!canChange || !!issue || row?.conflict}
+          disabled={!canChange || !!issue || row.conflict}
           onClick={() =>
             void run('system.capture.set', {
               ...request,
@@ -281,7 +283,7 @@ function ProxySection({
         </button>
         <button
           className="secondary-button"
-          disabled={!canChange || !!row?.scopeConflict}
+          disabled={!canChange || !!row.scopeConflict}
           onClick={() =>
             void run('system.capture.clear', {
               channel,
@@ -293,7 +295,7 @@ function ProxySection({
         </button>
         <button
           className="secondary-button"
-          disabled={!canChange || !row?.managed || !!row.scopeConflict}
+          disabled={!canChange || !row.managed || !!row.scopeConflict}
           onClick={() =>
             void run('system.capture.restore', {
               channel,
@@ -504,7 +506,9 @@ export default function SystemCaptureSettings({
                   aria-label="Environment scope"
                   value={envScope}
                   disabled={busy}
-                  onChange={(e) => setEnvScope(e.target.value as CaptureChannel)}
+                  onChange={(e) =>
+                    setEnvScope(e.target.value === 'envMachine' ? 'envMachine' : 'envUser')
+                  }
                 >
                   <option value="envUser">This user</option>
                   <option value="envMachine">System</option>

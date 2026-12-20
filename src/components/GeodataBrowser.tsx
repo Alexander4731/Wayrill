@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-react';
-import {
-  geoExpression,
-  geoSources,
-  parseGeoExpression,
-  type GeoGroup,
-  type GeoEntry,
-} from '../geodata';
+import { geoExpression, geoSources, parseGeoExpression } from '../geodata';
 import { resourceFilename, type ResourceKind, type ResourceSet } from '../graph/resources';
 import { serviceCall } from '../serviceClient';
 import { useGeodataPage } from '../useGeodataPage';
@@ -34,7 +28,7 @@ function usePage(
   return {
     page: correctedOffset === undefined ? page : undefined,
     error,
-    group: sameGroup ? settled?.page?.group : undefined,
+    attributes: sameGroup ? settled.page?.attributes : undefined,
   };
 }
 function Pages({
@@ -175,7 +169,7 @@ export default function GeodataBrowser({
   };
   const attributes = [
     ...new Set([
-      ...(entries.group?.attributes ?? []).filter((a) => a === a.toLowerCase()),
+      ...(entries.attributes ?? []).filter((a) => a === a.toLowerCase()),
       ...(selection?.attributes ?? []),
     ]),
   ].sort();
@@ -287,7 +281,7 @@ export default function GeodataBrowser({
                     </tr>
                   </thead>
                   <tbody>
-                    {(listing.page.rows as GeoGroup[]).map((g) => (
+                    {listing.page.groups.map((g) => (
                       <tr
                         key={g.code}
                         className={selection?.group.toLowerCase() === g.code ? 'selected' : ''}
@@ -307,7 +301,7 @@ export default function GeodataBrowser({
                   </tbody>
                 </table>
               </div>
-              <Pages offset={offset} total={listing.page.total ?? 0} change={setOffset} />
+              <Pages offset={offset} total={listing.page.total} change={setOffset} />
             </>
           )}
         </section>
@@ -409,7 +403,7 @@ export default function GeodataBrowser({
                   <div className="geo-scroll">
                     <table className="data-table data-table--compact">
                       <tbody>
-                        {(entries.page.rows as GeoEntry[]).map((e, i) => (
+                        {entries.page.entries.map((e, i) => (
                           <tr key={i}>
                             <td>
                               <code>{e.preview}</code>
@@ -431,11 +425,7 @@ export default function GeodataBrowser({
                       </tbody>
                     </table>
                   </div>
-                  <Pages
-                    offset={entryOffset}
-                    total={entries.page.total ?? 0}
-                    change={setEntryOffset}
-                  />
+                  <Pages offset={entryOffset} total={entries.page.total} change={setEntryOffset} />
                 </>
               )}
             </>

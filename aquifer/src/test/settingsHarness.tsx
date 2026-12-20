@@ -34,8 +34,8 @@ const button = (name: string) =>
     (item) =>
       item.getAttribute('aria-label') === name ||
       (item.getAttribute('role') === 'tab'
-        ? item.childNodes[0]?.textContent?.trim()
-        : item.textContent?.trim()) === name,
+        ? item.firstChild?.textContent?.trim()
+        : item.textContent.trim()) === name,
   )!;
 const control = (name: string) =>
   host.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(

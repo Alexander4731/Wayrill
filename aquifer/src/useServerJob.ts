@@ -1,3 +1,4 @@
+import { jsonRecord, oneOf } from '@wayrill/core/xrayJson';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   errorMessage,
@@ -37,27 +38,29 @@ function restore(session: string, lane: JobLane): JobState {
       raw ?? (legacy ? localStorage.getItem(legacySlot) : null) ?? 'null',
     );
     if (
-      value &&
-      typeof value === 'object' &&
-      'id' in value &&
+      jsonRecord(value) &&
       typeof value.id === 'string' &&
       /^[a-f0-9]{32}$/.test(value.id) &&
-      'action' in value &&
-      [
-        'refreshApt',
-        'upgradeAll',
-        'distUpgrade',
-        'upgradePackage',
-        'restartXray',
-        'restartNginx',
-        'reboot',
-        'applyConfig',
-      ].includes(String(value.action))
+      oneOf(
+        [
+          'refreshApt',
+          'upgradeAll',
+          'distUpgrade',
+          'upgradePackage',
+          'restartXray',
+          'restartNginx',
+          'reboot',
+          'applyConfig',
+        ],
+        value.action,
+      )
     ) {
-      const { accepted, expiresAt, ...request } = value as ActionRequest & {
-        accepted?: boolean;
-        expiresAt?: number;
-      };
+      const { accepted, expiresAt } = value;
+      const request: ActionRequest = { id: value.id, action: value.action };
+      for (const field of ['package', 'candidateVersion', 'service', 'planId'] as const) {
+        const item = value[field];
+        if (typeof item === 'string') request[field] = item;
+      }
       if (request.action === 'applyConfig' && (legacy || lane === 'server')) {
         const destination = key(session, 'deployment');
         if (localStorage.getItem(destination) === null) {

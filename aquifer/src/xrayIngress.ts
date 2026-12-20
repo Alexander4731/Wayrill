@@ -1,3 +1,4 @@
+import { jsonArray } from './graph/xrayJson';
 import { record, scalarText, settingsOf } from './users/model';
 
 export type RelaySecurity = 'none' | 'tls' | 'reality';
@@ -42,8 +43,8 @@ export const relaySecurity = (value: string): value is RelaySecurity =>
 export function xrayTlsAlpn(transport: XrayTransport): string[] {
   if (transport.security !== 'tls') return [];
   const alpn = record(transport.stream.tlsSettings).alpn;
-  return Array.isArray(alpn)
-    ? alpn.filter((value): value is string => typeof value === 'string')
+  return jsonArray(alpn)
+    ? alpn.filter((value) => typeof value === 'string')
     : typeof alpn === 'string'
       ? alpn.split(',')
       : [];
@@ -66,10 +67,10 @@ export function xrayRelayNetworks(
   if (protocol === 'tun') return [];
   if (network === 'raw' && ['shadowsocks', 'tunnel', 'dokodemo-door'].includes(protocol)) {
     const value = settingsOf(inbound).network;
-    const networks = Array.isArray(value) ? value : scalarText(value).split(',');
-    return networks.some((item) => item === 'tcp' || item === 'udp')
-      ? networks.filter((item): item is RelayNetwork => item === 'tcp' || item === 'udp')
-      : ['tcp'];
+    const networks = (jsonArray(value) ? value : scalarText(value).split(',')).filter(
+      (item): item is RelayNetwork => item === 'tcp' || item === 'udp',
+    );
+    return networks.length ? networks : ['tcp'];
   }
   return ['raw', 'ws', 'httpupgrade', 'xhttp', 'grpc'].includes(network) ? ['tcp'] : [];
 }

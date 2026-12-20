@@ -1,4 +1,4 @@
-import { cloneJson, jsonRecord, parseXrayJson } from '../graph/xrayJson';
+import { oneOf, hasKey, cloneJson, jsonRecord, parseXrayJson } from '../graph/xrayJson';
 
 export const USER_LIMITS = { bytes: 8 * 1024 * 1024, sets: 512, users: 10000 } as const;
 export const userProtocols = {
@@ -58,7 +58,7 @@ export const settingsOf = (inbound: Record<string, unknown>) => record(get(inbou
 export function inboundUserProtocol(inbound: Record<string, unknown>): UserProtocol | null {
   const protocol = scalarText(get(inbound, 'protocol')).toLowerCase();
   if (protocol === 'socks' || protocol === 'http' || protocol === 'mixed') return 'password';
-  if (['vless', 'vmess', 'trojan', 'masque'].includes(protocol)) return protocol as UserProtocol;
+  if (oneOf(['vless', 'vmess', 'trojan', 'masque'], protocol)) return protocol;
   const settings = settingsOf(inbound);
   if (protocol === 'hysteria' && get(settings, 'version') === 2) return 'hysteria';
   if (protocol !== 'shadowsocks') return null;
@@ -115,7 +115,7 @@ export function stable(value: unknown): string {
         .join(',') +
       '}'
     );
-  return JSON.stringify(value) ?? 'null';
+  return JSON.stringify(value ?? null);
 }
 export const setContent = (set: UserSet) =>
   stable({
@@ -294,8 +294,7 @@ export function parseUserLibrary(text: string): UserLibrary {
       !validText(entry.id, 128) ||
       setIds.has(scalarText(entry.id)) ||
       !validText(entry.name, 128) ||
-      typeof entry.protocol !== 'string' ||
-      !Object.hasOwn(userProtocols, entry.protocol) ||
+      !hasKey(userProtocols, entry.protocol) ||
       !Array.isArray(entry.users)
     )
       throw new Error('A user set has invalid or duplicate metadata.');
@@ -306,7 +305,7 @@ export function parseUserLibrary(text: string): UserLibrary {
     const set: UserSet = {
       id: scalarText(entry.id),
       name: scalarText(entry.name),
-      protocol: entry.protocol as UserProtocol,
+      protocol: entry.protocol,
       users: entry.users.map((user): CredentialUser => {
         if (
           !jsonRecord(user) ||
@@ -464,7 +463,7 @@ export function connectUserSet(
 ): UserWorkspace {
   if (workspace.bindings.some((b) => b.set === setId && b.inbound === inboundIndex))
     return workspace;
-  const inbound = inboundObjects(config)[inboundIndex],
+  const inbound = inboundIndex >= 0 ? inboundObjects(config).at(inboundIndex) : undefined,
     set = workspace.sets.find((s) => s.id === setId);
   if (!inbound || !set || inboundUserProtocol(inbound) !== set.protocol)
     throw new Error('Connect a user set to a compatible inbound Users input.');

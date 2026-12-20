@@ -1,3 +1,4 @@
+import { effectLifetime } from './effectLifetime';
 import { useEffect, useRef, useState } from 'react';
 import { errorText } from './serviceClient';
 import {
@@ -39,7 +40,7 @@ export default function useProtectedSlot(
 
   useEffect(() => {
     if (!desktop) return;
-    let active = true;
+    const lifetime = effectLifetime();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let delay = 1000;
     const fail = (error: unknown) => {
@@ -52,7 +53,7 @@ export default function useProtectedSlot(
       try {
         text = await protectedRead(slot);
       } catch (error) {
-        if (!active) return;
+        if (!lifetime.active()) return;
         if (canRetryRead(error)) {
           setError(errorText(error));
           timer = setTimeout(() => void read(), delay);
@@ -60,48 +61,48 @@ export default function useProtectedSlot(
         } else fail(error);
         return;
       }
-      if (!active) return;
+      if (!lifetime.active()) return;
       try {
         await load.current(text);
       } catch (error) {
         // Parsing failures leave the saved document intact and the slot unwritable.
-        if (active) fail(error);
+        if (lifetime.active()) fail(error);
         return;
       }
-      if (!active) return;
+      if (!lifetime.active()) return;
       setError('');
       setReady(true);
       setLoading(false);
     }
     void read();
     return () => {
-      active = false;
+      lifetime.dispose();
       clearTimeout(timer);
     };
   }, [desktop, slot]);
 
   useEffect(() => {
     if (!desktop || !ready) return;
-    let active = true;
+    const lifetime = effectLifetime();
     setStatus('saving');
     const timer = setTimeout(() => {
       void Promise.resolve()
         .then(() => protectedWrite(slot, serialize(), base))
         .then(() => {
-          if (active) {
+          if (lifetime.active()) {
             setStatus('saved');
             setError('');
           }
         })
         .catch((e) => {
-          if (active) {
+          if (lifetime.active()) {
             setStatus('unavailable');
             setError(errorText(e));
           }
         });
     }, 350);
     return () => {
-      active = false;
+      lifetime.dispose();
       clearTimeout(timer);
     };
   }, [base, desktop, ready, serialize, slot]);

@@ -1,3 +1,4 @@
+import { isProfileNode } from '@wayrill/core/profileImport';
 import { readPolicySources, type PolicyReference } from '../graph/policySources';
 import { readProxyChain } from '../graph/proxyChains';
 import { policyProfileId } from '../graph/profileIdentity';
@@ -53,7 +54,7 @@ export function protectedSubscriptionEntries(stash: Stash, graph?: GraphState): 
     }
   for (const node of graph?.nodes ?? []) {
     if (node.data.stashLink) protectedIds.add(stashLinkKey(node.data.stashLink));
-    visit(node.data as Profile);
+    if (isProfileNode(node.data)) visit(node.data);
   }
   return protectedIds;
 }

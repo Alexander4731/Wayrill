@@ -16,11 +16,10 @@ import RoutingPresetPicker from './RoutingPresetPicker';
 import TrafficRuleImport from './TrafficRuleImport';
 import TrafficRuleExport from './TrafficRuleExport';
 import { deduplicateRule, editSourcedRule } from '../graph/trafficRuleSource';
-import { importTrafficPreset, type TrafficPreset } from '../graph/routingPresets';
+import { importTrafficPreset } from '../graph/routingPresets';
 import ApplicationSelectors from './ApplicationSelectors';
 import { nativeProcessSelectors, type PoolApplicationIdentity } from '../graph/applications';
 import { PoolApplicationPicker } from '../pool/PoolApplications';
-import { listEntries } from '../graph/rules';
 import { ruleDiagnosticTab } from '../graph/editorNavigation';
 import DiagnosticList, {
   useRequestedDiagnostic,
@@ -33,6 +32,7 @@ import { ruleConditionSummary } from './editorSummaries';
 import { ArrowDown, ArrowUp, Copy, Plus, Trash2, X, Expand } from 'lucide-react';
 import { useMemo, useRef, useState, type SetStateAction } from 'react';
 import {
+  listEntries,
   readRuleTable,
   normalizeRuleLists,
   orderTrafficRules,
@@ -43,7 +43,6 @@ import {
   ruleTableProblems,
   tableSettings,
   type NamedOutput,
-  type PoolRulePlacement,
   type RuleTable,
   type TableRule,
 } from '../graph/rules';
@@ -135,7 +134,7 @@ export default function RuleTableEditor({
     [originalTable],
   );
   const [selection, setSelected] = useState<string | null>(
-    () => requested?.rowId ?? table.rules[0]?.id ?? null,
+    () => requested?.rowId ?? table.rules.at(0)?.id ?? null,
   );
   const [tab, setTab] = useState<
     'rules' | 'outputs' | 'preview' | 'presets' | 'import' | 'export' | 'log'
@@ -533,7 +532,8 @@ export default function RuleTableEditor({
                           rules: current.rules.filter((rule) => rule.id !== selected),
                         }));
                         setSelected(
-                          table.rules[index + 1]?.id ?? table.rules[index - 1]?.id ?? null,
+                          table.rules.at(index + 1)?.id ??
+                            (index > 0 ? table.rules[index - 1].id : null),
                         );
                       }}
                     >
@@ -642,7 +642,7 @@ export default function RuleTableEditor({
                             ...current,
                             tunAmbiguity: {
                               ...tunAmbiguity,
-                              action: e.target.value as 'block' | 'allow',
+                              action: e.target.value === 'allow' ? 'allow' : 'block',
                               output: e.target.value === 'block' ? '' : tunAmbiguity.output,
                             },
                           }))
@@ -731,7 +731,7 @@ export default function RuleTableEditor({
                   <div className="rule-detail-normal" hidden={!!expanded}>
                     {selectedRule ? (
                       <>
-                        <div className="rule-detail-scroll" data-diagnostic-row={selectedRule?.id}>
+                        <div className="rule-detail-scroll" data-diagnostic-row={selectedRule.id}>
                           {table.source && (
                             <p className="field-help">
                               {selectedRule.source?.missing
@@ -748,8 +748,8 @@ export default function RuleTableEditor({
                                 className="text-control"
                                 value={selectedRule.poolPlacement}
                                 onChange={(event) => {
-                                  const poolPlacement = event.currentTarget
-                                    .value as PoolRulePlacement;
+                                  const poolPlacement =
+                                    event.currentTarget.value === 'after' ? 'after' : 'before';
                                   setTable((current) => ({
                                     ...current,
                                     rules: orderTrafficRules(
@@ -833,7 +833,9 @@ export default function RuleTableEditor({
                                 className="text-control"
                                 value={selectedRule.targetMatch ?? 'any'}
                                 onChange={(event) =>
-                                  setRule({ targetMatch: event.target.value as 'any' | 'all' })
+                                  setRule({
+                                    targetMatch: event.target.value === 'all' ? 'all' : 'any',
+                                  })
                                 }
                               >
                                 <option value="any">OR — domain, IP or application</option>
@@ -855,7 +857,7 @@ export default function RuleTableEditor({
                                 rows={
                                   selectedRule.applications?.filter((app) => app.kind !== 'pool') ??
                                   nativeProcessSelectors(
-                                    listEntries(selectedRule.conditions.process ?? ''),
+                                    listEntries(selectedRule.conditions.process),
                                   )
                                 }
                                 onChange={(applications) =>
@@ -897,7 +899,7 @@ export default function RuleTableEditor({
                                         (app) => app.kind !== 'pool',
                                       ) ??
                                         nativeProcessSelectors(
-                                          listEntries(selectedRule.conditions.process ?? ''),
+                                          listEntries(selectedRule.conditions.process),
                                         )),
                                       ...applications,
                                     ],
@@ -1015,7 +1017,7 @@ export default function RuleTableEditor({
                 outputs={table.outputs}
                 rules={table.rules}
                 maskAddress={String(
-                  effectiveDefaults(graph.defaults ?? factoryDefaults()).maskAddress ?? '',
+                  effectiveDefaults(graph.defaults ?? factoryDefaults()).maskAddress,
                 )}
               />
             ) : tab === 'import' ? (
@@ -1045,7 +1047,7 @@ export default function RuleTableEditor({
                 graph={graph}
                 node={node}
                 onImport={(preset, bindings, mode, strategy) => {
-                  const next = importTrafficPreset(table, preset as TrafficPreset, bindings, mode);
+                  const next = importTrafficPreset(table, preset, bindings, mode);
                   setTable(next);
                   setSelected(next.rules[0]?.id ?? null);
                   if (mode === 'replace') setPresetStrategy(strategy);

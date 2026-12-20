@@ -32,6 +32,24 @@ const officeFile = {
   throughWayrill: false,
 };
 describe('shared resource files', () => {
+  it('upgrades a legacy disk file without a URL and rejects a malformed download source', () => {
+    const old = {
+      mode: 'packaged',
+      packaged: 'original',
+      autoUpdate: true,
+      intervalHours: 24,
+      geoipUrl: 'https://example.org/geoip.dat',
+      geositeUrl: 'https://example.org/geosite.dat',
+      extras: [{ id: 'qa-id', name: 'office.dat', kind: 'geosite', source: 'disk' }],
+    };
+    expect(parseResources(old).files.at(-1)).toEqual(officeFile);
+    expect(() =>
+      parseResources({
+        ...old,
+        extras: [{ ...old.extras[0], source: 'url', url: ['https://example.org/office.dat'] }],
+      }),
+    ).toThrow();
+  });
   it('moves the saved Iranian feed while keeping custom URLs, filenames and schedules', () => {
     const defaults = factoryResources();
     const set = factoryResources();

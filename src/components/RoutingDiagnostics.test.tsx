@@ -71,7 +71,7 @@ async function destination(value: string) {
   });
 }
 const button = (label: string) =>
-  [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+  [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === label)!;
 
 it('uses the selected draft and invalidates the result after editing the destination', async () => {
   vi.mocked(serviceCall).mockResolvedValue({

@@ -1,5 +1,5 @@
 export { effectiveRoutingFields, projectNativeRule } from '@wayrill/core/routingFields';
-import { jsonText, jsonArray, parseJson } from './xrayJson';
+import { oneOf, stringArray, jsonArray, parseJson } from './xrayJson';
 import { portRangeProblem } from './portRanges';
 import {
   readRuleApplications,
@@ -11,7 +11,7 @@ import {
 import { LIMITS } from '../limits';
 import { ipProblem, domainProblem } from './addressValidation';
 export { ipProblem, domainProblem } from './addressValidation';
-import { parseNativeProjection } from './xrayProjection';
+import { validateNativeProjection } from '@wayrill/core/nativeProjection';
 import {
   validateRuleSource,
   validateSourceRow,
@@ -110,13 +110,13 @@ export const routingConditionFields = [
     hint: 'JSON object, e.g. {":method":"GET"}. Requires HTTP sniffing.',
   },
 ];
-export const listEntries = (value: string) =>
+export const listEntries = (value = '') =>
   value
     .split(/\r?\n/)
     .map((item) => item.trim())
     .filter(Boolean);
 /** Comments are whole lines, so regexp anchors and literal # characters stay intact. */
-export function routingListEntries(value: string, key: string) {
+export function routingListEntries(value = '', key: string) {
   if (!['domain', 'ip', 'sourceIP', 'localIP'].includes(key)) return listEntries(value);
   return value
     .split(/\r?\n/)
@@ -231,27 +231,45 @@ export function readRuleTable(settings: Record<string, SettingValue>): RuleTable
   )
     throw new Error(`Use 1–128 outputs and at most ${LIMITS.maxRoutingRules} rules.`);
   const ids = new Set<string>();
-  for (const output of outputs) {
+  const named = outputs.map((output) => {
     if (!record(output) || !id(output.id) || ids.has(output.id) || !text(output.name, 64))
       throw new Error('Invalid or duplicate output.');
     ids.add(output.id);
-  }
+    return { ...output, id: output.id, name: output.name };
+  });
   if (!ids.has(String(settings.defaultOutput)))
     throw new Error('Choose an existing default output.');
-  const tunAmbiguity =
-    settings.tunAmbiguity === undefined ? undefined : parseJson(String(settings.tunAmbiguity));
-  if (
-    tunAmbiguity !== undefined &&
-    (!record(tunAmbiguity) ||
-      (tunAmbiguity.action !== 'block' && tunAmbiguity.action !== 'allow') ||
-      typeof tunAmbiguity.output !== 'string' ||
-      (tunAmbiguity.output !== '' && !ids.has(tunAmbiguity.output)))
-  )
-    throw new Error('Choose an existing output for ambiguous TUN ownership.');
-  const ruleIds = new Set<string>();
+  let tunAmbiguity: RuleTable['tunAmbiguity'];
+  if (Object.hasOwn(settings, 'tunAmbiguity')) {
+    const value = parseJson(String(settings.tunAmbiguity));
+    if (
+      !record(value) ||
+      !oneOf(['block', 'allow'], value.action) ||
+      typeof value.output !== 'string' ||
+      (value.output !== '' && !ids.has(value.output))
+    )
+      throw new Error('Choose an existing output for ambiguous TUN ownership.');
+    tunAmbiguity = { action: value.action, output: value.output };
+  }
   const source = settings.ruleSource
     ? validateRuleSource(parseJson(String(settings.ruleSource)))
     : undefined;
+  validateRules(rules, ids, source);
+  return {
+    outputs: named,
+    rules: orderTrafficRules(rules),
+    defaultOutput: String(settings.defaultOutput),
+    ...(source ? { source } : {}),
+    ...(tunAmbiguity === undefined ? {} : { tunAmbiguity }),
+  };
+}
+
+function validateRules(
+  rules: unknown[],
+  ids: ReadonlySet<string>,
+  source?: RuleSource,
+): asserts rules is TableRule[] {
+  const ruleIds = new Set<string>();
   const identities = new Set<string>();
   for (const rule of rules) {
     if (
@@ -265,11 +283,11 @@ export function readRuleTable(settings: Record<string, SettingValue>): RuleTable
     )
       throw new Error('Invalid or duplicate rule.');
     ruleIds.add(rule.id);
-    if (rule.targetMatch !== undefined && !['any', 'all'].includes(jsonText(rule.targetMatch)))
+    if (rule.targetMatch !== undefined && !oneOf(['any', 'all'], rule.targetMatch))
       throw new Error('Invalid destination matching mode.');
     if (rule.applications !== undefined)
       rule.applications = readRuleApplications(rule.applications);
-    if (rule.native !== undefined) parseNativeProjection(rule.native);
+    if (rule.native !== undefined) validateNativeProjection(rule.native);
     if (typeof rule.matchAll !== 'boolean') throw new Error('Invalid match-all setting.');
     if (
       rule.poolPlacement !== undefined &&
@@ -299,16 +317,8 @@ export function readRuleTable(settings: Record<string, SettingValue>): RuleTable
       if (row.identity) identities.add(row.identity);
     }
   }
-  return {
-    outputs: outputs as NamedOutput[],
-    rules: orderTrafficRules(rules as TableRule[]),
-    defaultOutput: String(settings.defaultOutput),
-    ...(source ? { source } : {}),
-    ...(tunAmbiguity === undefined
-      ? {}
-      : { tunAmbiguity: tunAmbiguity as RuleTable['tunAmbiguity'] }),
-  };
 }
+
 export function tableSettings(table: RuleTable): Record<string, SettingValue> {
   return {
     outputs: JSON.stringify(table.outputs),
@@ -325,7 +335,7 @@ export function namedOutputs(data: RuleNodeData): NamedOutput[] {
     return [];
   }
 }
-export function ruleTableProblems(data: RuleNodeData): Diagnostic[] {
+export function ruleTableProblems(data: Pick<RuleNodeData, 'settings' | 'kind'>): Diagnostic[] {
   if (!isRuleTableKind(data.kind)) return [];
   const issues: Diagnostic[] = [];
   let location: Partial<Diagnostic> = {};
@@ -462,7 +472,7 @@ export function captureRuleFields(rule: TableRule, captured = false): Record<str
   if (captured && jsonArray(fields.process)) {
     const rows = nativeProcessSelectors(fields.process.map(String));
     fields._wayrillApplications = [
-      ...((fields._wayrillApplications as string[]) ?? []),
+      ...(stringArray(fields._wayrillApplications) ? fields._wayrillApplications : []),
       JSON.stringify(rows),
     ];
     delete fields.process;
@@ -499,7 +509,7 @@ export function resolveRuleApplications(
       });
     }
   }
-  const legacy = routingListEntries(rule.conditions.process ?? '', 'process');
+  const legacy = routingListEntries(rule.conditions.process, 'process');
   const conditions = { ...rule.conditions };
   delete conditions.process;
   // Application selectors are alternatives within the same condition.
@@ -516,7 +526,7 @@ export function resolveRuleApplications(
 
 export const hasDestinationAlternative = (rule: TableRule) =>
   rule.targetMatch !== 'all' &&
-  ['domain', 'ip'].some((key) => routingListEntries(rule.conditions[key] ?? '', key).length > 0);
+  ['domain', 'ip'].some((key) => routingListEntries(rule.conditions[key], key).length > 0);
 
 export const isCaptureOnlyApplication = (selector: ApplicationSelector) =>
   selector.kind !== 'process' || selector.children;

@@ -64,10 +64,16 @@ async function render(runtime: RuntimeController) {
       <RuntimePanel graph={graph} runtime={runtime} onIssue={vi.fn()} onClose={vi.fn()} />,
     ),
   );
-  if (button('Check')) await act(() => button('Check').click());
+  const check = findButton('Check');
+  if (check) await act(() => check.click());
 }
-const button = (name: string) =>
-  [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+const findButton = (name: string) =>
+  [...host.querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+const button = (name: string) => {
+  const match = findButton(name);
+  if (!match) throw new Error(`Button "${name}" was not rendered.`);
+  return match;
+};
 const primary = () => host.querySelector<HTMLButtonElement>('.runtime-actions .primary-button')!;
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

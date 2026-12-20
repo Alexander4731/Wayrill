@@ -1,5 +1,5 @@
-import { coreDefaultHint } from './coreDefaults';
-import { ipProblem } from './addressValidation';
+import { settingText } from '@wayrill/core/settings';
+import { parseIpPrefix } from './addressValidation';
 import {
   checkJson,
   jsonEqual,
@@ -51,7 +51,7 @@ export function fakeDnsServers(data: RuleNodeData): unknown[] {
   return value;
 }
 export function fakeDnsPools(data: RuleNodeData): unknown {
-  const text = String(data.settings.pools ?? '').trim();
+  const text = settingText(data.settings, 'pools').trim();
   if (!text) return undefined;
   const pools = parseXrayJson(text);
   const rows = jsonArray(pools) ? pools : [pools];
@@ -60,19 +60,13 @@ export function fakeDnsPools(data: RuleNodeData): unknown {
   for (const row of rows) {
     const ip = valueAt(row, ['ipPool']),
       size = valueAt(row, ['poolSize']);
-    if (
-      typeof ip !== 'string' ||
-      !ip.includes('/') ||
-      ipProblem(ip) ||
-      /^(?:!|geoip:|ext:)/.test(ip)
-    )
-      throw new Error('Every FakeDNS pool needs an IPv4 or IPv6 CIDR.');
+    const network = parseIpPrefix(ip);
+    if (!network) throw new Error('Every FakeDNS pool needs an IPv4 or IPv6 CIDR.');
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1)
       throw new Error(
         'Every custom pool needs a positive, exact mapping capacity; the core does not supply missing custom fields.',
       );
-    const bits = ip.includes(':') ? 128 : 32,
-      prefix = Number(ip.split('/')[1]);
+    const { bits, prefix } = network;
     // The pinned Holder.initialize rejects capacity equal to subnet size too.
     if (BigInt(size) >= 1n << BigInt(bits - prefix))
       throw new Error(
@@ -80,21 +74,6 @@ export function fakeDnsPools(data: RuleNodeData): unknown {
       );
   }
   return pools;
-}
-export function automaticFakeDnsPools(strategy: string): { ipPool: string; poolSize: number }[] {
-  const ipv4 = coreDefaultHint('FakeDNS.autoIPv4Pool').text;
-  const ipv6 = coreDefaultHint('FakeDNS.autoIPv6Pool').text;
-  const normalized = strategy.trim().replace(/[_-]/g, '').toLowerCase();
-  const v4 = ['useipv4', 'useip4'].includes(normalized),
-    v6 = ['useipv6', 'useip6'].includes(normalized);
-  const dual = !v4 && !v6;
-  const size = Number(
-    coreDefaultHint(dual ? 'FakeDNS.autoDualCapacity' : 'FakeDNS.autoSingleCapacity').text,
-  );
-  return [
-    ...(!v6 ? [{ ipPool: ipv4, poolSize: size }] : []),
-    ...(!v4 ? [{ ipPool: ipv6, poolSize: size }] : []),
-  ];
 }
 export function fakeDnsNodeProblems(data: RuleNodeData): Diagnostic[] {
   if (data.kind !== 'fakedns') return [];
@@ -114,27 +93,6 @@ export function fakeDnsNodeProblems(data: RuleNodeData): Diagnostic[] {
     }
   }
   return issues;
-}
-/** Resolver instances share one native pool module. Edits commit all instances atomically. */
-export function editFakeDnsGraph(
-  graph: GraphState,
-  id: string,
-  settings: RuleNodeData['settings'],
-): GraphState {
-  return {
-    ...graph,
-    nodes: graph.nodes.map((n) =>
-      n.data.kind === 'fakedns'
-        ? {
-            ...n,
-            data: {
-              ...n.data,
-              settings: n.id === id ? settings : { ...n.data.settings, pools: settings.pools },
-            },
-          }
-        : n,
-    ),
-  };
 }
 export function compileFakeDnsPools(graph: GraphState): unknown {
   const nodes = graph.nodes.filter((n) => n.data.kind === 'fakedns');

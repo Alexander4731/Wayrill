@@ -16,9 +16,14 @@ export function displayNames(
   config: Record<string, unknown>,
   aliases: Record<string, string> = {},
 ): DisplayNames {
+  const dictionary = () => {
+    const labels: Record<string, string> = {};
+    Object.setPrototypeOf(labels, null);
+    return labels;
+  };
   const names: DisplayNames = {
-    inbound: Object.create(null) as Record<string, string>,
-    outbound: Object.create(null) as Record<string, string>,
+    inbound: dictionary(),
+    outbound: dictionary(),
   };
   const nodeNames = { inbound: new Map<string, string>(), outbound: new Map<string, string>() };
   const monitored = new Set(

@@ -1,3 +1,4 @@
+import { isProfileNode } from '@wayrill/core/profileImport';
 import { graphDependencies } from '../profiles/workspaceDependencies';
 import { appVersion } from '../version';
 import { parseGraph, toDocument, updateGraphNode } from '../graph/model';
@@ -8,8 +9,15 @@ import { readDnsFilter } from '../graph/dns';
 import { remapDnsSource } from '../graph/dnsRuleSource';
 import { remapPreparedSubscriptions } from '../graph/composites';
 import { clearNodePosition } from '../graph/placement';
-import { jsonArray, jsonRecord, jsonEqual, checkJson, parseJson } from '../graph/xrayJson';
-import { parseStash, serializeStash, type Stash, type Profile } from '../profiles/import';
+import {
+  stringArray,
+  jsonArray,
+  jsonRecord,
+  jsonEqual,
+  checkJson,
+  parseJson,
+} from '../graph/xrayJson';
+import { parseStash, serializeStash, type Stash } from '../profiles/import';
 import { syncGraphEdits, syncStashEdits } from '../profiles/workspace';
 import { validatePreferences, type Preferences } from './preferences';
 import type { GraphDocument, GraphState, RuleNodeData } from '../graph/types';
@@ -78,20 +86,18 @@ export function validateContent(value: unknown): BackupContent {
   if (value.stash !== undefined) content.stash = savedStash(loadStash(value.stash));
   if (value.linkedStash !== undefined) {
     if (!content.graph) throw new Error('Linked configurations require a graph.');
-    if (!jsonRecord(value.linkedStash) || !jsonArray(value.linkedStash.partialGroups))
+    if (!jsonRecord(value.linkedStash) || !stringArray(value.linkedStash.partialGroups))
       throw new Error('Invalid graph dependencies.');
     const dependency = loadStash(value.linkedStash.document);
     const partialGroups = value.linkedStash.partialGroups;
     if (
       partialGroups.length > 500 ||
-      partialGroups.some(
-        (id) => typeof id !== 'string' || !dependency.groups.some((g) => g.id === id),
-      )
+      partialGroups.some((id) => !dependency.groups.some((g) => g.id === id))
     )
       throw new Error('Invalid partial dependency groups.');
     content.linkedStash = {
       document: savedStash(dependency),
-      partialGroups: partialGroups as string[],
+      partialGroups,
     };
   }
   if (value.preferences !== undefined) content.preferences = validatePreferences(value.preferences);
@@ -192,7 +198,9 @@ function mapGraph(graph: GraphState, mapping: Map<string, string>): GraphState {
       ...n,
       data: {
         ...n.data,
-        settings: remapPreparedSubscriptions(n.data as Profile, mapping).settings,
+        settings: isProfileNode(n.data)
+          ? remapPreparedSubscriptions(n.data, mapping).settings
+          : n.data.settings,
         ...(n.data.stashLink
           ? {
               stashLink: {
@@ -310,14 +318,16 @@ export function prepareRestore(
   }
   if (selection.filters && content.filters) {
     const previousIds = new Set(graph.nodes.map((n) => n.id));
-    const filters =
-      selection.filterIndex === undefined
-        ? content.filters
-        : [content.filters[selection.filterIndex]];
+    const index = selection.filterIndex;
+    if (
+      index !== undefined &&
+      (!Number.isInteger(index) || index < 0 || index >= content.filters.length)
+    )
+      throw new Error('Choose a filter from the backup.');
+    const filters = index === undefined ? content.filters : [content.filters[index]];
     if (selection.targetId && filters.length !== 1)
       throw new Error('Choose one filter to restore into this node.');
     for (const filter of filters) {
-      if (!filter) throw new Error('Choose a filter from the backup.');
       graph = restoreFilter(graph, filter, selection.targetId);
     }
     if (!selection.targetId)

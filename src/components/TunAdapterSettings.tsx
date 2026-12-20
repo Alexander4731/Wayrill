@@ -215,7 +215,7 @@ export default function TunAdapterSettings({
         </button>
         <button
           className="primary-button"
-          disabled={!canChange || reuse === inventory?.reuseAdapters}
+          disabled={!canChange || reuse === inventory.reuseAdapters}
           onClick={() => void apply()}
         >
           Apply

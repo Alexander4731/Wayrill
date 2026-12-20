@@ -1,6 +1,6 @@
 import { validPolicyReference, type PolicyReference } from './policySources';
 import { jsonRecord, checkJson, jsonArray, parseJson } from './xrayJson';
-import type { RuleNodeData, NodeDefinition, Diagnostic } from './types';
+import type { RuleNodeData, NodeDefinition } from './types';
 export interface ChainStep {
   id: string;
   outbound: PolicyReference;
@@ -9,7 +9,6 @@ export interface ProxyChain {
   version: 1;
   steps: ChainStep[];
 }
-export const emptyProxyChain = (): ProxyChain => ({ version: 1, steps: [] });
 export const isCompositeKind = (kind: string) => kind === 'policy-group' || kind === 'proxy-chain';
 export const proxyChainDefinition: NodeDefinition = {
   kind: 'proxy-chain',
@@ -53,7 +52,7 @@ export function readProxyChain(data: RuleNodeData): ProxyChain {
   )
     throw new Error('A proxy chain supports at most 32 ordered hops.');
   const ids = new Set<string>();
-  for (const step of value.steps) {
+  const steps = value.steps.map((step) => {
     if (
       !jsonRecord(step) ||
       typeof step.id !== 'string' ||
@@ -63,29 +62,7 @@ export function readProxyChain(data: RuleNodeData): ProxyChain {
     )
       throw new Error('Invalid proxy-chain hop.');
     ids.add(step.id);
-  }
-  return value as unknown as ProxyChain;
-}
-export function chainProblems(data: RuleNodeData): Diagnostic[] {
-  if (data.kind !== 'proxy-chain') return [];
-  try {
-    const chain = readProxyChain(data);
-    return chain.steps.length >= 2
-      ? []
-      : [
-          {
-            severity: 'error',
-            fieldKey: 'steps',
-            message: 'Add at least two hops, in order from this PC to the destination.',
-          },
-        ];
-  } catch (error) {
-    return [
-      {
-        severity: 'error',
-        fieldKey: 'steps',
-        message: error instanceof Error ? error.message : 'Invalid chain.',
-      },
-    ];
-  }
+    return { ...step, id: step.id, outbound: step.outbound };
+  });
+  return { ...value, version: 1, steps };
 }

@@ -12,26 +12,29 @@ export interface OutboundReference {
 /** Stored subscription tags can name several profiles or a concrete graph
  * handler. Resolve only when exactly one destination owns the requested name. */
 export class ProfileDialerTags {
-  private readonly names = new Map<string, Set<string>>();
+  // Once two different destinations claim a name, it stays ambiguous.
+  private readonly names = new Map<string, string | null>();
 
   add(source: string, target: string) {
     if (!source) return;
-    const targets = this.names.get(source);
-    if (targets) targets.add(target);
-    else this.names.set(source, new Set([target]));
+    const existing = this.names.get(source);
+    if (existing === undefined) this.names.set(source, target);
+    else if (existing !== target) this.names.set(source, null);
   }
 
   resolve(tag: string, hasExact: boolean, label: string): string {
-    const targets = new Set(this.names.get(tag));
-    if (hasExact) targets.add(tag);
-    if (targets.size > 1)
+    const target = this.names.get(tag);
+    if (target === undefined) {
+      if (hasExact) return tag;
+      throw new Error(
+        `${label}: dial-through destination ${tag} is missing from the outbound set and graph.`,
+      );
+    }
+    if (target === null || (hasExact && target !== tag))
       throw new Error(
         `${label}: dial-through tag ${tag} matches multiple selected configurations. Use distinct source tags.`,
       );
-    for (const target of targets) return target;
-    throw new Error(
-      `${label}: dial-through destination ${tag} is missing from the outbound set and graph.`,
-    );
+    return target;
   }
 }
 

@@ -134,7 +134,9 @@ it('keeps the Nginx virtual hostname when the manager overrides the dial address
     ],
     [{ server: 'server', account: 'alice', host: '192.0.2.8', port: 8443 }],
   );
-  const [entry] = parseStash(delivered.stash).groups.flatMap((group) => group.entries);
+  const entry = parseStash(delivered.stash)
+    .groups.flatMap((group) => group.entries)
+    .at(0);
   expect(entry?.profile?.settings).toMatchObject({
     address: '192.0.2.8',
     port: 8443,

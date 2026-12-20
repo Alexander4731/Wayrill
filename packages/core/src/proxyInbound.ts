@@ -8,7 +8,7 @@ import {
 } from './xrayJson';
 import { portRangeProblem, portRangesOverlap } from './portRanges';
 import { isIpLiteral } from './addressValidation';
-import type { SettingValue } from './settings';
+import { settingValue, type SettingValue } from './settings';
 
 export function proxyInboundSettings(
   raw: Record<string, unknown>,
@@ -41,24 +41,24 @@ export function proxyInboundSettings(
     port: raw.port,
   };
   for (const key of ['auth', 'udp', 'userLevel', 'allowTransparent'])
-    if (settings[key] !== undefined) s[key] = settings[key] as SettingValue;
+    if (settings[key] !== undefined) s[key] = settingValue(settings[key], key);
   if (settings.ip !== undefined) s.udpAddress = jsonText(settings.ip);
   const accounts = settings.accounts ?? settings.users;
   if (accounts !== undefined) {
     if (
       !jsonArray(accounts) ||
-      accounts.some(
-        (a) =>
-          !jsonRecord(a) ||
-          typeof a.user !== 'string' ||
-          typeof a.pass !== 'string' ||
-          Object.keys(a).some((k) => !['user', 'pass'].includes(k)),
+      !accounts.every(
+        (a): a is { user: string; pass: string } =>
+          jsonRecord(a) &&
+          typeof a.user === 'string' &&
+          typeof a.pass === 'string' &&
+          Object.keys(a).every((k) => k === 'user' || k === 'pass'),
       )
     )
       throw new Error('Use native options for extended account objects.');
     if (accounts.length) {
       if (raw.protocol === 'http') s.auth = 'password';
-      const first = accounts[0] as { user: string; pass: string };
+      const first = accounts[0];
       s.username = first.user;
       s.password = first.pass;
       s.extraAccounts = accounts.length > 1 ? JSON.stringify(accounts.slice(1)) : '';
@@ -70,7 +70,7 @@ export function proxyInboundSettings(
   s.sniffQuic = methods.includes('quic');
   s.sniffFakeDns = methods.includes('fakedns');
   for (const key of ['routeOnly', 'metadataOnly'])
-    if (sniff[key] !== undefined) s[key] = sniff[key] as SettingValue;
+    if (sniff[key] !== undefined) s[key] = settingValue(sniff[key], key);
   for (const key of ['domainsExcluded', 'ipsExcluded'])
     if (sniff[key] !== undefined) s[key] = JSON.stringify(sniff[key]);
   if (raw.streamSettings !== undefined) s.streamSettings = JSON.stringify(raw.streamSettings);

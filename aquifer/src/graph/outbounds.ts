@@ -1,4 +1,6 @@
-import { parseJson } from './xrayJson';
+import { isExecutableOutboundKind } from '@wayrill/core/profileImport';
+export { isOutboundKind, isExecutableOutboundKind } from '@wayrill/core/profileImport';
+import { requireRecord, parseJsonObject, parseJson } from './xrayJson';
 import { basicOutboundProblems } from '@wayrill/core/outboundValidation';
 export { validVlessId, validVlessEncryption } from '@wayrill/core/outboundValidation';
 import { omitCoreDefaults, valueAt } from './coreDefaults';
@@ -579,17 +581,6 @@ export const outboundDefinitions: NodeDefinition[] = [
   ),
 ];
 
-export const isOutboundKind = (kind: string) =>
-  kind === 'policy-group' ||
-  kind === 'proxy-chain' ||
-  kind === 'xray-outbound' ||
-  isExecutableOutboundKind(kind);
-export const isExecutableOutboundKind = (kind: string) =>
-  isProtocolOutbound(kind) ||
-  kind === 'vless-outbound' ||
-  kind === 'socks-outbound' ||
-  kind === 'direct-outbound' ||
-  kind === 'block-outbound';
 const stringList = (value: SettingValue | undefined) =>
   String(value ?? '')
     .split(',')
@@ -606,7 +597,7 @@ function configuredOutboundPreview(data: RuleNodeData): Record<string, unknown> 
   if (isProtocolOutbound(data.kind)) return protocolConfig(data);
   const s = data.settings;
   const obj = (key: string): Record<string, unknown> =>
-    s[key] ? (parseJson(String(s[key])) as Record<string, unknown>) : {};
+    s[key] ? parseJsonObject(String(s[key])) : {};
   const explicitSocketNumber = (key: string) =>
     typeof s[key] === 'number' &&
     (!data.native ||
@@ -674,7 +665,7 @@ function configuredOutboundPreview(data: RuleNodeData): Record<string, unknown> 
   const finalmask = tunedFinalMask(data);
   if (s.network === 'raw' && s.rawHeaderType === 'http') {
     const header = obj('rawHeader');
-    const request = (header.request ?? {}) as Record<string, unknown>;
+    const request = requireRecord(header.request ?? {});
     transport.rawSettings = {
       header: {
         ...header,
@@ -686,7 +677,7 @@ function configuredOutboundPreview(data: RuleNodeData): Record<string, unknown> 
             ? {
                 headers: {
                   ...Object.fromEntries(
-                    Object.entries((request.headers as Record<string, unknown>) ?? {}).filter(
+                    Object.entries(requireRecord(request.headers ?? {})).filter(
                       ([key]) => !s.userAgent || key.toLowerCase() !== 'user-agent',
                     ),
                   ),
@@ -709,9 +700,7 @@ function configuredOutboundPreview(data: RuleNodeData): Record<string, unknown> 
         ? {
             extra: {
               ...extra,
-              ...(s.userAgent
-                ? { headers: userHeaders((extra.headers as Record<string, unknown>) ?? {}) }
-                : {}),
+              ...(s.userAgent ? { headers: userHeaders(requireRecord(extra.headers ?? {})) } : {}),
             },
           }
         : {}),

@@ -1,3 +1,5 @@
+import { parseListenEndpoint } from '@wayrill/core/addressValidation';
+import { settingText } from '@wayrill/core/settings';
 import { sharedConfigRules, icsNodeProblems, sharedRuleVariants } from './internetSharing';
 import { compileNatRouting } from './natRouting';
 import { outboundReferences } from '@wayrill/core/outboundReferences';
@@ -6,7 +8,6 @@ import { listenerProblem, listenerEndpointsConflict } from './listeners';
 import { isDisabledInbound } from './inboundState';
 import { udpDnsPolicyWarnings } from './dnsTransport';
 import { resourceCompilationGraph, resourceDependencies } from './resources';
-import { captureRuleVariants, hasCaptureOnlyApplications } from './rules';
 import { compileCaptureRouting } from './capture';
 import { allOutboundNodes } from './nativePool';
 import { routingPaths, RoutingPathError } from './routingPaths';
@@ -41,7 +42,13 @@ import { fieldProblem } from './settingValidation';
 import { policyProblems, policyNeedsObservation } from './policies';
 import { compilePolicies } from './policyCompilation';
 import { policyCandidates, readPolicySources, resolvePolicyReference } from './policySources';
-import { readRuleTable, ruleTableProblems, projectNativeRule } from './rules';
+import {
+  captureRuleVariants,
+  hasCaptureOnlyApplications,
+  readRuleTable,
+  ruleTableProblems,
+  projectNativeRule,
+} from './rules';
 import {
   isXrayOutbound,
   nativeConfig,
@@ -50,6 +57,9 @@ import {
   nativeProblems,
 } from './xrayNodes';
 import {
+  requireRecord,
+  requireRecords,
+  parseJsonObject,
   checkJson,
   cloneJson,
   jsonDifferences,
@@ -71,7 +81,16 @@ const lines = (v: unknown) =>
     .map((s) => s.trim())
     .filter(Boolean);
 const extras = (data: RuleNodeData, key: string) =>
-  data.settings[key] ? (parseJson(String(data.settings[key])) as Record<string, unknown>) : {};
+  data.settings[key] ? parseJsonObject(String(data.settings[key])) : {};
+function fallbackTag(graph: GraphState, data: RuleNodeData) {
+  if (!data.settings.fallbackEnabled) return;
+  const ref = readPolicySources(data).fallback;
+  if (!ref) throw new Error(`${data.label}: choose a fallback outbound.`);
+  const node = resolvePolicyReference(graph, ref);
+  if (!isXrayOutbound(node)) throw new Error('Policy fallback must be an outbound.');
+  return settingText(node.data.settings, 'tag');
+}
+
 export function projectBalancer(
   data: RuleNodeData,
   selectors: string[],
@@ -145,10 +164,7 @@ function projectInheritedNode(
   preview: (data: RuleNodeData) => Record<string, unknown>,
 ): Record<string, unknown> {
   if (!data.native) return current;
-  let result = patchProjection(data.native.original, data.native.projection, current) as Record<
-    string,
-    unknown
-  >;
+  let result = patchProjection(data.native.original, data.native.projection, current);
   for (const b of bindingsFor(data.kind))
     if (
       data.native.editedKeys?.includes(b.nodeKey) ||
@@ -232,7 +248,7 @@ export function syncXrayConnections(graph: GraphState): GraphState {
       }
   return { ...graph, edges };
 }
-import { expandCompositeOutbounds, compositeDiagnostics } from './composites';
+import { expandCompositeOutbounds, graphError, compositeDiagnostics } from './composites';
 
 export function compileXrayGraph(
   source: GraphState,
@@ -393,7 +409,7 @@ export function compileXrayGraph(
             destination.id,
             `${destination.data.label}: routing outputs must lead to an outbound, policy group or child filter.`,
           );
-        const tag = String(destination.data.settings.tag ?? '');
+        const tag = settingText(destination.data.settings, 'tag');
         if (!tag) throw new Error('An explicit routing rule needs a tagged destination.');
         return { [destination.data.kind === 'policy-group' ? 'balancerTag' : 'outboundTag']: tag };
       },
@@ -428,7 +444,7 @@ export function compileXrayGraph(
               destination.id,
               `${destination.data.label}: NAT paths must lead to an outbound, policy group or traffic filter.`,
             );
-          const tag = String(destination.data.settings.tag ?? '');
+          const tag = settingText(destination.data.settings, 'tag');
           if (!tag) throw new Error('A NAT routing destination needs a tag.');
           return {
             [destination.data.kind === 'policy-group' ? 'balancerTag' : 'outboundTag']: tag,
@@ -492,10 +508,7 @@ export function compileXrayGraph(
     balancers = groupNodes.map((n) => {
       const projection = policy.balancers.find((b) => b.tag === n.data.settings.tag)!;
       return n.data.native
-        ? (patchProjection(n.data.native.original, n.data.native.projection, projection) as Record<
-            string,
-            unknown
-          >)
+        ? patchProjection(n.data.native.original, n.data.native.projection, projection)
         : projection;
     });
     for (const [key, projected] of Object.entries(policy.observation)) {
@@ -515,27 +528,13 @@ export function compileXrayGraph(
         members = policyCandidates(graph, n).map((c) => c.node);
       const memberIds = new Set(members.map((m) => m.id));
       const actual = outputNodes.filter((o) =>
-        selectors.some((p) => String(o.data.settings.tag ?? '').startsWith(p)),
+        selectors.some((p) => settingText(o.data.settings, 'tag').startsWith(p)),
       );
       if (actual.length !== members.length || actual.some((o) => !memberIds.has(o.id)))
         throw new Error(`${n.data.label}: native prefix membership and drawn connections differ.`);
-      const ref = readPolicySources(n.data).fallback;
-      const fallback =
-        n.data.settings.fallbackEnabled && ref ? resolvePolicyReference(graph, ref) : undefined;
-      if (n.data.settings.fallbackEnabled && !fallback)
-        throw new Error(`${n.data.label}: choose a fallback outbound.`);
-      if (fallback && !isXrayOutbound(fallback))
-        throw new Error('Policy fallback must be an outbound.');
-      const projected = projectBalancer(
-        n.data,
-        selectors,
-        fallback ? String(fallback.data.settings.tag) : undefined,
-      );
+      const projected = projectBalancer(n.data, selectors, fallbackTag(graph, n.data));
       return n.data.native
-        ? (patchProjection(n.data.native.original, n.data.native.projection, projected) as Record<
-            string,
-            unknown
-          >)
+        ? patchProjection(n.data.native.original, n.data.native.projection, projected)
         : projected;
     });
     if (observer) {
@@ -550,7 +549,7 @@ export function compileXrayGraph(
     nativeJson(options.data),
     meta.defaultsProjection,
     coreProjection(graph.defaults!),
-  ) as Record<string, unknown>;
+  );
   if (meta.inboundsPresent || inbounds.length) config.inbounds = inbounds;
   if (meta.outboundsPresent || outbounds.length || aliases.length)
     config.outbounds = [...outbounds, ...aliases];
@@ -591,8 +590,8 @@ export function compileXrayGraph(
   const fakeError = fakeIssues.find((i) => i.severity === 'error');
   if (fakeError) throw new Error(fakeError.message);
   if (expansion.rules.length) {
-    const routing = config.routing as Record<string, unknown>;
-    routing.rules = [...expansion.rules, ...((routing.rules as Record<string, unknown>[]) ?? [])];
+    const routing = requireRecord(config.routing);
+    routing.rules = [...expansion.rules, ...requireRecords(routing.rules ?? [])];
   }
   sharedConfigRules(graph, config);
   const capture = compileCaptureRouting(graph, config);
@@ -618,8 +617,8 @@ export function compileXrayGraph(
           address: jsonText(i.listen ?? ''),
           port: Number(i.port ?? 0),
         })),
-      outboundCount: (config.outbounds as unknown[] | undefined)?.length ?? 0,
-      trafficRuleCount: (config.routing as { rules?: unknown[] } | undefined)?.rules?.length ?? 0,
+      outboundCount: requireRecords(config.outbounds ?? []).length,
+      trafficRuleCount: requireRecords(requireRecord(config.routing ?? {}).rules ?? []).length,
       dnsServerCount: dnsServers,
     },
     warnings: [
@@ -644,8 +643,7 @@ export function diagnoseXrayGraph(
     if (expansion.changed)
       return compositeDiagnostics(expansion, diagnoseXrayGraph(expansion.graph, compile));
   } catch (error) {
-    const p = error as Error & { nodeId?: string; fieldKey?: string };
-    return [{ severity: 'error', message: p.message, nodeId: p.nodeId, fieldKey: p.fieldKey }];
+    return [{ severity: 'error', ...graphError(error) }];
   }
   const issues: Diagnostic[] = [
     ...structureProblems(graph),
@@ -693,12 +691,7 @@ export function diagnoseXrayGraph(
             : projectBalancer(
                 n.data,
                 lines(n.data.settings.selectorPrefixes),
-                n.data.settings.fallbackEnabled
-                  ? String(
-                      resolvePolicyReference(graph, readPolicySources(n.data).fallback!)?.data
-                        .settings.tag ?? '',
-                    )
-                  : undefined,
+                fallbackTag(graph, n.data),
               );
         if (!n.data.native || !jsonEqual(p, n.data.native.projection))
           for (const issue of policyProblems(n.data))
@@ -829,16 +822,15 @@ export function diagnoseXrayGraph(
       typeof compiled.config.metrics.listen === 'string' &&
       compiled.config.metrics.listen
     ) {
-      const endpoint = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(compiled.config.metrics.listen);
+      const endpoint = parseListenEndpoint(compiled.config.metrics.listen);
       if (
         !endpoint ||
-        !['127.0.0.1', '::1'].includes(endpoint[1] ?? endpoint[2]) ||
-        Number(endpoint[3]) < 1024 ||
-        Number(endpoint[3]) > 65535 ||
+        !['127.0.0.1', '::1'].includes(endpoint.listen) ||
+        endpoint.port < 1024 ||
+        endpoint.port > 65535 ||
         listenerEndpointKeys({
           protocol: 'http',
-          listen: endpoint[1] ?? endpoint[2],
-          port: Number(endpoint[3]),
+          ...endpoint,
         }).some((key) => [...sockets.keys()].some((other) => listenerEndpointsConflict(key, other)))
       )
         add(

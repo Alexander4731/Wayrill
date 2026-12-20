@@ -1,9 +1,9 @@
+import { settingText } from '@wayrill/core/settings';
 import { makeNode, getDefinition, validateSettings } from './catalog';
 import { generatedTag } from './tags';
 import { copyOutboundBundle, attachChainUnderlay } from '@wayrill/core/outboundReferences';
 import { resolveNodeData, bindingsFor } from './defaults';
 import { allOutboundNodes, outboundNodeIndex } from './nativePool';
-import { isOutboundKind, outboundPreview } from './outbounds';
 import { runtimeOutboundBundle, xrayOutboundConfig } from './xrayCompiler';
 import { xrayOutbound, type Profile, type StashEntry } from '../profiles/import';
 import {
@@ -20,7 +20,7 @@ import { policyNeedsObservation } from './policies';
 import { fragmentFields } from './trafficTuning';
 import { jsonEqual, jsonRecord, checkJson, parseJson, parseJsonObject } from './xrayJson';
 import { fieldProblem } from './settingValidation';
-import { outboundProblems } from './outbounds';
+import { isOutboundKind, outboundPreview, outboundProblems } from './outbounds';
 import { LIMITS } from '../limits';
 import type { GraphState, RuleNode, RuleNodeData, Diagnostic } from './types';
 
@@ -99,8 +99,7 @@ export function remapPreparedSubscriptions(
   const settings = { ...profile.settings };
   const node = makeNode(profile.kind, { x: 0, y: 0 });
   node.data.settings = { ...node.data.settings, ...settings };
-  const reference = (ref: PolicyReference): PolicyReference => {
-    if (ref.type === 'node') return ref;
+  const remap = (ref: PolicyProfile): PolicyProfile => {
     const next = remapPreparedSubscriptions(ref.profile, groupIds, depth + 1);
     return {
       ...ref,
@@ -116,6 +115,7 @@ export function remapPreparedSubscriptions(
         : {}),
     };
   };
+  const reference = (ref: PolicyReference) => (ref.type === 'node' ? ref : remap(ref));
   if (profile.kind === 'policy-group') {
     const sources = readPolicySources(node.data);
     settings.sources = JSON.stringify({
@@ -124,7 +124,7 @@ export function remapPreparedSubscriptions(
       subscriptions: sources.subscriptions.map((s) => ({
         ...s,
         groupId: groupIds.get(s.groupId) ?? s.groupId,
-        entries: s.entries.map((r) => reference(r) as PolicyProfile),
+        entries: s.entries.map(remap),
       })),
       ...(sources.fallback ? { fallback: reference(sources.fallback) } : {}),
     });
@@ -229,7 +229,6 @@ export function validatePreparedProfile(profile: Profile, depth = 0): void {
   if (depth >= 16) throw new Error('Prepared outbounds exceed 16 nested levels.');
   if (!isCompositeKind(profile.kind)) {
     const definition = getDefinition(profile.kind);
-    if (!definition) throw new Error('Unknown prepared outbound protocol.');
     const settings = validateSettings(profile.kind, {
       ...definition.defaults,
       ...profile.settings,
@@ -280,6 +279,14 @@ export interface CompositeExpansion {
   changed: boolean;
 }
 /** Internal relay nodes have no canvas wires. Report real problems on their owning card. */
+export function graphError(error: unknown) {
+  const data = error !== null && typeof error === 'object' ? error : {};
+  return {
+    message: 'message' in data && typeof data.message === 'string' ? data.message : String(error),
+    nodeId: 'nodeId' in data && typeof data.nodeId === 'string' ? data.nodeId : undefined,
+    fieldKey: 'fieldKey' in data && typeof data.fieldKey === 'string' ? data.fieldKey : undefined,
+  };
+}
 export function compositeDiagnostics(
   expansion: CompositeExpansion,
   issues: Diagnostic[],
@@ -307,11 +314,10 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
     edges = [...source.edges];
   const rules: Record<string, unknown>[] = [],
     origins = new Map<string, string>();
-  const tags = new Set(original.map((n) => String(n.data.settings.tag ?? '')));
+  const tags = new Set(original.map((n) => settingText(n.data.settings, 'tag')));
   const built = new Map<string, RuleNode>();
   const references = new Set<string>();
-  let serial = 0,
-    changed = false;
+  let serial = 0;
   const allocate = (origin: string) => {
     if (++serial > LIMITS.maxOutbounds)
       throw new Error('Prepared outbounds exceed the executable outbound budget.');
@@ -383,7 +389,6 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       ? { id: node.id, tag: String(node.data.settings.tag) }
       : allocate(owner.id);
     if (node.data.kind === 'proxy-chain') {
-      changed = true;
       const chain = readProxyChain(node.data);
       if (chain.steps.length < 2)
         throw new Error(node.data.label + ': add at least two chain hops.');
@@ -411,7 +416,6 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       return result;
     }
     if (node.data.kind === 'policy-group') {
-      changed = true;
       const groupAllocation = publicRoot && !underlay ? allocated : allocate(owner.id);
       const group = { ...structuredClone(node), id: groupAllocation.id };
       group.data.settings.tag = groupAllocation.tag;
@@ -502,7 +506,7 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
       });
     }
   }
-  if (!changed) return { graph: source, rules, origins, references, changed };
+  if (!built.size) return { graph: source, rules, origins, references, changed: false };
   const xray = source.xray && {
     ...source.xray,
     outboundOrder: nodes
@@ -515,7 +519,7 @@ export function expandCompositeOutbounds(source: GraphState): CompositeExpansion
     rules,
     origins,
     references,
-    changed,
+    changed: true,
   };
 }
 

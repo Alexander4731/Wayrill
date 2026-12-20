@@ -1,6 +1,6 @@
 import { intersectNativeProcesses, intersectProtocolPrefixes } from './nativePredicates';
 import { effectiveRoutingFields } from './routingFields';
-import { jsonEqual, jsonArray, xrayStringList } from './xrayJson';
+import { jsonRecord, jsonEqual, jsonArray, xrayStringList } from './xrayJson';
 import { subnet } from './ipNetwork';
 
 type Fields = Record<string, unknown>;
@@ -55,7 +55,9 @@ function intersectRanges(a: unknown, b: unknown): string | null {
 }
 function domain(text: string): { kind: 'full' | 'domain'; value: string } | undefined {
   const match = /^(full|domain):(.+)$/.exec(text);
-  return match ? { kind: match[1] as 'full' | 'domain', value: match[2].toLowerCase() } : undefined;
+  return match
+    ? { kind: match[1] === 'full' ? 'full' : 'domain', value: match[2].toLowerCase() }
+    : undefined;
 }
 function suffix(name: string, parent: string) {
   return name === parent || name.endsWith(`.${parent}`);
@@ -149,8 +151,10 @@ export function intersectPredicates(a: Fields, b: Fields, maxTerms: number): Fie
     } else if (ips.has(key) || key === 'domain')
       intersection = intersectLists(array(old), array(value), key, maxTerms);
     else if (key === 'attrs') {
-      const attributes = new Map(Object.entries(old as Fields));
-      for (const [name, pattern] of Object.entries(value as Fields)) {
+      if (!jsonRecord(old) || !jsonRecord(value))
+        throw new Error('Expected HTTP attribute objects.');
+      const attributes = new Map(Object.entries(old));
+      for (const [name, pattern] of Object.entries(value)) {
         if (attributes.has(name) && !jsonEqual(attributes.get(name), pattern))
           throw new Error(`Different expressions for HTTP attribute ${name}`);
         attributes.set(name, pattern);

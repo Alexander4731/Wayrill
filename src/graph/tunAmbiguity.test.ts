@@ -108,14 +108,12 @@ describe('ambiguous TUN ownership policy', () => {
     }));
     table.tunAmbiguity = { action: 'allow', output: '' };
     Object.assign(n.data.settings, tableSettings(table));
-    for (const kind of ['proxy-inbound'] as const) {
-      const source = makeNode(kind, { x: 0, y: 300 }, kind);
-      g.nodes.push(source);
-      g.edges.push(edge(source.id, 'data', 'filter'), edge(source.id, 'dns', 'direct'));
-    }
+    const source = makeNode('proxy-inbound', { x: 0, y: 300 }, 'proxy-inbound');
+    g.nodes.push(source);
+    g.edges.push(edge(source.id, 'data', 'filter'), edge(source.id, 'dns', 'direct'));
     const c = compileRuntimeGraph(g),
       inputs = c.capture!.inputs;
-    expect(inputs.find((i) => i.source === 'tun')?.ambiguousMask).toBe('10');
+    expect(inputs).toMatchObject([{ source: 'tun', ambiguousMask: '10' }]);
     const rules = (c.config.routing as { rules: Record<string, unknown>[] }).rules;
     expect(rules[0].inboundTag).toEqual(['tun-inbound']);
     const normal = rules.filter((r) => r.user && r !== rules[0]);

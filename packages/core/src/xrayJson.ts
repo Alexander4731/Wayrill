@@ -12,6 +12,37 @@ export function jsonText(value: unknown): string {
 // integers are not silently collapsed before the preservation contract is made.
 export const jsonRecord = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === 'object' && !jsonArray(v);
+export function recordOrEmpty(value: unknown): Record<string, unknown> {
+  return jsonRecord(value) ? value : {};
+}
+export function requireRecord(value: unknown): Record<string, unknown> {
+  if (!jsonRecord(value)) throw new Error('Expected a JSON object.');
+  return value;
+}
+export function recordArray(value: unknown): value is Record<string, unknown>[] {
+  return jsonArray(value) && value.every(jsonRecord);
+}
+export function requireRecords(value: unknown): Record<string, unknown>[] {
+  if (!recordArray(value)) throw new Error('Expected a list of JSON objects.');
+  return value;
+}
+export function requireArray(value: unknown): unknown[] {
+  if (!jsonArray(value)) throw new Error('Expected a JSON array.');
+  return value;
+}
+/** Use for closed lookup tables with known string keys. */
+export function hasKey<T extends object>(table: T, key: unknown): key is Extract<keyof T, string> {
+  return typeof key === 'string' && Object.hasOwn(table, key);
+}
+export function stringArray(value: unknown): value is string[] {
+  return jsonArray(value) && value.every((item) => typeof item === 'string');
+}
+export function stringRecord(value: unknown): value is Record<string, string> {
+  return jsonRecord(value) && Object.values(value).every((item) => typeof item === 'string');
+}
+export function oneOf<const T extends string>(values: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && values.some((item) => item === value);
+}
 export function ownValue<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
@@ -27,8 +58,7 @@ export function parseJsonArray(text: string): unknown[] {
   if (!jsonArray(value)) throw new Error('Enter a JSON array.');
   return value;
 }
-export const cloneJson = <T>(v: T): T =>
-  v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T);
+export const cloneJson = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
 export function checkJsonProperty(key: string): void {
   if (['__proto__', 'prototype', 'constructor'].includes(key))
     throw new Error('Unsafe JSON property.');
@@ -83,7 +113,8 @@ export function parseXrayJson(
       const c = text[i++];
       if (c === '"' && !escaped) {
         try {
-          return JSON.parse(text.slice(start, i)) as string;
+          const value = parseJson(text.slice(start, i));
+          return typeof value === 'string' ? value : fail();
         } catch {
           fail();
         }
@@ -195,6 +226,12 @@ export function valueAt(root: unknown, path: string[]): unknown {
 
 // Go's JSON loader matches field names case-insensitively. Preserve spelling when
 // editing a mapped field (e.g. probeUrl) instead of adding a competing alias.
+export function patchProjection(
+  original: Record<string, unknown>,
+  baseline: Record<string, unknown>,
+  current: Record<string, unknown>,
+): Record<string, unknown>;
+export function patchProjection(original: unknown, baseline: unknown, current: unknown): unknown;
 export function patchProjection(original: unknown, baseline: unknown, current: unknown): unknown {
   if (jsonEqual(baseline, current)) return cloneJson(original);
   if (jsonRecord(baseline) && jsonRecord(current)) {

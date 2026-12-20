@@ -19,8 +19,9 @@ export default function ActionMenu({ label, items }: { label: string; items: Men
     if (!open) return;
     const outside = (event: PointerEvent) => {
       if (
-        !popup.current?.contains(event.target as Node) &&
-        !trigger.current?.contains(event.target as Node)
+        event.target instanceof Node &&
+        !popup.current?.contains(event.target) &&
+        !trigger.current?.contains(event.target)
       )
         setOpen(false);
     };

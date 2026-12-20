@@ -1,10 +1,11 @@
-import { isIpLiteral } from './addressValidation';
+import { canonicalIp, parseIpPrefix } from './addressValidation';
 
 /** Numeric CIDR bounds shared by routing intersections and network diagnostics. */
 export function subnet(text: string): { family: number; low: bigint; high: bigint } | undefined {
-  const [address, rawMask] = text.split('/');
+  const [address, ...suffix] = text.split('/');
+  if (suffix.length > 1 || (suffix.length && !/^\d+$/.test(suffix[0]))) return;
   const family = address.includes(':') ? 128 : 32;
-  const mask = rawMask === undefined ? family : Number(rawMask);
+  const mask = suffix.length ? Number(suffix[0]) : family;
   if (!Number.isInteger(mask) || mask < 0 || mask > family || text.startsWith('!')) return;
   let number: bigint;
   if (family === 32) {
@@ -33,19 +34,23 @@ export function subnet(text: string): { family: number; low: bigint; high: bigin
 }
 
 export function addressInPrefix(address: string, prefix: string): boolean {
-  if (!isIpLiteral(address)) return false;
-  const canonical = address.includes(':')
-    ? new URL(`http://[${address}]/`).hostname.slice(1, -1)
-    : address;
+  const canonical = canonicalIp(address);
+  if (!canonical) return false;
   const ip = subnet(canonical),
-    range = subnet(prefix);
+    range = interfaceRange(prefix);
   return (
     !!ip && !!range && ip.family === range.family && ip.low >= range.low && ip.high <= range.high
   );
 }
+// Normalize mixed IPv6 notation before checking TUN and FakeDNS ranges.
+function interfaceRange(text: string) {
+  if (!text.includes(':') || !text.includes('.')) return subnet(text);
+  const network = parseIpPrefix(text);
+  return network && subnet(`${network.address}/${network.prefix}`);
+}
 export function prefixesOverlap(first: string, second: string): boolean {
-  const a = subnet(first),
-    b = subnet(second);
+  const a = interfaceRange(first),
+    b = interfaceRange(second);
   return !!a && !!b && a.family === b.family && a.low <= b.high && b.low <= a.high;
 }
 export function isLoopbackAddress(address: string): boolean {

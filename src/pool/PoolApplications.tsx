@@ -498,7 +498,7 @@ export function PoolApplicationBindingEditor({
                 className="secondary-button"
                 onClick={() => {
                   setEditing(editing === app.id ? undefined : app.id);
-                  setKind(binding?.kind ?? (app.identities[0]?.kind || 'process'));
+                  setKind(binding?.kind ?? app.identities.at(0)?.kind ?? 'process');
                   setQuery('');
                   setFailure('');
                 }}

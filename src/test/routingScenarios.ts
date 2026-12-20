@@ -1,3 +1,4 @@
+import { requireRecord, requireRecords } from '../graph/xrayJson';
 import { makeNode, makeProxyInbound } from '../graph/catalog';
 import { readRuleTable, tableSettings, type TableRule } from '../graph/rules';
 import { importXrayConfig } from '../graph/xrayImport';
@@ -23,14 +24,18 @@ const list = (value: unknown): string[] =>
 function address(value: string): [bigint, number] {
   if (!value.includes(':'))
     return [value.split('.').reduce((n, byte) => (n << 8n) | BigInt(byte), 0n), 32];
-  const [left, right] = value.split('::').map((part) => (part ? part.split(':') : []));
+  const parts = value.split('::').map((part) => (part ? part.split(':') : []));
+  const left = parts[0],
+    right = parts.at(1);
   const words = right
     ? [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right]
     : left;
   return [words.reduce((n, word) => (n << 16n) | BigInt(`0x${word}`), 0n), 128];
 }
 function contains(cidr: string, ip: string) {
-  const [base, prefix] = cidr.split('/');
+  const parts = cidr.split('/');
+  const base = parts[0],
+    prefix = parts.at(1);
   const [network, bits] = address(base),
     [target, targetBits] = address(ip);
   const shift = BigInt(bits - Number(prefix ?? bits));
@@ -111,9 +116,10 @@ export function expectedRoute(graph: GraphState, packet: RoutingPacket): string 
 }
 
 export function compiledRoute(config: Record<string, unknown>, packet: RoutingPacket) {
-  const rule = (config.routing as { rules: Fields[] }).rules.find((r) => matchesRouting(r, packet));
-  const target =
-    rule?.outboundTag ?? rule?.balancerTag ?? (config.outbounds as { tag: string }[])[0].tag;
+  const rule = requireRecords(requireRecord(config.routing).rules).find((r) =>
+    matchesRouting(r, packet),
+  );
+  const target = rule?.outboundTag ?? rule?.balancerTag ?? requireRecords(config.outbounds)[0].tag;
   if (typeof target !== 'string') throw new Error('Missing fixture routing target.');
   return target;
 }

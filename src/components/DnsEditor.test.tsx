@@ -119,7 +119,7 @@ it('does not save temporary DNS geodata skips as disabled preferences', async ()
     ),
   );
   const enabled = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
-    (input) => input.parentElement?.textContent?.includes('Preference enabled'),
+    (input) => input.parentElement?.textContent.includes('Preference enabled'),
   )!;
   expect(enabled.checked).toBe(true);
   await act(() => button('Apply changes').click());
@@ -131,7 +131,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (b) => b.getAttribute('aria-label') === name || b.textContent?.trim() === name,
+    (b) => b.getAttribute('aria-label') === name || b.textContent.trim() === name,
   )!;
 async function choose(select: HTMLSelectElement, value: string) {
   await act(() => {

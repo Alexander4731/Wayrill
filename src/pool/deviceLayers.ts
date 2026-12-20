@@ -1,4 +1,4 @@
-import { jsonRecord } from '../graph/xrayJson';
+import { jsonArray, jsonRecord } from '../graph/xrayJson';
 import type { ProtectionConfig } from '../components/AppProtectionSettings';
 
 export type DeviceLayerData =
@@ -22,9 +22,9 @@ function unique<T>(values: T[], key: (value: T) => string) {
 
 export function readDeviceLayer(data: unknown): DeviceLayerData {
   if (jsonRecord(data) && data.kind === 'loopback') {
-    const packages: unknown = data.packages;
+    const { packages } = data;
     if (
-      !Array.isArray(packages) ||
+      !jsonArray(packages) ||
       packages.length > 256 ||
       !packages.every(
         (family): family is string => typeof family === 'string' && packageFamily(family),
@@ -37,7 +37,7 @@ export function readDeviceLayer(data: unknown): DeviceLayerData {
     const { protection } = data;
     if (
       typeof protection.enabled !== 'boolean' ||
-      !Array.isArray(protection.applications) ||
+      !jsonArray(protection.applications) ||
       protection.applications.length > 256 ||
       (protection.enabled && !protection.applications.length)
     )
@@ -47,12 +47,11 @@ export function readDeviceLayer(data: unknown): DeviceLayerData {
         if (
           !jsonRecord(row) ||
           typeof row.value !== 'string' ||
-          !(row.kind === 'package'
-            ? packageFamily(row.value)
-            : row.kind === 'executable' && executablePath(row.value))
+          (row.kind !== 'package' && row.kind !== 'executable') ||
+          !(row.kind === 'package' ? packageFamily(row.value) : executablePath(row.value))
         )
           throw new Error('Enter a full Windows executable path or exact package family name.');
-        return { kind: row.kind as 'package' | 'executable', value: row.value };
+        return { kind: row.kind, value: row.value };
       },
     );
     return {

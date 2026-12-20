@@ -21,6 +21,6 @@ export function checkCoreConfig(name: string, config: unknown) {
     timeout: 20000,
     windowsHide: true,
   });
-  writeFileSync(file + '.log', `${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  writeFileSync(file + '.log', `${result.stdout || ''}\n${result.stderr || ''}`);
   return result;
 }

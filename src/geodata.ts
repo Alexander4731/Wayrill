@@ -1,3 +1,4 @@
+import { jsonArray, jsonRecord, stringArray } from '@wayrill/core/xrayJson';
 import { createContext } from 'react';
 import {
   factoryResources,
@@ -11,16 +12,48 @@ import {
 export const GeoResourcesContext = createContext<ResourceSet>(factoryResources());
 
 export type GeoSource = { file: string; label: string; prefix: string };
-export type GeoGroup = { code: string; count: number };
+export type GeoGroup = { code: string; count: number; matchedBy?: string };
 export type GeoEntry = { value: string | null; preview: string };
 export type GeoPage = {
-  ready: boolean;
-  version?: string;
-  total?: number;
-  offset?: number;
-  rows?: (GeoGroup | GeoEntry)[];
-  group?: { count: number; attributes: string[]; inverse: boolean } | null;
+  total: number;
+  groups: GeoGroup[];
+  entries: GeoEntry[];
+  attributes: string[];
 };
+
+function isGeoGroup(row: unknown): row is GeoGroup {
+  return (
+    jsonRecord(row) &&
+    typeof row.code === 'string' &&
+    Number.isSafeInteger(row.count) &&
+    (row.matchedBy === undefined || typeof row.matchedBy === 'string')
+  );
+}
+function isGeoEntry(row: unknown): row is GeoEntry {
+  return (
+    jsonRecord(row) &&
+    typeof row.preview === 'string' &&
+    (row.value === null || typeof row.value === 'string')
+  );
+}
+
+export function readGeoPage(page: Record<string, unknown>, entries: boolean): GeoPage {
+  const { rows, total, group } = page;
+  if (
+    page.ready === true &&
+    typeof total === 'number' &&
+    Number.isSafeInteger(total) &&
+    total >= 0 &&
+    jsonArray(rows)
+  ) {
+    if (!entries && rows.every(isGeoGroup))
+      return { total, groups: rows, entries: [], attributes: [] };
+    if (entries && rows.every(isGeoEntry) && jsonRecord(group) && stringArray(group.attributes))
+      return { total, groups: [], entries: rows, attributes: group.attributes };
+  }
+  throw new Error('Invalid resource browser response.');
+}
+
 export type GeoSelection = {
   file: string;
   prefix: string;

@@ -158,6 +158,11 @@ const emptyRecords = (): Record<TestMode, TestRecord> => ({
   latency: emptyRecord(),
   speed: emptyRecord(),
 });
+function unchanged<T>(current: T, patch: Partial<T>) {
+  for (const key in patch)
+    if (Object.hasOwn(patch, key) && !Object.is(current[key], patch[key])) return false;
+  return true;
+}
 export default function useOutboundTests(graph: GraphState, stash: Stash, egress = '') {
   const settings = useOutboundTestSettings();
   const [open, setOpen] = useState(false),
@@ -174,9 +179,7 @@ export default function useOutboundTests(graph: GraphState, stash: Stash, egress
   const { plan, results, status, error } = records[mode];
   const patch = useCallback((mode: TestMode, value: Partial<TestRecord>) => {
     setRecords((current) =>
-      Object.entries(value).every(([key, next]) =>
-        Object.is(current[mode][key as keyof TestRecord], next),
-      )
+      unchanged(current[mode], value)
         ? current
         : { ...current, [mode]: { ...current[mode], ...value } },
     );

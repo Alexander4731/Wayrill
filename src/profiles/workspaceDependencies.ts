@@ -1,3 +1,4 @@
+import { isProfileNode } from '@wayrill/core/profileImport';
 import { readPolicySources, type PolicyReference } from '../graph/policySources';
 import { readProxyChain } from '../graph/proxyChains';
 import type { GraphState } from '../graph/types';
@@ -50,7 +51,7 @@ export function graphDependencies(
   for (const profile of profiles) visit(profile);
   for (const node of graph.nodes) {
     if (node.data.stashLink) entry(node.data.stashLink.groupId, node.data.stashLink.entryId);
-    visit(node.data as Profile);
+    if (isProfileNode(node.data)) visit(node.data);
   }
   return {
     ...stash,

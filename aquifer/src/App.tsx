@@ -66,7 +66,7 @@ import {
   type ServerStatus,
 } from './remoteClient';
 import { demoConfig, sharedUsersExample } from './demo';
-import { jsonEqual, jsonRecord, parseXrayJson } from './graph/xrayJson';
+import { requireRecord, jsonEqual, jsonRecord, parseXrayJson } from './graph/xrayJson';
 import WinScpSetup from './WinScpSetup';
 import ServerStatusDialog from './ServerStatusDialog';
 import ServerDashboard, { type HealthResult, type ServerRefresh } from './ServerDashboard';
@@ -193,7 +193,8 @@ export default function App({
   const activeProfile = sessions.find((item) => item.id === activeServer?.link.id);
   const activeSession = activeProfile?.issue ? undefined : activeProfile;
   const session = activeSession?.id ?? '';
-  const sourceHost = sourceSession === activeServer?.link.id ? activeServer?.link.host : undefined;
+  const sourceHost =
+    activeServer && sourceSession === activeServer.link.id ? activeServer.link.host : undefined;
   const statusServer = servers.find((item) => item.id === statusTarget);
   const sshConfigured = !!inventory?.executable && !inventory.compatibilityError;
   const sshAvailable = sshConfigured && !inventoryLoading;
@@ -299,7 +300,7 @@ export default function App({
 
   const acceptInventory = useCallback((result: SessionInventory) => {
     setInventory(result);
-    setInventoryError(result.compatibilityError ?? result.warnings[0] ?? '');
+    setInventoryError(result.compatibilityError ?? result.warnings.at(0) ?? '');
   }, []);
 
   const loadSessions = useCallback(async () => {
@@ -348,7 +349,9 @@ export default function App({
     setServerResults((results) =>
       Object.fromEntries(
         entries.flatMap(({ id, link }) =>
-          results[id] && previousLinks.get(id) === link.id ? [[id, results[id]]] : [],
+          Object.hasOwn(results, id) && previousLinks.get(id) === link.id
+            ? [[id, results[id]]]
+            : [],
         ),
       ),
     );
@@ -451,6 +454,8 @@ export default function App({
     requests.controller = controller;
     return { token: ++requests.sequence, signal: controller.signal };
   };
+  const isCurrentRequest = (token: number, signal: AbortSignal) =>
+    token === requests.sequence && !signal.aborted;
   const finishRequest = (token: number) => {
     if (token !== requests.sequence) return;
     requests.controller = null;
@@ -464,7 +469,7 @@ export default function App({
   ) => {
     setBusy('Reading configuration');
     const result = await client.read(target.link.id, filename, signal);
-    if (token !== requests.sequence || signal.aborted) return;
+    if (!isCurrentRequest(token, signal)) return;
     present(result, target.name, target.link.id);
     cacheObserved(target.link, result);
   };
@@ -510,14 +515,14 @@ export default function App({
           throw reason;
         discoveryIssue = errorMessage(reason);
       }
-      if (token !== requests.sequence || signal.aborted) return;
+      if (!isCurrentRequest(token, signal)) return;
       setDiscovery(result);
       const readable = result?.files.filter((f) => f.readable && f.size <= 16 * 1024 * 1024) ?? [];
       const file =
         readable.find((f) => f.services?.includes('xray.service')) ??
         readable.find((f) => [DEFAULT_CONFIG_PATH, '/etc/xray/config.json'].includes(f.path)) ??
         readable.find((f) => f.running) ??
-        readable[0];
+        readable.at(0);
       if (file) {
         setPath(file.path);
         await read(target, file.path, token, signal);
@@ -531,13 +536,13 @@ export default function App({
             cause: reason,
           });
         }
-        if (token === requests.sequence && !signal.aborted)
+        if (isCurrentRequest(token, signal))
           setDiscoveryNote(
             `${discoveryIssue} Loaded the file directly over SFTP; its running process was not verified.`,
           );
       }
     } catch (reason) {
-      if (token === requests.sequence && !signal.aborted) setError(errorMessage(reason));
+      if (isCurrentRequest(token, signal)) setError(errorMessage(reason));
     } finally {
       finishRequest(token);
     }
@@ -550,7 +555,7 @@ export default function App({
     try {
       await read(activeServer, path.trim(), token, signal);
     } catch (reason) {
-      if (token === requests.sequence && !signal.aborted) setError(errorMessage(reason));
+      if (isCurrentRequest(token, signal)) setError(errorMessage(reason));
     } finally {
       finishRequest(token);
     }
@@ -564,12 +569,12 @@ export default function App({
     setBusy('Reading server status');
     try {
       const result = await client.serverStatus(target.link.id, signal);
-      if (token === requests.sequence && !signal.aborted) {
+      if (isCurrentRequest(token, signal)) {
         setStatus(result);
         recordStatus(target, { health: serverHealth(result) });
       }
     } catch (reason) {
-      if (token === requests.sequence && !signal.aborted) {
+      if (isCurrentRequest(token, signal)) {
         setStatusError(errorMessage(reason));
         recordStatus(target, { error: errorMessage(reason) });
       }
@@ -591,7 +596,7 @@ export default function App({
       );
       const targets = servers.filter(({ link }) => profiles.has(link.id));
       for (const [index, target] of targets.entries()) {
-        if (signal.aborted) break;
+        if (!isCurrentRequest(token, signal)) break;
         setServerRefresh({
           phase: 'checking',
           serverId: target.id,
@@ -601,9 +606,11 @@ export default function App({
         });
         try {
           const result = await client.serverStatus(target.link.id, signal);
-          if (!signal.aborted) recordStatus(target, { health: serverHealth(result) });
+          if (isCurrentRequest(token, signal))
+            recordStatus(target, { health: serverHealth(result) });
         } catch (reason) {
-          if (!signal.aborted) recordStatus(target, { error: errorMessage(reason) });
+          if (isCurrentRequest(token, signal))
+            recordStatus(target, { error: errorMessage(reason) });
         }
       }
     } finally {
@@ -707,12 +714,11 @@ export default function App({
     try {
       const bytes = await file.arrayBuffer();
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (token !== requests.sequence || signal.aborted) return;
+      if (!isCurrentRequest(token, signal)) return;
       setDiscovery(null);
       present({ text, path: file.name, bytes: file.size, sha256: '' }, 'Local file');
     } catch {
-      if (token === requests.sequence && !signal.aborted)
-        setError('This file could not be read as UTF-8 JSON.');
+      if (isCurrentRequest(token, signal)) setError('This file could not be read as UTF-8 JSON.');
     } finally {
       finishRequest(token);
     }
@@ -929,7 +935,7 @@ export default function App({
     setBusy('Reading deployment target');
     try {
       const target = await client.read(session, filename, signal);
-      if (token !== requests.sequence || signal.aborted) return;
+      if (!isCurrentRequest(token, signal)) return;
       setSnapshot(target);
       setSourceSession(session);
       setSourceLabel(activeServer?.name ?? 'Remote server');
@@ -937,7 +943,7 @@ export default function App({
       setDeploymentOpen(true);
       setError('');
     } catch (reason) {
-      if (token === requests.sequence && !signal.aborted) setError(errorMessage(reason));
+      if (isCurrentRequest(token, signal)) setError(errorMessage(reason));
     } finally {
       finishRequest(token);
     }
@@ -1701,11 +1707,7 @@ export default function App({
                                 → {String(rule.balancerTag ?? rule.outboundTag)}
                               </span>
                             </header>
-                            <p>
-                              {ruleConditions(
-                                reveal ? rule : (redact(rule) as Record<string, unknown>),
-                              )}
-                            </p>
+                            <p>{ruleConditions(reveal ? rule : requireRecord(redact(rule)))}</p>
                             <details>
                               <summary>JSON</summary>
                               <pre className="code-block">

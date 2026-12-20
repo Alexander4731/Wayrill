@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 const button = (name: string) =>
   [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-    (b) => b.textContent?.trim() === name,
+    (b) => b.textContent.trim() === name,
   )!;
 async function file(value: string | Promise<ArrayBuffer>) {
   const input = host.querySelector<HTMLInputElement>('[aria-label="Routing file"]')!;

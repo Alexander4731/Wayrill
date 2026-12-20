@@ -1,3 +1,4 @@
+import { ownValue } from './graph/xrayJson';
 import { useState } from 'react';
 import {
   Activity,
@@ -113,7 +114,7 @@ export default function ServerDashboard({
       {servers.length ? (
         <ul className="server-cards" aria-label="Saved servers">
           {servers.map((server, index) => {
-            const info = results[server.id];
+            const info = ownValue(results, server.id);
             const profile = linked.get(server.link.id);
             const linkProblem =
               connection === 'ready' &&

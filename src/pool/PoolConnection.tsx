@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import Dialog from '../components/Dialog';
 import './pool.css';
 import { parseGraph } from '../graph/model';
-import { ownValue } from '../graph/xrayJson';
+import { recordOrEmpty, ownValue } from '../graph/xrayJson';
 import { exportFile } from '../exportFile';
 import { protectedRead } from '../protectedStorage';
 import type { GraphState } from '../graph/types';
@@ -12,7 +12,7 @@ import {
   readSubscriptionProgress,
   waitSubscriptionJob,
 } from '../profiles/serviceSubscriptions';
-import { errorText, serviceCall, type ServiceError } from '../serviceClient';
+import { errorText, serviceCall } from '../serviceClient';
 import { choosePoolFolder } from './handoff';
 import type { PoolBindings, PoolCapture, PoolEntries } from './model';
 import type { PoolApplicationChanges } from '../graph/applications';
@@ -33,13 +33,17 @@ import {
 } from './invitation';
 export type { PoolSource } from './invitation';
 
-export type PoolPreview = PoolEntries & {
+// Older services omit application bindings, per-inbound targets and stash defaults.
+type PreviewInbound = PoolEntries['inbounds'][number];
+export type PoolPreview = Omit<PoolEntries, 'applications' | 'inbounds'> & {
+  applications?: PoolEntries['applications'];
+  inbounds: (Omit<PreviewInbound, 'targets'> & { targets?: string[] })[];
   personalSettings?: { nodeId: string; node: string; key: string; field: string }[];
   digest: string;
   revision: number;
   sourceHash?: string;
   selection?: PoolSelection;
-  options?: PoolOptions;
+  options?: Omit<PoolOptions, 'defaultStashes'> & { defaultStashes?: string[] };
 };
 
 export type PoolReview = {
@@ -244,10 +248,7 @@ export default function PoolConnection({
     try {
       await waitSubscriptionJob(job);
     } catch (reason) {
-      if (
-        method !== 'pool.refresh' ||
-        (reason as ServiceError | null)?.code !== POOL_WAITING_FOR_ROUTING
-      )
+      if (method !== 'pool.refresh' || recordOrEmpty(reason).code !== POOL_WAITING_FOR_ROUTING)
         throw reason;
     }
     const next = await readSubscriptionProgress<NonNullable<typeof status>>('pool.status');
@@ -1122,7 +1123,7 @@ export default function PoolConnection({
         </p>
       ) : waitingForRouting && connected && !preview ? (
         <p role="status" className="field-help">
-          {status?.error?.message}
+          {status.error?.message}
         </p>
       ) : null}
       {(failure || statusError || deliveryError || live?.editorError) && (

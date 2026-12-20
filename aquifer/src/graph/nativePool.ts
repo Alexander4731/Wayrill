@@ -5,10 +5,6 @@ import type { GraphState, RuleNode, XrayGraphMetadata } from './types';
 // Imported internal candidates remain raw config, with virtual nodes for existing
 // policy editors/compiler code. They never become React Flow canvas elements.
 const cache = new WeakMap<XrayGraphMetadata, RuleNode[]>();
-const indexes = new WeakMap<
-  GraphState,
-  { nodes: RuleNode[]; meta: XrayGraphMetadata | undefined; value: Map<string, RuleNode> }
->();
 export function nativePoolNodes(graph: GraphState): RuleNode[] {
   const meta = graph.xray;
   if (!meta?.outboundPool?.length) return [];
@@ -40,11 +36,4 @@ export function allOutboundNodes(graph: GraphState): RuleNode[] {
   if (pool.some((n) => canvasIds.has(n.id)))
     throw new Error('A canvas node ID conflicts with an imported internal outbound.');
   return [...graph.nodes, ...pool];
-}
-export function outboundNodeIndex(graph: GraphState): ReadonlyMap<string, RuleNode> {
-  const previous = indexes.get(graph);
-  if (previous?.nodes === graph.nodes && previous.meta === graph.xray) return previous.value;
-  const value = new Map(allOutboundNodes(graph).map((n) => [n.id, n]));
-  indexes.set(graph, { nodes: graph.nodes, meta: graph.xray, value });
-  return value;
 }

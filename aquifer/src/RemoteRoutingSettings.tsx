@@ -66,9 +66,10 @@ export default function RemoteRoutingSettings({
     setLocalSelected(index);
     onSelectRule?.(index);
   };
-  const rule = rules[selected];
+  const rule = selected < 0 ? undefined : rules[selected];
   const update = (next: Settings[]) => onChange(setProperty(value, 'rules', next));
   const change = (next: Settings) => {
+    if (!rule) return;
     identities.set(next, identity(rule));
     setQuery('');
     setSelected(selected);
@@ -85,27 +86,24 @@ export default function RemoteRoutingSettings({
   };
   const reorder = (id: string, to: number) => {
     const from = rules.findIndex((rule) => identity(rule) === id);
-    const destination = matches[to]?.index;
-    if (destination === undefined || from === destination) return;
+    const destination = to < 0 ? undefined : matches.at(to)?.index;
+    if (from < 0 || destination === undefined || from === destination) return;
     update(moveEntry(rules, from, destination));
     setSelected(destination);
     setQuery('');
   };
   const add = (entry?: Settings) => {
-    const first =
-      outputs.find((output) => output.fallback) ??
-      outputs[0] ??
-      destinations.find((item) => !item.hidden);
-    if (!entry && !first) return;
+    if (!entry) {
+      const first =
+        outputs.find((output) => output.fallback) ??
+        outputs.at(0) ??
+        destinations.find((item) => !item.hidden);
+      if (!first) return;
+      entry = { type: 'field', [first.group ? 'balancerTag' : 'outboundTag']: first.tag };
+    } else entry = cloneJson(entry);
     const index = rule ? selected + 1 : rules.length;
     const next = [...rules];
-    next.splice(
-      index,
-      0,
-      entry
-        ? cloneJson(entry)
-        : { type: 'field', [first.group ? 'balancerTag' : 'outboundTag']: first.tag },
-    );
+    next.splice(index, 0, entry);
     update(next);
     setSelected(index);
     setQuery('');
@@ -123,6 +121,7 @@ export default function RemoteRoutingSettings({
     change(updated);
   };
   const renderCondition = (field: (typeof routingConditionFields)[number]) => {
+    if (!rule) return null;
     const entry = rule[conditionKey(rule, field.key)];
     const path = `rules.${selected}.${field.key}`;
     if (field.key === 'network' || field.key === 'protocol') {
@@ -322,9 +321,13 @@ export default function RemoteRoutingSettings({
               <select
                 className="text-control"
                 aria-label="Rule destination"
-                value={JSON.stringify([target.group, target.tag])}
+                value={destinationKey(target)}
                 onChange={(event) => {
-                  const [group, tag] = JSON.parse(event.target.value) as [boolean, string];
+                  const selected = destinations.find(
+                    (item) => destinationKey(item) === event.target.value,
+                  );
+                  if (!selected) return;
+                  const { group, tag } = selected;
                   change(
                     setProperty(
                       setProperty(
@@ -341,14 +344,17 @@ export default function RemoteRoutingSettings({
                 {!destinations.some(
                   (item) => item.tag === target.tag && item.group === target.group,
                 ) && (
-                  <option value={JSON.stringify([target.group, target.tag])}>
+                  <option value={destinationKey(target)}>
                     Unavailable: {target.tag || 'no destination'}
                   </option>
                 )}
                 {destinations
                   .filter((item) => !item.hidden || item.tag === target.tag)
                   .map(({ tag, group, internal }) => (
-                    <option key={JSON.stringify([group, tag])} value={JSON.stringify([group, tag])}>
+                    <option
+                      key={destinationKey({ group, tag })}
+                      value={destinationKey({ group, tag })}
+                    >
                       {outputs.find(
                         (output) => destinationKey(output) === destinationKey({ tag, group }),
                       )?.name ?? tag}

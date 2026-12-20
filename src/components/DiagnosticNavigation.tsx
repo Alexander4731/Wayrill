@@ -74,7 +74,7 @@ export function focusDiagnostic(root: HTMLElement, issue: Diagnostic) {
   if (destination.closest('[hidden],[inert]')) return false;
   if (!destination.matches('input,select,textarea,button')) destination.tabIndex = -1;
   destination.focus({ preventScroll: true });
-  destination.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  destination.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   return true;
 }
 

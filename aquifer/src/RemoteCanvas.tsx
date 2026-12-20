@@ -104,7 +104,7 @@ function RoutedCanvas({
     [flow],
   );
   useEffect(() => {
-    if (!focusId || !focusNode?.measured?.width || !focusNode.measured.height) return;
+    if (!focusId || !focusNode?.measured.width || !focusNode.measured.height) return;
     const { x, y } = focusNode.internals.positionAbsolute;
     void flow.setCenter(x + focusNode.measured.width / 2, y + focusNode.measured.height / 2, {
       zoom: 1,
@@ -184,7 +184,8 @@ function RoutedCanvas({
           onNodeDoubleClick={(_, n) => onEdit(n.id)}
           onNodeContextMenu={(event, n) => {
             event.preventDefault();
-            onContext(n.id, event.currentTarget as HTMLElement, event.clientX, event.clientY);
+            if (event.currentTarget instanceof HTMLElement)
+              onContext(n.id, event.currentTarget, event.clientX, event.clientY);
           }}
           onPaneClick={() => onSelect('')}
           panOnDrag={mode === 'pan' ? true : [1]}

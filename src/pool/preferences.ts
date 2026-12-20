@@ -1,10 +1,11 @@
+import { settingText } from '@wayrill/core/settings';
 import { getDefinition } from '../graph/catalog';
 import { bindingsFor, resolveGraph } from '../graph/defaults';
 import { isGraphInbound } from '../graph/inboundState';
 import { jsonRecord, parseJson } from '../graph/xrayJson';
 import type { GraphState, NodeKind, RuleNodeData, SettingValue } from '../graph/types';
 
-type Values = Record<string, SettingValue | null>;
+type Values = Partial<Record<string, SettingValue | null>>;
 type Basis = { kind: NodeKind; values: Values; pinned?: string[] };
 export type PoolPreferenceBase = Record<string, Basis>;
 export type PoolPreferenceResets = Record<string, string[]>;
@@ -65,7 +66,7 @@ function values(data: RuleNodeData): Values {
 }
 
 function hosts(data: RuleNodeData) {
-  const parsed = parseJson(String(data.settings.hosts ?? '{}'));
+  const parsed = parseJson(settingText(data.settings, 'hosts', '{}'));
   if (!jsonRecord(parsed)) throw new Error('Static hosts must be a JSON object.');
   return new Map(Object.entries(parsed));
 }

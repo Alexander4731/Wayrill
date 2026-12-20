@@ -36,7 +36,7 @@ export default function StashEntryEditor({
     const id = 'stash-edit-' + crypto.randomUUID();
     const node = kind
       ? makeEditorNode(kind, { x: 0, y: 0 }, id)
-      : entry?.profile || entry?.draft
+      : entry.profile || entry.draft
         ? stashEditorNode(entry, context, id)
         : undefined;
     if (!node) return null;

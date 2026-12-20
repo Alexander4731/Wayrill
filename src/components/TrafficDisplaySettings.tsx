@@ -1,9 +1,5 @@
-import {
-  useTrafficDisplay,
-  type RateUnit,
-  type AmountUnit,
-  type GraphStyle,
-} from '../trafficDisplay';
+import { oneOf } from '@wayrill/core/xrayJson';
+import { useTrafficDisplay } from '../trafficDisplay';
 
 export default function TrafficDisplaySettings() {
   const display = useTrafficDisplay();
@@ -15,7 +11,10 @@ export default function TrafficDisplaySettings() {
           className="text-control"
           aria-label="Data rate units"
           value={display.rate}
-          onChange={(e) => display.set({ rate: e.target.value as RateUnit })}
+          onChange={(e) => {
+            if (oneOf(['bits', 'bytes', 'binary'], e.target.value))
+              display.set({ rate: e.target.value });
+          }}
         >
           <option value="bits">Kilobits per second (kbit/s, Mbit/s…)</option>
           <option value="bytes">Kilobytes per second (kB/s, MB/s…)</option>
@@ -28,7 +27,9 @@ export default function TrafficDisplaySettings() {
           className="text-control"
           aria-label="Data amount units"
           value={display.amount}
-          onChange={(e) => display.set({ amount: e.target.value as AmountUnit })}
+          onChange={(e) => {
+            if (oneOf(['bytes', 'binary'], e.target.value)) display.set({ amount: e.target.value });
+          }}
         >
           <option value="bytes">Kilobytes (kB, MB…)</option>
           <option value="binary">Kibibytes (KiB, MiB…)</option>
@@ -39,7 +40,10 @@ export default function TrafficDisplaySettings() {
         <select
           className="text-control"
           value={display.graphStyle}
-          onChange={(e) => display.set({ graphStyle: e.target.value as GraphStyle })}
+          onChange={(e) => {
+            if (oneOf(['bars', 'sawtooth', 'smooth'], e.target.value))
+              display.set({ graphStyle: e.target.value });
+          }}
         >
           <option value="bars">Bars</option>
           <option value="sawtooth">Sawtooth</option>

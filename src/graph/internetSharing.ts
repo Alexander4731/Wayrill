@@ -1,3 +1,4 @@
+import { requireRecords, requireRecord } from '@wayrill/core/xrayJson';
 import { copyRoutingTrace } from './routingTrace';
 import { makeNode, uniqueInboundTag, uniqueOutboundTag } from './catalog';
 import { resolveNodeData } from './defaults';
@@ -149,7 +150,7 @@ export function sharedRuleProblems(graph: GraphState, node: RuleNode): Diagnosti
         nodeId: node.id,
         rowId: row.id,
         fieldKey: 'rules',
-        message: (error as Error).message,
+        message: error instanceof Error ? error.message : String(error),
       });
     }
     problems.push(
@@ -168,10 +169,9 @@ export function sharedIpv6Ready(graph: GraphState): boolean {
   const node = graph.nodes.find((n) => n.data.kind === 'tun-inbound' && !isDisabledInbound(n.data));
   if (!node) return false;
   try {
-    const settings = protocolConfig(resolveNodeData(node.data, graph.defaults)).settings as Record<
-      string,
-      unknown
-    >;
+    const settings = requireRecord(
+      protocolConfig(resolveNodeData(node.data, graph.defaults)).settings,
+    );
     const halves = new Set<number>();
     let all = false;
     for (const route of Array.isArray(settings.autoSystemRoutingTable)
@@ -254,7 +254,7 @@ export function configureSharedIpv6Host(graph: GraphState): GraphState {
       });
   }
   const native = protocolJson(host.data);
-  const settings = tunCaptureScope((native.settings ?? {}) as Record<string, unknown>, true);
+  const settings = tunCaptureScope(requireRecord(native.settings ?? {}), true);
   if (Number(settings.mtu) > 0 && Number(settings.mtu) < 1280) settings.mtu = 1280;
   native.settings = settings;
   host.data.settings.json = JSON.stringify(native, null, 2);
@@ -318,9 +318,9 @@ export function sharedConfigRules(graph: GraphState, config: Record<string, unkn
   const node = graph.nodes.find((n) => n.data.kind === 'ics-tun' && !isDisabledInbound(n.data));
   if (!node) return;
   const tag = String(node.data.settings.tag);
-  const allTags = (config.inbounds as Record<string, unknown>[]).map((i) => String(i.tag));
-  const routing = config.routing as { rules: Record<string, unknown>[] };
-  routing.rules = routing.rules.flatMap((rule) => {
+  const allTags = requireRecords(config.inbounds).map((i) => String(i.tag));
+  const routing = requireRecord(config.routing);
+  routing.rules = requireRecords(routing.rules).flatMap((rule) => {
     if (!Object.entries(rule).some(([key, v]) => unsupportedSharedFields.has(key) && populated(v)))
       return [rule];
     const tags = (Array.isArray(rule.inboundTag) ? rule.inboundTag.map(String) : allTags).filter(

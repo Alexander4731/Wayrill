@@ -13,7 +13,7 @@ import {
 } from '@xyflow/react';
 import type { EdgeGeometry } from './edgeGeometry';
 import { type EdgePath, type NodeBounds } from './edgePaths';
-import { connectionTypes, type ConnectionKind } from './connectionKinds';
+import { isConnectionKind } from './connectionKinds';
 
 function endpoint(node: InternalNode | undefined, type: 'source' | 'target', id?: string | null) {
   if (!node || node.hidden) return;
@@ -56,10 +56,7 @@ function edgeGeometry(state: RoutingStore): EdgeGeometry[] {
         sourcePosition: source.position,
         targetPosition: target.position,
         ...(typeof edge.label === 'string' ? { label: edge.label } : {}),
-        ...(typeof edge.data?.connectionKind === 'string' &&
-        Object.hasOwn(connectionTypes, edge.data.connectionKind)
-          ? { kind: edge.data.connectionKind as ConnectionKind }
-          : {}),
+        ...(isConnectionKind(edge.data?.connectionKind) ? { kind: edge.data.connectionKind } : {}),
       });
     }
   }

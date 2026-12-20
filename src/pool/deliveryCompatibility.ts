@@ -61,7 +61,7 @@ function legacyRules(rules: TableRule[]) {
         enabled:
           rule.enabled &&
           (native.some((app) => app.enabled) ||
-            listEntries(conditions.process ?? '').length > 0 ||
+            listEntries(conditions.process).length > 0 ||
             hasDestinationAlternative(rule)),
       };
     }

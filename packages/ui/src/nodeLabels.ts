@@ -1,4 +1,4 @@
-const kindLabels: Record<string, string> = {
+const kindLabels: Partial<Record<string, string>> = {
   fakedns: 'FAKEDNS',
   'proxy-inbound': 'PROXY',
   'inbound-placeholder': 'INBOUND PLACEHOLDER',
@@ -13,7 +13,7 @@ const kindLabels: Record<string, string> = {
   'routing-filter': 'ROUTING FILTER',
   'xray-options': 'CORE SETTINGS',
 };
-const categoryLabels: Record<string, string> = {
+const categoryLabels: Partial<Record<string, string>> = {
   inbound: 'INBOUND',
   outbound: 'OUTBOUND',
   filter: 'CONDITION',

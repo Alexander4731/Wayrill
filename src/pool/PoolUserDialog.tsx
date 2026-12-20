@@ -95,15 +95,16 @@ export default function PoolUserDialog({
       mainAccount: main || undefined,
       aquifer: keepLegacy && !main ? member?.aquifer : undefined,
       deliveryChanged:
-        !!member?.deliveryChanged ||
-        configurationId !== member?.configurationId ||
-        JSON.stringify(graphIds) !== JSON.stringify(member ? memberGraphs(member) : []) ||
-        JSON.stringify(layerIds) !== JSON.stringify(member ? memberLayers(member) : []) ||
-        JSON.stringify(assignments) !== JSON.stringify(member?.assignments ?? []) ||
-        poolSettingKeys.some((key) => settings[key] !== member?.settings?.[key]) ||
-        JSON.stringify(accounts) !== JSON.stringify(member?.accounts ?? []) ||
-        main !== (member?.mainAccount ?? '') ||
-        keepLegacy !== !!member?.aquifer,
+        !member ||
+        !!member.deliveryChanged ||
+        configurationId !== member.configurationId ||
+        JSON.stringify(graphIds) !== JSON.stringify(memberGraphs(member)) ||
+        JSON.stringify(layerIds) !== JSON.stringify(memberLayers(member)) ||
+        JSON.stringify(assignments) !== JSON.stringify(member.assignments ?? []) ||
+        poolSettingKeys.some((key) => settings[key] !== member.settings?.[key]) ||
+        JSON.stringify(accounts) !== JSON.stringify(member.accounts ?? []) ||
+        main !== (member.mainAccount ?? '') ||
+        keepLegacy !== !!member.aquifer,
     };
     onSave(next, privateStashes && !!hasStashes);
   }

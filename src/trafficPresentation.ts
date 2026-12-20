@@ -17,7 +17,7 @@ function smoothCurve(points: PlotPoint[]) {
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1],
       b = points[i],
-      c = points[i + 1];
+      c = points.at(i + 1);
     const dx = (b.x - a.x) / 3;
     const before = slope(a, b);
     const after = c ? slope(b, c) : 0;

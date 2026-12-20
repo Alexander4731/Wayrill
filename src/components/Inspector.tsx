@@ -375,8 +375,8 @@ export default function Inspector({
             !!node.data.overrides?.length && (
               <div className="notice node-defaults-summary">
                 <span>
-                  {node.data.overrides?.length} independent{' '}
-                  {node.data.overrides?.length === 1 ? 'setting' : 'settings'}
+                  {node.data.overrides.length} independent{' '}
+                  {node.data.overrides.length === 1 ? 'setting' : 'settings'}
                 </span>
                 <button
                   className="secondary-button button--small"
@@ -432,16 +432,11 @@ export default function Inspector({
                     </AdvancedSettings>
                   );
                 return (
-                  <details
-                    className="settings-section"
-                    key={`${node.id}-${section.id}`}
-                    open={!section.advanced || count > 0}
-                  >
+                  <details className="settings-section" key={`${node.id}-${section.id}`} open>
                     <summary>
                       <ChevronRight size={13} />
                       <span>{section.title}</span>
                       {count > 0 && <b>{count}</b>}
-                      {section.advanced && <small>advanced</small>}
                     </summary>
                     <div className="settings-section-body">
                       {section.description && (

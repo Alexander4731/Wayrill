@@ -1,3 +1,4 @@
+import { oneOf } from '@wayrill/core/xrayJson';
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Search, X } from 'lucide-react';
 import {
@@ -136,7 +137,8 @@ export default function ServerCatalogDialog({
                   className="text-control"
                   value={source}
                   onChange={(event) => {
-                    setChosenSource(event.target.value as ProfileSource);
+                    if (!oneOf(sources, event.target.value)) return;
+                    setChosenSource(event.target.value);
                     setQuery('');
                   }}
                 >

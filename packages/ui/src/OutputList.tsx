@@ -66,7 +66,7 @@ export default function OutputList<T extends OutputIdentity>({
     if (!focusAfterMove.current) return;
     const handle = handles.current.get(focusAfterMove.current);
     handle?.focus();
-    handle?.scrollIntoView?.({ block: 'nearest' });
+    handle?.scrollIntoView({ block: 'nearest' });
     focusAfterMove.current = null;
   }, [order]);
 

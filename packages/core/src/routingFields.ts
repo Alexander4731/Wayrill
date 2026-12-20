@@ -16,10 +16,7 @@ export function projectNativeRule(
   fields: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!rule.native) return fields;
-  const result = patchProjection(rule.native.original, rule.native.projection, fields) as Record<
-    string,
-    unknown
-  >;
+  const result = patchProjection(rule.native.original, rule.native.projection, fields);
   for (const [key, alias] of [
     ['domain', 'domains'],
     ['sourceIP', 'source'],

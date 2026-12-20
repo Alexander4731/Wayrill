@@ -1,3 +1,4 @@
+import { settingValue } from '@wayrill/core/settings';
 import { boundedText } from '../text';
 import { virtualDestinations } from './virtualDestinations';
 import { parseGraph, serializeGraph } from './model';
@@ -20,7 +21,15 @@ import { strategies } from './policies';
 import { isFakeDnsAddress } from './fakeDns';
 import { emptyPolicySources } from './policySources';
 import { nativeConfig } from './xrayNodes';
-import { cloneJson, jsonEqual, jsonRecord, parseXrayJson, jsonText, jsonArray } from './xrayJson';
+import {
+  stringArray,
+  cloneJson,
+  jsonEqual,
+  jsonRecord,
+  parseXrayJson,
+  jsonText,
+  jsonArray,
+} from './xrayJson';
 import { coreProjection } from './xrayProjection';
 import {
   compileXrayGraph,
@@ -28,7 +37,7 @@ import {
   projectObserver,
   syncXrayConnections,
 } from './xrayCompiler';
-import type { GraphState, RuleNode, RuleNodeData } from './types';
+import type { GraphState, RuleNode } from './types';
 import {
   hydrateProtocolCommon,
   isProtocolInbound,
@@ -280,8 +289,7 @@ export function importXrayConfig(
     s.subjects = jsonArray(subjects) && subjects.includes('') ? 'all' : 'prefixes';
     s.selectorPrefixes = lines(field(raw, 'subjectSelector'));
     for (const key of ['probeURL', 'probeInterval', 'enableConcurrency'])
-      if (field(raw, key) !== undefined)
-        s[key] = field(raw, key) as RuleNodeData['settings'][string];
+      if (field(raw, key) !== undefined) s[key] = settingValue(field(raw, key), key);
     const ping = field(raw, 'pingConfig');
     if (jsonRecord(ping)) {
       for (const key of [
@@ -292,8 +300,7 @@ export function importXrayConfig(
         'timeout',
         'httpMethod',
       ])
-        if (field(ping, key) !== undefined)
-          s[key] = field(ping, key) as RuleNodeData['settings'][string];
+        if (field(ping, key) !== undefined) s[key] = settingValue(field(ping, key), key);
       s.healthExtra = extra(
         rest(ping, [
           'destination',
@@ -320,8 +327,8 @@ export function importXrayConfig(
   for (const [i, raw] of balancers.entries()) {
     if (
       !jsonRecord(raw) ||
-      !jsonArray(raw.selector) ||
-      raw.selector.some((p) => typeof p !== 'string' || !p || p.trim() !== p || /[\r\n]/.test(p))
+      !stringArray(raw.selector) ||
+      raw.selector.some((p) => !p || p.trim() !== p || /[\r\n]/.test(p))
     )
       throw new Error(
         'Balancer selectors must be nonempty single-line tag-prefix arrays without surrounding whitespace.',
@@ -343,10 +350,7 @@ export function importXrayConfig(
     s.observe = !!observer;
     for (const k of ['expected', 'maxRTT', 'tolerance'])
       if (settings[k] !== undefined)
-        s[k] =
-          k === 'tolerance'
-            ? jsonText(settings[k])
-            : (settings[k] as RuleNodeData['settings'][string]);
+        s[k] = k === 'tolerance' ? jsonText(settings[k]) : settingValue(settings[k], k);
     if (settings.baselines !== undefined) s.baselines = lines(settings.baselines);
     if (settings.costs !== undefined) s.costs = JSON.stringify(settings.costs);
     s.strategyExtra = extra(
@@ -370,7 +374,7 @@ export function importXrayConfig(
       raw,
       projectBalancer(
         node.data,
-        raw.selector as string[],
+        raw.selector,
         raw.fallbackTag === undefined ? undefined : jsonText(raw.fallbackTag),
       ),
     );

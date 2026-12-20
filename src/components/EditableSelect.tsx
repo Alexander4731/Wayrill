@@ -81,6 +81,7 @@ export default function EditableSelect({
     setOpen(false);
     input.current?.focus({ preventScroll: true });
   };
+  const hasActiveOption = active >= 0 && active < options.length;
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented) return;
     if (open && (event.key === 'Escape' || event.key === 'Tab')) {
@@ -89,8 +90,10 @@ export default function EditableSelect({
         event.preventDefault();
         event.stopPropagation();
       }
-    } else if (inputProps.disabled || !options.length) return;
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      return;
+    }
+    if (inputProps.disabled || !options.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const previous = event.key === 'ArrowUp';
       if (!open) show(previous);
@@ -105,7 +108,7 @@ export default function EditableSelect({
     } else if (open && event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
-      if (options[active] !== undefined) choose(options[active]);
+      if (hasActiveOption) choose(options[active]);
       else setOpen(false);
     }
   };
@@ -126,9 +129,7 @@ export default function EditableSelect({
         aria-autocomplete="none"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        aria-activedescendant={
-          open && options[active] !== undefined ? `${menuId}-${active}` : undefined
-        }
+        aria-activedescendant={open && hasActiveOption ? `${menuId}-${active}` : undefined}
         autoComplete="off"
         value={value}
         onChange={(event) => {

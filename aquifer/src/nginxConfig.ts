@@ -19,7 +19,8 @@ export type Listener = {
 
 export const children = (node: NginxDirective, name: string) =>
   node.children?.filter((item) => item.name === name) ?? [];
-export const setting = (node: NginxDirective, name: string) => children(node, name)[0]?.args[0];
+export const setting = (node: NginxDirective, name: string) =>
+  children(node, name).at(0)?.args.at(0);
 export const inherited = (name: string, ...scope: NginxDirective[]) =>
   scope.map((node) => children(node, name)[0]).find(Boolean)?.args;
 export const loopback = (host: string) =>
@@ -33,8 +34,8 @@ export function address(value: string, defaultPort = 0): Address | undefined {
   if (value.startsWith('unix:') && value.length > 5) return { socket: value.slice(5) };
   const match = /^(?:\[([\da-f:]+)\]|([^:]+))(?::(\d+))?$/i.exec(value);
   if (!match) return;
-  const host = (match[1] ?? match[2]).toLowerCase();
-  const port = Number(match[3] ?? defaultPort);
+  const host = (match.at(1) ?? match[2]).toLowerCase();
+  const port = Number(match.at(3) ?? defaultPort);
   if (port < 1 || port > 65535) return;
   return { host, port };
 }

@@ -76,7 +76,7 @@ it('checks a large subscription in the background and ignores superseded results
     await act(() => vi.advanceTimersByTime(100));
     expect(messages).toHaveLength(0);
     const inputs = [...host.querySelectorAll<HTMLButtonElement>('nav button')].find((button) =>
-      button.textContent?.startsWith('Traffic sources'),
+      button.textContent.startsWith('Traffic sources'),
     )!;
     await act(() => inputs.click());
     expect(host.textContent).toContain('Checking affected nodes');
@@ -160,7 +160,7 @@ it('replaces an invalid named policy draft when complete policy JSON is edited',
     (button) => button.textContent === 'Updates',
   )!;
   await act(() => updates.click());
-  expect(save()?.disabled).toBe(false);
+  expect(save().disabled).toBe(false);
   await act(() => save().click());
   expect(JSON.parse(apply.mock.calls[0][0].settings.policy)).toEqual(JSON.parse(replacement));
 });
@@ -185,7 +185,7 @@ it('keeps test edits when switching categories and saves app preferences indepen
   const click = (text: string) =>
     act(() => {
       const button = [...host.querySelectorAll('button')].find(
-        (item) => item.textContent?.startsWith(text) && !item.closest('[hidden]'),
+        (item) => item.textContent.startsWith(text) && !item.closest('[hidden]'),
       )!;
       button.click();
     });

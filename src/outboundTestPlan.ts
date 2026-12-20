@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import { isOutboundKind } from './graph/outbounds';
 import { generatedTag } from './graph/tags';
 import { factoryDefaults, resolveNodeData } from './graph/defaults';
@@ -12,7 +13,7 @@ import {
   resolvePolicyReference,
 } from './graph/policySources';
 import { compileDnsGraph } from './graph/dnsCompilation';
-import { mergeTestDns, nativeTestDns, type TestDns } from './outboundTestDns';
+import { testRouting, mergeTestDns, nativeTestDns, type TestDns } from './outboundTestDns';
 import { isXrayOutbound, nativeConfig } from './graph/xrayNodes';
 import { readProxyChain, observationSnapshot } from './graph/composites';
 import { makeNode } from './graph/catalog';
@@ -21,7 +22,7 @@ import { stashEditorNode } from './profiles/workspace';
 import { entryLink, findStashEntry } from './profiles/stashModel';
 import { runtimeOutboundBundle } from './graph/xrayCompiler';
 import { allOutboundNodes } from './graph/nativePool';
-import type { GraphState, RuleNode, StashLink } from './graph/types';
+import type { GraphState, RuleNode } from './graph/types';
 import type { Stash, StashEntry } from './profiles/import';
 import { stableProfileKey } from './graph/profileIdentity';
 import {
@@ -29,7 +30,7 @@ import {
   outboundReferences,
   ProfileDialerTags,
 } from '@wayrill/core/outboundReferences';
-import { cloneJson, xrayStringList } from '@wayrill/core/xrayJson';
+import { requireRecords, parseJsonObject, cloneJson, xrayStringList } from '@wayrill/core/xrayJson';
 import { nativeKey } from '@wayrill/core/nativeProperties';
 
 export interface TestRow {
@@ -89,7 +90,7 @@ export function testIdentity(config: Record<string, unknown>, tag: string): stri
   const tags = new Map<string, string>(),
     groups = new Map<string, string>(),
     inputs = new Map<string, string>();
-  const outputs = config.outbounds as Record<string, unknown>[];
+  const outputs = requireRecords(config.outbounds);
   outputs.forEach((o, i) => {
     if (typeof o.tag === 'string' && o.tag) tags.set(o.tag, `out-${i}`);
   });
@@ -107,7 +108,7 @@ export function testIdentity(config: Record<string, unknown>, tag: string): stri
     )
       inputs.set(o.settings.inboundTag, `hop-${inputs.size}`);
   const copy = cloneJson(config);
-  for (const output of copy.outbounds as Record<string, unknown>[]) {
+  for (const output of requireRecords(copy.outbounds)) {
     if (typeof output.tag === 'string') output.tag = tags.get(output.tag) ?? output.tag;
     for (const ref of outboundReferences(output, 'all'))
       ref.object[ref.key] = (ref.namespace === 'outbound' ? tags : inputs).get(ref.tag) ?? ref.tag;
@@ -176,7 +177,10 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
     const key = 'key' in selection ? selection.key : selection.origin.key;
     if (key.startsWith('node:')) input = { ...input, nodeIds: [key.slice(5)] };
     else if (key.startsWith('stash:')) {
-      const entry = findStashEntry(input.stash, JSON.parse(key.slice(6)) as StashLink);
+      const { groupId, entryId } = parseJsonObject(key.slice(6));
+      if (typeof groupId !== 'string' || typeof entryId !== 'string')
+        throw new Error('Invalid Stash selection.');
+      const entry = findStashEntry(input.stash, { groupId, entryId });
       if (!entry) throw new Error('This Stash entry no longer exists.');
       input = { ...input, entries: [entry] };
     } else throw new Error('This outbound is no longer available.');
@@ -308,7 +312,7 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
     const register = (ref: PolicyProfile) => {
       const tag = policyProfileTag(ref);
       profiles.set(tag, ref);
-      names.add(String(ref.profile.settings.tag ?? ''), tag);
+      names.add(settingText(ref.profile.settings, 'tag'), tag);
     };
     const groups = graph.nodes.filter((n) => canvasGroups.has(n.id));
     if (extra) groups.push(extra);
@@ -401,8 +405,8 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
             outbounds: bundleFor(node, !!group),
             routing: { rules: [], balancers: [] },
           };
-    const outputs = config.outbounds as Record<string, unknown>[];
-    let outboundTag = String(node.data.settings.tag ?? '');
+    const outputs = requireRecords(config.outbounds);
+    let outboundTag = settingText(node.data.settings, 'tag');
     if (!outboundTag && isXrayOutbound(node)) {
       outboundTag = generatedTag('wte', node.id);
       while (testTags.has(outboundTag)) outboundTag += '-x';
@@ -411,10 +415,7 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
     if (node.data.kind === 'policy-group') {
       // Xray balancers are routing targets, not outbound handlers. Give the
       // private HTTP listener one loopback handler that enters this balancer.
-      const routing = config.routing as {
-        rules: Record<string, unknown>[];
-        balancers: Record<string, unknown>[];
-      };
+      const routing = testRouting(config.routing);
       const used = new Set([
         ...outputs.map((o) => String(o.tag)),
         ...routing.balancers.map((o) => String(o.tag)),
@@ -503,9 +504,7 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
       ];
     }
     const config = configuration(node, group);
-    const root = (config.config.outbounds as Record<string, unknown>[]).find(
-      (o) => o.tag === config.outboundTag,
-    );
+    const root = requireRecords(config.config.outbounds).find((o) => o.tag === config.outboundTag);
     if (
       !root ||
       ['blackhole', 'dns'].includes(String(root.protocol)) ||
@@ -541,7 +540,7 @@ export function createTestPlan(input: TestPlanInput, onTarget?: (target: TestTar
         name: row.name,
         kind: node.data.kind,
         targets: ids,
-        strategy: String(node.data.settings.strategy ?? ''),
+        strategy: settingText(node.data.settings, 'strategy'),
         ...(!ids.length ? { error: 'No outbound candidates.' } : {}),
       };
     } catch (error) {

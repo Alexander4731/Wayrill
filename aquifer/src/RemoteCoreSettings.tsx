@@ -675,7 +675,8 @@ export default function RemoteCoreSettings({
                   ),
                 }))}
                 onChange={(next) => {
-                  const pools = next.pools as unknown[];
+                  const pools = next.pools ?? [];
+                  if (!jsonArray(pools)) return;
                   change(
                     ['fakedns'],
                     !pools.length

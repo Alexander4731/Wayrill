@@ -51,7 +51,7 @@ function testRoutes(name: string, scenarios: unknown[]) {
     windowsHide: true,
     maxBuffer: 8 * 1024 * 1024,
   });
-  writeFileSync(file + '.log', `${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  writeFileSync(file + '.log', `${result.stdout || ''}\n${result.stderr || ''}`);
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as string[][];

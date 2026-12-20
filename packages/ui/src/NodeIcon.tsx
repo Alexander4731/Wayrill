@@ -1,3 +1,4 @@
+import { hasKey } from '@wayrill/core/xrayJson';
 import {
   ArrowUpRight,
   Filter,
@@ -38,7 +39,6 @@ const icons = {
   'xray-internal': ShieldCheck,
 };
 export default function NodeIcon({ kind, size = 18 }: { kind: string; size?: number }) {
-  const Icon =
-    icons[kind as keyof typeof icons] ?? (kind.endsWith('-inbound') ? RadioTower : Server);
+  const Icon = hasKey(icons, kind) ? icons[kind] : kind.endsWith('-inbound') ? RadioTower : Server;
   return <Icon size={size} strokeWidth={1.65} aria-hidden="true" />;
 }

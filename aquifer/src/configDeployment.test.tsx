@@ -48,7 +48,7 @@ const progress = (id: string, state: ServerJob['state'] = 'running'): ServerJob 
   },
 });
 const button = (name: string) =>
-  [...host.querySelectorAll('button')].find((item) => item.textContent?.trim() === name)!;
+  [...host.querySelectorAll('button')].find((item) => item.textContent.trim() === name)!;
 const click = async (name: string) => {
   await act(async () => button(name).click());
 };

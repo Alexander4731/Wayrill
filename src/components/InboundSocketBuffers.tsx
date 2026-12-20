@@ -93,10 +93,9 @@ export default function InboundSocketBuffers({
           for (const network of networks)
             for (const buffer of ['receive', 'send'] as SocketBuffer[]) {
               const key = `${network}-${buffer}`;
-              if (next[key] !== values[key]) {
-                onChange(
-                  setSocketBuffer(defaults, network, buffer, next[key] as number | undefined),
-                );
+              const value = next[key];
+              if (value !== values[key] && (value === undefined || typeof value === 'number')) {
+                onChange(setSocketBuffer(defaults, network, buffer, value));
                 return;
               }
             }

@@ -1,6 +1,6 @@
 // Fixed application code, bundled for the restricted subscription helper.
 // No subscription can supply executable code or a module path.
-import { parseStash, serializeStash, type Stash } from './import';
+import { validateStash, parseStash, serializeStash, type Stash } from './import';
 import { prepareRefresh, materializeRefresh } from './refreshPreparation';
 import { parseGraph, serializeGraph } from '../graph/model';
 import { refreshAppliedSubscriptions } from './subscriptionRuntime';
@@ -11,7 +11,7 @@ import {
   type PoolApplicationDetection,
 } from '../graph/applications';
 import { graphPoolApplications } from '../graph/poolApplicationGraph';
-import { jsonEqual } from '../graph/xrayJson';
+import { jsonArray, parseJson, jsonEqual } from '../graph/xrayJson';
 import { createTestPlan, type TestSelection } from '../outboundTestPlan';
 import { applySubscriptionHealth } from './subscriptionHealth';
 import { refreshStashComposites } from '../graph/policySources';
@@ -21,9 +21,8 @@ import { defaultGroup, findStashEntry } from './stashModel';
 import { applyStashedProfile } from './graph';
 import type { GraphState, StashLink } from '../graph/types';
 import type { HealthObservation } from './subscriptionState';
-import { maintenanceDefaults, normalizeMaintenance, entryAvailable } from './subscriptionState';
+import { maintenanceDefaults, entryAvailable } from './subscriptionState';
 import { protectedSubscriptionEntries } from './subscriptionReferences';
-import { decodeStashGroups } from './stashEncoding';
 import {
   inspectPoolEntries,
   poolRoutingState,
@@ -302,10 +301,11 @@ export function subscriptionEngine(request: Request) {
         },
         ({ id, outboundTag, config }) => {
           const { outbounds, ...fields } = config;
+          if (!jsonArray(outbounds)) throw new Error('Missing test outbounds.');
           targets.set(id, {
             id,
             outboundTag,
-            outbounds: (outbounds as unknown[]).map(intern),
+            outbounds: outbounds.map(intern),
             fields: Object.fromEntries(
               Object.entries(fields).map(([key, value]) => [key, intern(value)]),
             ),
@@ -445,10 +445,7 @@ function runtimeSignature(group: Stash['groups'][number] | undefined) {
 // user edits still run full validation; internal health batches need not repeat
 // every protocol field check for 50,000 unchanged profiles.
 function readValidatedStash(text: string): Stash {
-  const value = JSON.parse(text) as Omit<Stash, 'version'> & { version: number };
-  if (value.version === 4) decodeStashGroups(value.groups);
-  for (const group of value.groups)
-    if (group.maintenance)
-      group.maintenance = normalizeMaintenance(group.maintenance) as typeof group.maintenance;
-  return { ...value, version: 3 };
+  const value = parseJson(text);
+  validateStash(value, 'service');
+  return value;
 }

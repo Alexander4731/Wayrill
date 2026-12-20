@@ -337,7 +337,12 @@ it('reads the final plan and results across multiple pages from one service job'
   vi.mocked(serviceCall).mockImplementation(async (method, params) => {
     if (method === 'outbounds.testPlanStart') return { ...completed, results: [] };
     expect(method).toBe('outbounds.testGet');
-    const { job, offset, rowOffset, targetOffset } = params as Record<string, number>;
+    const { job, offset, rowOffset, targetOffset } = params as {
+      job: number;
+      offset: number;
+      rowOffset?: number;
+      targetOffset?: number;
+    };
     expect(job).toBe(completed.job);
     return {
       ...completed,

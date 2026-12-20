@@ -26,7 +26,7 @@ export default function CompanionSettings({ onClose }: { onClose: () => void }) 
     setBrowser((current) =>
       value.browsers.some((item) => item.id === current)
         ? current
-        : (value.browsers.find((item) => item.installed)?.id ?? value.browsers[0]?.id ?? ''),
+        : (value.browsers.find((item) => item.installed)?.id ?? value.browsers.at(0)?.id ?? ''),
     );
   }, []);
   useEffect(() => {

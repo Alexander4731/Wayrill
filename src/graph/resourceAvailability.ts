@@ -3,8 +3,7 @@ import { effectivePoolApplications } from './applications';
 import type { GraphState, RuleNode } from './types';
 import { resourceCompilationGraph } from './resources';
 import { readRuleTable, captureRuleVariants, listEntries, resolveRuleApplications } from './rules';
-import type { DnsRoute, DnsPolicy } from './dns';
-import { parseJson } from './xrayJson';
+import { readDnsFilter, readDnsPolicies } from './dns';
 
 /** Identify runtime-only skips without changing authored enable switches or saved terms.
  * Only confirmed missing selectors participate. A truncated report never guesses.
@@ -35,7 +34,7 @@ export function unavailableRuleIds(
         ids.add(rule.id);
     }
   } else if (node.data.kind === 'dns-routing-filter') {
-    for (const rule of parseJson(String(projected.data.settings.rules)) as DnsRoute[]) {
+    for (const rule of readDnsFilter(projected.data.settings).rules) {
       if (
         rule.enabled &&
         (empty(listEntries(rule.domains)) ||
@@ -45,7 +44,7 @@ export function unavailableRuleIds(
         ids.add(rule.id);
     }
   } else if (node.data.kind === 'dns-handler') {
-    for (const rule of parseJson(String(projected.data.settings.policyRules)) as DnsPolicy[])
+    for (const rule of readDnsPolicies(projected.data.settings))
       if (rule.enabled && empty(listEntries(rule.domain))) ids.add(rule.id);
   }
   return ids;

@@ -37,6 +37,10 @@ export const isAccountRef = (value: unknown): value is AccountRef =>
 
 function parseServer(text: string): ObservedServer {
   const value = parseJson(text);
+  validateServer(value);
+  return value;
+}
+function validateServer(value: unknown): asserts value is ObservedServer {
   if (
     !jsonRecord(value) ||
     value.version !== 1 ||
@@ -61,7 +65,6 @@ function parseServer(text: string): ObservedServer {
     throw new Error(
       'Aquifer saved an unreadable account snapshot. Read the server again in Aquifer.',
     );
-  return value as ObservedServer;
 }
 
 export async function readObservedServers() {

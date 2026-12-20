@@ -1,3 +1,4 @@
+import { settingText } from '@wayrill/core/settings';
 import {
   policyPreviewView,
   type PolicyPreviewQuery,
@@ -31,7 +32,7 @@ export default function usePolicyPreview(
       (graph.xray?.outboundPool?.length ?? 0) > 500 ||
       JSON.stringify(input.sources.manual).length > 64 * 1024 ||
       (input.corePreview &&
-        graph.nodes.some((n) => String(n.data.settings.sources ?? '').length > 64 * 1024)));
+        graph.nodes.some((n) => settingText(n.data.settings, 'sources').length > 64 * 1024)));
   const worker = useRef<Worker | null>(null),
     sequence = useRef(0),
     creationError = useRef('');

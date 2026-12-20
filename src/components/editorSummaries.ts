@@ -1,4 +1,4 @@
-import { jsonText } from '../graph/xrayJson';
+import { recordOrEmpty, jsonText } from '../graph/xrayJson';
 import { outboundNodeIndex } from '../graph/nativePool';
 import {
   routingListEntries,
@@ -108,7 +108,7 @@ export function referenceSummary(graph: GraphState, reference: PolicyReference) 
   const kind = reference.type === 'profile' ? reference.profile.kind : node?.data.kind;
   const settings = reference.type === 'profile' ? reference.profile.settings : node?.data.settings;
   const native = node?.data.native?.original;
-  const nativeSettings = native?.settings as Record<string, unknown> | undefined;
+  const nativeSettings = recordOrEmpty(native?.settings);
   return {
     name: reference.type === 'profile' ? reference.name : (node?.data.label ?? 'Missing outbound'),
     protocol: jsonText(
@@ -120,7 +120,7 @@ export function referenceSummary(graph: GraphState, reference: PolicyReference) 
             ? (native?.protocol ?? 'Xray')
             : (kind ?? '').replace('-outbound', ''),
     ),
-    address: jsonText(settings?.address ?? settings?.redirect ?? nativeSettings?.address ?? ''),
+    address: jsonText(settings?.address ?? settings?.redirect ?? nativeSettings.address ?? ''),
     tag:
       reference.type === 'profile'
         ? String(settings?.tag ?? '')

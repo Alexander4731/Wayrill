@@ -22,7 +22,7 @@ it('returns to the surviving users when deleting the last row of the last page',
   }
   const button = (name: string) =>
     [...host.querySelectorAll('button')].find(
-      (item) => item.getAttribute('aria-label') === name || item.textContent?.trim() === name,
+      (item) => item.getAttribute('aria-label') === name || item.textContent.trim() === name,
     )!;
   try {
     await act(async () => root.render(<Harness />));
@@ -66,7 +66,7 @@ it('edits only the searched user and protects invalid JSON during navigation', a
   }
   const button = (name: string) =>
     [...host.querySelectorAll('button')].find(
-      (item) => item.getAttribute('aria-label') === name || item.textContent?.trim() === name,
+      (item) => item.getAttribute('aria-label') === name || item.textContent.trim() === name,
     )!;
   const field = (name: string) =>
     host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${name}"]`)!;

@@ -1,4 +1,18 @@
 export type SettingValue = string | number | boolean;
+export function isSettingValue(value: unknown): value is SettingValue {
+  return (
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+export function settingValue(value: unknown, key: string): SettingValue {
+  if (!isSettingValue(value)) throw new Error(`Invalid value for ${key}.`);
+  return value;
+}
+export function isSettings(value: unknown): value is Record<string, SettingValue> {
+  return jsonRecord(value) && Object.values(value).every(isSettingValue);
+}
 export interface SettingDefinition {
   key: string;
   label: string;
@@ -26,8 +40,13 @@ export interface SettingSection {
   advanced?: boolean;
 }
 
-import { jsonArray, parseJson } from './xrayJson';
+import { ownValue, jsonRecord, jsonArray, parseJson } from './xrayJson';
 type Settings = Record<string, SettingValue>;
+
+/** Graph settings omit inherited and inapplicable fields. */
+export function settingText(settings: Settings, key: string, fallback = ''): string {
+  return String(ownValue(settings, key) ?? fallback);
+}
 
 export function isFieldVisible(field: SettingDefinition, settings: Settings): boolean {
   return (
@@ -43,7 +62,7 @@ export function fieldProblem(field: SettingDefinition, settings: Settings): stri
     (field.section === 'fragment' && !settings.fragmentEnabled && !settings.finalFragmentEnabled)
   )
     return null;
-  const value = settings[field.key];
+  const value = ownValue(settings, field.key);
   if (value === undefined && field.optional) return null;
   if (field.type === 'boolean') return typeof value === 'boolean' ? null : 'Choose on or off.';
   if (field.type === 'number')

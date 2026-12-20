@@ -4,7 +4,7 @@ import { importXrayConfig } from './graph/xrayImport';
 import { fixXrayCapitalization } from './graph/xrayConfigNames';
 import { getDefinition, getOutputPorts, portLabel } from './graph/catalog';
 import { sourceConnectionKind } from './graph/connectionTypes';
-import { connectionTypes, type ConnectionKind } from './graph/connectionKinds';
+import { connectionTypes, isConnectionKind, type ConnectionKind } from './graph/connectionKinds';
 import { jsonArray, jsonRecord, parseXrayJson } from './graph/xrayJson';
 import type { GraphState, NodeKind, RuleNode } from './graph/types';
 import type { UserProtocol } from './users/model';
@@ -297,8 +297,8 @@ export function remoteView(source: string, savedGraph?: GraphState): RemoteView 
   const pooledOutbounds = graph.xray?.outboundPool?.length ?? 0;
   for (const edge of view.edges) {
     const target = byId.get(edge.target);
-    const kind = edge.data?.connectionKind as ConnectionKind | undefined;
-    if (target && kind) {
+    const kind = edge.data?.connectionKind;
+    if (target && isConnectionKind(kind)) {
       target.data.inputKinds ??= [];
       if (!target.data.inputKinds.includes(kind)) target.data.inputKinds.push(kind);
     }

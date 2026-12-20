@@ -58,7 +58,7 @@ export function addCompanionDomain(graph: GraphState, addition: DomainAddition):
     if (index < 0) throw new Error('This rule is no longer available.');
     const rule = table.rules[index];
     if (rule.matchAll) throw new Error('Choose a conditional rule or create a new rule.');
-    const before = rule.conditions.domain ?? '';
+    const { domain: before = '' } = rule.conditions;
     if (
       routingListEntries(before, 'domain').some(
         (value) => sourceEntryKey(value, 'domain') === sourceEntryKey(entry, 'domain'),

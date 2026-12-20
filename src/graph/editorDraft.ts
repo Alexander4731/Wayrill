@@ -8,16 +8,25 @@ const conflict = (): never => {
 };
 
 /** Unedited fields follow refreshes; conflicting authored values require a new draft. */
-function fields(before: unknown, draft: unknown, latest: unknown): unknown {
+function fields<T>(before: T, draft: T, latest: T): T {
   if (jsonEqual(before, draft)) return latest;
   if (jsonEqual(before, latest) || jsonEqual(draft, latest)) return draft;
-  if (jsonRecord(before) && jsonRecord(draft) && jsonRecord(latest))
-    return Object.fromEntries(
-      [...new Set([...Object.keys(before), ...Object.keys(draft), ...Object.keys(latest)])]
-        .map((key) => [key, fields(before[key], draft[key], latest[key])])
-        .filter(([, value]) => value !== undefined),
-    );
-  return conflict();
+  if (!jsonRecord(before) || !jsonRecord(draft) || !jsonRecord(latest)) return conflict();
+  const result = { ...latest };
+  const merged: Record<string, unknown> = result;
+  const keys = new Set([...Object.keys(before), ...Object.keys(draft), ...Object.keys(latest)]);
+  for (const key of keys) {
+    const value = fields(before[key], draft[key], latest[key]);
+    if (value === undefined) delete merged[key];
+    else
+      Object.defineProperty(merged, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+  }
+  return result;
 }
 
 function rows<T extends { id: string }>(
@@ -40,7 +49,7 @@ function rows<T extends { id: string }>(
       edit = edits.get(id),
       now = current.get(id);
     if (original && edit && now) check?.(original, edit, now);
-    const value = fields(original, edit, now) as T | undefined;
+    const value = fields(original, edit, now);
     return value === undefined ? [] : [value];
   });
 }
@@ -55,7 +64,7 @@ export function commitEditorDraft(
   const { nodes: draftNodes, edges: draftEdges, ...draftFields } = draft;
   const { nodes: currentNodes, edges: currentEdges, ...currentFields } = latest;
   return {
-    ...(fields(oldFields, draftFields, currentFields) as Omit<GraphState, 'nodes' | 'edges'>),
+    ...fields(oldFields, draftFields, currentFields),
     nodes: rows(oldNodes, draftNodes, currentNodes, (before, draft, latest) => {
       if (before.data.kind !== latest.data.kind && !jsonEqual(before.data, draft.data)) conflict();
     }),

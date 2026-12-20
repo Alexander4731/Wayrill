@@ -224,9 +224,9 @@ it('keeps the exact outbound selected by the newer editor after a delayed Stash 
   );
   await act(async () => pending[1]({ ...page, selected: items[1] }));
   const selected = () => field('Stash outbound');
-  expect(selected()?.selectedOptions[0]?.textContent).toBe('Group B · B');
+  expect(selected().selectedOptions[0].textContent).toBe('Group B · B');
   await act(async () => pending[0]({ ...page, selected: items[0] }));
-  expect(selected()?.selectedOptions[0]?.textContent).toBe('Group B · B');
+  expect(selected().selectedOptions[0].textContent).toBe('Group B · B');
 });
 
 it('ignores a Stash read failure after canceling the editor', async () => {

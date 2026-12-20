@@ -1,4 +1,4 @@
-import { cloneJson, jsonArray, jsonRecord, jsonText } from './xrayJson';
+import { ownValue, recordOrEmpty, cloneJson, jsonArray, jsonRecord, jsonText } from './xrayJson';
 
 /** Named sniffing controls own only their protocols; preserve FakeDNS and other native modes. */
 export function setSniffingProtocols(
@@ -37,9 +37,7 @@ export function commonPath(
   raw: Record<string, unknown>,
   direction: 'inbound' | 'outbound',
 ): string[] | undefined {
-  const stream = jsonRecord(nativeValue(raw, 'streamSettings'))
-      ? (nativeValue(raw, 'streamSettings') as Record<string, unknown>)
-      : {},
+  const stream = recordOrEmpty(nativeValue(raw, 'streamSettings')),
     network = jsonText(
       nativeValue(stream, 'method') ?? nativeValue(stream, 'network') ?? 'raw',
     ).toLowerCase(),
@@ -110,14 +108,14 @@ export function commonPath(
       xhttp: ['xhttpSettings', 'extra', 'headers', 'User-Agent'],
       splithttp: ['splithttpSettings', 'extra', 'headers', 'User-Agent'],
     };
-    if (paths[network]) return ['streamSettings', ...paths[network]];
+    const path = ownValue(paths, network);
+    if (path) return ['streamSettings', ...path];
     const tcp = network === 'tcp' ? 'tcpSettings' : 'rawSettings',
       options = nativeValue(stream, tcp);
     if (
       ['raw', 'tcp'].includes(network) &&
       jsonRecord(options) &&
-      jsonRecord(nativeValue(options, 'header')) &&
-      nativeValue(nativeValue(options, 'header') as Record<string, unknown>, 'type') === 'http'
+      nativeValue(recordOrEmpty(nativeValue(options, 'header')), 'type') === 'http'
     )
       return ['streamSettings', tcp, 'header', 'request', 'headers', 'User-Agent'];
   }
@@ -136,8 +134,9 @@ export function commonPath(
     kcpWindow: ['kcp', 'maxSendingWindow', ['kcpSettings']],
     hysteriaUdpTimeout: ['hysteria', 'udpIdleTimeout', ['hysteriaSettings']],
   };
-  if (tune[key]) {
-    const [n, k, path] = tune[key];
+  const tuning = ownValue(tune, key);
+  if (tuning) {
+    const [n, k, path] = tuning;
     if (network === n || (network === 'splithttp' && n === 'xhttp'))
       return ['streamSettings', ...path, k];
   }
@@ -164,21 +163,23 @@ export function commonPath(
     xhttpExtra: ['xhttp', 'xhttpSettings.extra'],
     finalmask: ['', 'finalmask'],
   };
-  if (objects[key]) {
-    const [mode, name] = objects[key];
+  const object = ownValue(objects, key);
+  if (object) {
+    const [mode, name] = object;
     if (!mode || mode === security || mode === network)
       return ['streamSettings', ...name.split('.')];
   }
   if (key.startsWith('happyEyeballs')) {
-    const k = (
+    const k = ownValue(
       {
         happyEyeballsEnabled: '',
         happyEyeballsDelay: 'tryDelayMs',
         happyEyeballsIPv6: 'prioritizeIPv6',
         happyEyeballsInterleave: 'interleave',
         happyEyeballsMax: 'maxConcurrentTry',
-      } as Record<string, string>
-    )[key];
+      },
+      key,
+    );
     if (k !== undefined) return ['streamSettings', 'sockopt', 'happyEyeballs', ...(k ? [k] : [])];
   }
   return undefined;
@@ -211,5 +212,7 @@ export function putNativePath(
       return replace || nativeValue(obj, key) === undefined ? setNative(obj, key, v) : obj;
     return setNative(obj, key, update(nativeValue(obj, key), rest));
   };
-  return update(o, path) as Record<string, unknown>;
+  const result = update(o, path);
+  if (!jsonRecord(result)) throw new Error('Expected a native object.');
+  return result;
 }

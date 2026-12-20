@@ -99,7 +99,9 @@ export default function DnsRuleImport({
                 <select
                   aria-label="DNS import mode"
                   value={mode}
-                  onChange={(event) => setMode(event.target.value as PresetMode)}
+                  onChange={(event) =>
+                    setMode(event.target.value === 'append' ? 'append' : 'replace')
+                  }
                 >
                   <option value="replace">Replace preferences</option>
                   <option value="append">Append preferences · keep current fallback</option>

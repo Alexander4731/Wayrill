@@ -110,18 +110,24 @@ describe('protocol subscription links', () => {
   });
 });
 
-it('carries link credentials through Aquifer’s Stash adapter and retains unsupported entries', () => {
-  const [group] = aquifer.importProfiles(
+it('preserves Stash credentials on export to Aquifer and retains unsupported links', () => {
+  const [group] = wayrill.importProfiles(
     'socks://qa:p%40ss@proxy.example:1080\ntuic://qa@proxy.example:443',
   ).groups;
-  expect(group.entries[0].profile?.settings).toMatchObject({ username: 'qa', password: 'p@ss' });
+  const profile = group.entries[0].profile!;
+  const node = wayrillNode(profile.kind, { x: 0, y: 0 });
+  Object.assign(node.data.settings, profile.settings);
+  expect(aquifer.xrayOutbound(wayrillOutbound(node.data)).settings).toMatchObject({
+    username: 'qa',
+    password: 'p@ss',
+  });
   expect(group.entries[1]).toMatchObject({ raw: 'tuic://qa@proxy.example:443', profile: null });
 });
 
 describe.each([
   [
     'Wayrill',
-    wayrill,
+    wayrill.xrayOutbound,
     (raw: unknown) => {
       const profile = wayrill.xrayOutbound(raw);
       const node = wayrillNode(profile.kind, { x: 0, y: 0 });
@@ -131,7 +137,7 @@ describe.each([
   ],
   [
     'Aquifer',
-    aquifer,
+    aquifer.xrayOutbound,
     (raw: unknown) => {
       const profile = aquifer.xrayOutbound(raw);
       const node = aquiferNode(profile.kind, { x: 0, y: 0 });
@@ -139,7 +145,7 @@ describe.each([
       return aquiferOutbound(node.data);
     },
   ],
-] as const)('%s outbound import/export', (_app, importer, render) => {
+] as const)('%s outbound import/export', (_app, importOutbound, render) => {
   it('separates account encryption from stream security in standard VMess URIs', () => {
     const base = `vmess://${fixtureId}@[2001:db8::1]:443`;
     const links = [
@@ -150,7 +156,7 @@ describe.each([
       base,
       base + '?encryption=unrecognized',
     ];
-    const result = importer.importProfiles(btoa(links.join('\n')));
+    const result = wayrill.importProfiles(btoa(links.join('\n')));
     expect(result.duplicates).toBe(1);
     const entries = result.groups[0].entries;
     expect(entries[0]).toMatchObject({ name: 'München', address: '2001:db8::1' });
@@ -178,7 +184,7 @@ describe.each([
       base.replace(fixtureId, fixtureId + ':password'),
       base + '?security=tls&insecure=1',
     ]) {
-      expect(importer.parseEntry(link)).toMatchObject({ profile: null, raw: link });
+      expect(wayrill.parseEntry(link)).toMatchObject({ profile: null, raw: link });
     }
   });
 
@@ -199,7 +205,7 @@ describe.each([
       { ...first, id: undefined, server: '2001:db8::1', server_port: '443', method: 'aes-256-gcm' },
     ];
     for (const doc of [servers, { version: 1, servers, bytes_used: 5, bytes_remaining: 100 }]) {
-      const imported = importer.importProfiles(JSON.stringify(doc));
+      const imported = wayrill.importProfiles(JSON.stringify(doc));
       expect(imported.groups).toHaveLength(1);
       const group = imported.groups[0];
       expect(group.url).toBe('');
@@ -228,11 +234,11 @@ describe.each([
         },
       ]);
     }
-    expect(() => importer.importProfiles(JSON.stringify({ version: 2, servers }))).toThrow(
+    expect(() => wayrill.importProfiles(JSON.stringify({ version: 2, servers }))).toThrow(
       /version/,
     );
     expect(() =>
-      importer.importProfiles(JSON.stringify([first, { ...first, password: 'different' }])),
+      wayrill.importProfiles(JSON.stringify([first, { ...first, password: 'different' }])),
     ).toThrow(/ID/);
     for (const change of [
       { server_port: 8388.5 },
@@ -243,7 +249,7 @@ describe.each([
       { method: 'aes-128-cfb' },
     ]) {
       const raw = JSON.stringify({ ...first, ...change });
-      expect(importer.parseEntry(raw)).toMatchObject({
+      expect(wayrill.parseEntry(raw)).toMatchObject({
         raw,
         profile: null,
         problem: expect.stringMatching(/.+/),
@@ -297,11 +303,11 @@ describe.each([
         },
       },
     };
-    expect(importer.xrayOutbound(raw).settings.userAgent).toBe('QA client');
+    expect(importOutbound(raw).settings.userAgent).toBe('QA client');
     expect(render(raw)).toMatchObject(raw);
-    const loaded = importer.importProfiles(JSON.stringify([raw]));
-    const restored = importer.parseStash(
-      importer.serializeStash({
+    const loaded = wayrill.importProfiles(JSON.stringify([raw]));
+    const restored = wayrill.parseStash(
+      wayrill.serializeStash({
         format: 'wayrill.stash',
         version: 3,
         groups: loaded.groups,
@@ -352,12 +358,12 @@ describe.each([
       { protocol: 'socks', settings: { address: 'example.test', port: 1080.5 } },
     ]) {
       const raw = JSON.stringify(value);
-      expect(importer.parseEntry(raw)).toMatchObject({
+      expect(wayrill.parseEntry(raw)).toMatchObject({
         raw,
         profile: null,
         problem: expect.any(String),
       });
-      expect(() => importer.xrayOutbound(value)).toThrow();
+      expect(() => importOutbound(value)).toThrow();
     }
   });
 });

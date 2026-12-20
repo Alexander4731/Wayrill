@@ -1,3 +1,4 @@
+import { jsonRecord, oneOf } from '../graph/xrayJson';
 import type { StashEntry, StashGroup } from './import';
 
 export interface SubscriptionMaintenance {
@@ -24,29 +25,33 @@ export const maintenanceDefaults: SubscriptionMaintenance = {
   maxRetries: 2,
   viaProxy: false,
 };
+export const validRefreshMinutes = (n: number) => Number.isInteger(n) && n >= 1 && n <= 10080;
+export const validMaxRetries = (n: number) => Number.isInteger(n) && n >= 0 && n <= 5;
+
 export function validMaintenance(value: unknown): value is SubscriptionMaintenance {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as SubscriptionMaintenance;
   return (
-    typeof v.autoRefresh === 'boolean' &&
-    typeof v.viaProxy === 'boolean' &&
-    typeof v.removeUnreachable === 'boolean' &&
-    Number.isInteger(v.maxRetries) &&
-    v.maxRetries >= 0 &&
-    v.maxRetries <= 5 &&
-    [v.refreshMinutes].every((n) => Number.isInteger(n) && n >= 1 && n <= 10080)
+    jsonRecord(value) &&
+    typeof value.autoRefresh === 'boolean' &&
+    typeof value.viaProxy === 'boolean' &&
+    typeof value.removeUnreachable === 'boolean' &&
+    typeof value.maxRetries === 'number' &&
+    validMaxRetries(value.maxRetries) &&
+    typeof value.refreshMinutes === 'number' &&
+    validRefreshMinutes(value.refreshMinutes)
   );
 }
 export function validHealth(value: unknown): value is SubscriptionHealth {
-  if (!value || typeof value !== 'object') return false;
-  const v = value as SubscriptionHealth;
+  if (!jsonRecord(value)) return false;
+  const v = value;
   return (
-    ['alive', 'dead', 'unavailable'].includes(v.status) &&
+    oneOf(['alive', 'dead', 'unavailable'], v.status) &&
+    typeof v.checkedAt === 'number' &&
     Number.isSafeInteger(v.checkedAt) &&
     v.checkedAt >= 0 &&
     typeof v.profileId === 'string' &&
     /^[a-f0-9]{32}$/.test(v.profileId) &&
-    (v.latencyMs === null || (Number.isFinite(v.latencyMs) && v.latencyMs >= 0))
+    (v.latencyMs === null ||
+      (typeof v.latencyMs === 'number' && Number.isFinite(v.latencyMs) && v.latencyMs >= 0))
   );
 }
 /** Reachability reports never disable a saved configuration. */
@@ -57,9 +62,11 @@ export function setGroupMaintenance(group: StashGroup, value: SubscriptionMainte
   const previous = group.maintenance ?? maintenanceDefaults;
   if (
     (value.removeUnreachable || group.testCycleAt === undefined) &&
-    (Object.keys(maintenanceDefaults) as (keyof SubscriptionMaintenance)[]).every(
-      (key) => previous[key] === value[key],
-    )
+    previous.autoRefresh === value.autoRefresh &&
+    previous.refreshMinutes === value.refreshMinutes &&
+    previous.removeUnreachable === value.removeUnreachable &&
+    previous.maxRetries === value.maxRetries &&
+    previous.viaProxy === value.viaProxy
   )
     return group;
   const retest =

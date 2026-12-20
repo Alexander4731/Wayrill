@@ -1,18 +1,24 @@
+import { isProfile } from '@wayrill/core/profileImport';
 import { getDefinition, isNodeKind } from './graph/catalog';
 import { globalFields } from './graph/defaults';
 import { routingConditionFields } from './graph/rules';
-import { jsonArray, jsonRecord, checkJson } from './graph/xrayJson';
+import {
+  jsonArray,
+  jsonRecord,
+  checkJson,
+  parseJson,
+  recordOrEmpty as record,
+} from './graph/xrayJson';
 import { policyProfileId } from './graph/profileIdentity';
-import { parseStash, serializeStash, type Stash, type Profile } from './profiles/import';
+import { parseStash, serializeStash, validateStash } from './profiles/import';
 import { THEME_STORAGE_KEY } from './theme';
 import type { SettingDefinition } from './graph/types';
 
 type Direction = 'write' | 'read';
-const record = (value: unknown) => (jsonRecord(value) ? value : {});
 function structured(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return value;
   try {
-    const parsed: unknown = JSON.parse(value);
+    const parsed = parseJson(value);
     return jsonRecord(parsed) || jsonArray(parsed) ? parsed : value;
   } catch {
     return value;
@@ -71,11 +77,9 @@ export function portableTrafficRule(value: unknown, direction: Direction): unkno
 function reference(value: unknown, direction: Direction, depth: number): unknown {
   if (!jsonRecord(value) || value.type !== 'profile' || !jsonRecord(value.profile)) return value;
   const profile = owner(value.profile, direction, depth + 1);
-  return {
-    ...value,
-    profile,
-    ...(direction === 'read' ? { id: policyProfileId(profile as unknown as Profile) } : {}),
-  };
+  if (direction === 'write') return { ...value, profile };
+  if (!isProfile(profile)) throw new Error('Invalid backup profile.');
+  return { ...value, profile, id: policyProfileId(profile) };
 }
 export function portableDnsRule(value: unknown, direction: Direction): unknown {
   if (!jsonRecord(value)) return value;
@@ -218,9 +222,9 @@ function stash(value: unknown, direction: Direction): unknown {
           };
           if (
             direction === 'read' &&
-            jsonRecord(profile) &&
+            isProfile(profile) &&
             jsonRecord(result.health) &&
-            result.health.profileId !== policyProfileId(profile as unknown as Profile)
+            result.health.profileId !== policyProfileId(profile)
           )
             delete result.health;
           return result;
@@ -229,9 +233,9 @@ function stash(value: unknown, direction: Direction): unknown {
     }),
   };
   // Compact only at the internal validation/storage boundary; files contain full entry definitions.
-  return direction === 'read'
-    ? (JSON.parse(serializeStash(result as unknown as Stash)) as unknown)
-    : result;
+  if (direction !== 'read') return result;
+  validateStash(result);
+  return parseJson(serializeStash(result));
 }
 export function portableBackup(value: unknown, direction: Direction): unknown {
   checkJson(value);

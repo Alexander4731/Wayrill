@@ -1,32 +1,48 @@
 import { nativeValue } from './nativeProperties';
 import { jsonRecord } from './xrayJson';
 
+/** Bracketed IPv6 or an unbracketed host followed by a numeric port. */
+export function parseListenEndpoint(value: string) {
+  const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(value);
+  if (!match) return;
+  return { listen: match.at(1) ?? match[2], port: Number(match[3]) };
+}
+
 // Leaf validators shared by node schemas, protocol forms and graph compilers.
-export function isIpLiteral(address: string): boolean {
+export function canonicalIp(address: string): string | undefined {
   if (address.includes(':')) {
-    if (/[\s[\]%]/.test(address)) return false;
+    if (/[\s[\]%]/.test(address)) return;
     try {
-      return new URL(`http://[${address}]/`).hostname.startsWith('[');
+      return new URL(`http://[${address}]/`).hostname.slice(1, -1);
     } catch {
-      return false;
+      return;
     }
   }
   const parts = address.split('.');
-  return (
-    parts.length === 4 &&
+  return parts.length === 4 &&
     parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
-  );
+    ? address
+    : undefined;
 }
+export const isIpLiteral = (address: string): boolean => canonicalIp(address) !== undefined;
+
+/** An interface or address pool requires a literal address and an explicit prefix. */
+export function parseIpPrefix(value: unknown) {
+  if (typeof value !== 'string') return;
+  const parts = value.split('/');
+  if (parts.length !== 2 || !/^\d+$/.test(parts[1])) return;
+  const address = canonicalIp(parts[0]);
+  if (!address) return;
+  const bits = address.includes(':') ? 128 : 32;
+  const prefix = Number(parts[1]);
+  if (prefix > bits) return;
+  return { address, bits, prefix };
+}
+
 export function ipProblem(value: string): boolean {
   const item = value.replace(/^!+/, '');
   if (/^(geoip:|ext:|ext-ip:)[^\s]+$/.test(item)) return false;
-  const [address, prefix, ...extra] = item.split('/');
-  return (
-    !isIpLiteral(address) ||
-    extra.length > 0 ||
-    (prefix !== undefined &&
-      (!/^\d+$/.test(prefix) || Number(prefix) > (address.includes(':') ? 128 : 32)))
-  );
+  return item.includes('/') ? !parseIpPrefix(item) : !isIpLiteral(item);
 }
 export function domainProblem(value: string): string | null {
   if (/^regexp:/.test(value)) {

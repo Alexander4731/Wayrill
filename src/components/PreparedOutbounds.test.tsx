@@ -75,7 +75,7 @@ function Harness({ replace = false }: { replace?: boolean }) {
 }
 const button = (name: string) =>
   [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-    (b) => b.textContent?.trim() === name,
+    (b) => b.textContent.trim() === name,
   )!;
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

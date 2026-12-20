@@ -32,7 +32,7 @@ const status = (patch: Partial<CompanionStatus> = {}): CompanionStatus => ({
 });
 const button = (label: string) =>
   [...host.querySelectorAll('button')].find(
-    (item) => item.textContent?.trim() === label || item.getAttribute('aria-label') === label,
+    (item) => item.textContent.trim() === label || item.getAttribute('aria-label') === label,
   )!;
 const render = () => act(async () => root.render(<CompanionSettings onClose={close} />));
 const click = (label: string) => act(async () => button(label).click());

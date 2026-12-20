@@ -1,4 +1,5 @@
-import { isIpLiteral } from './addressValidation';
+import { isSettingValue } from '@wayrill/core/settings';
+import { isIpLiteral, parseIpPrefix } from './addressValidation';
 import { applyUdpBufferSettings } from './socketBuffers';
 import {
   tunCaptureSettings,
@@ -11,6 +12,8 @@ import {
 import { omitCoreDefaults } from './coreDefaults';
 import { protocolSource } from './protocolSource';
 import {
+  recordArray,
+  recordOrEmpty,
   checkJson,
   jsonEqual,
   jsonRecord,
@@ -252,7 +255,7 @@ export function hydrateProtocolCommon(
     else if (key === 'hysteriaHopInterval' && typeof value === 'number') s[key] = String(value);
     else if (key === 'userAgent' && jsonArray(value) && value.every((v) => typeof v === 'string'))
       s[key] = value[0] ?? '';
-    else if (typeof value === typeof s[key]) s[key] = value as SettingValue;
+    else if (isSettingValue(value) && typeof value === typeof s[key]) s[key] = value;
   }
   const sniff = nativeValue(raw, 'sniffing');
   if (jsonRecord(sniff) && jsonArray(sniff.destOverride))
@@ -333,8 +336,7 @@ export function protocolPreview(data: RuleNodeData): Record<string, unknown> {
           !jsonEqual(baseline[k], s[k]) ||
           (data.native?.overrideKeys?.includes(k) && !data.overrides?.includes(k))
         : !jsonRecord(nativeValue(raw, 'sniffing')) ||
-          nativeValue(nativeValue(raw, 'sniffing') as Record<string, unknown>, 'destOverride') ===
-            undefined,
+          nativeValue(recordOrEmpty(nativeValue(raw, 'sniffing')), 'destOverride') === undefined,
     );
     if (sniffChanged && s.sniffing) {
       const old = nativeValue(raw, 'sniffing');
@@ -386,12 +388,7 @@ export function protocolConfig(data: RuleNodeData): Record<string, unknown> {
   const current = protocolPreview(data);
   return omitCoreDefaults(
     data,
-    data.native
-      ? (patchProjection(data.native.original, data.native.projection, current) as Record<
-          string,
-          unknown
-        >)
-      : current,
+    data.native ? patchProjection(data.native.original, data.native.projection, current) : current,
   );
 }
 const protoSettings = (protocol: string): Record<string, unknown> => {
@@ -617,10 +614,7 @@ export function protocolProblems(data: RuleNodeData): Diagnostic[] {
           ).toLowerCase()
         : 'raw';
     for (const key of ['clients', 'users', 'peers', 'fallbacks', 'servers', 'vnext', 'rules'])
-      if (
-        value(key) !== undefined &&
-        (!jsonArray(value(key)) || (value(key) as unknown[]).some((v) => !jsonRecord(v)))
-      )
+      if (value(key) !== undefined && !recordArray(value(key)))
         issues.push(add(`${key} must contain native objects.`));
     if (spec.protocol === 'tun') {
       const nameProblem = tunAdapterNameProblem(value('name'));
@@ -637,18 +631,7 @@ export function protocolProblems(data: RuleNodeData): Diagnostic[] {
         const entries = value(key);
         if (
           entries !== undefined &&
-          (!jsonArray(entries) ||
-            entries.some((entry) => {
-              if (typeof entry !== 'string') return true;
-              const [address, bits, extra] = entry.split('/');
-              return (
-                !isIpLiteral(address) ||
-                bits === undefined ||
-                !/^\d+$/.test(bits) ||
-                extra !== undefined ||
-                Number(bits) > (address.includes(':') ? 128 : 32)
-              );
-            }))
+          (!jsonArray(entries) || entries.some((entry) => !parseIpPrefix(entry)))
         )
           issues.push(add(`${key} must contain valid IP/prefix lengths.`));
       }

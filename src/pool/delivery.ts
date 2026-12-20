@@ -5,7 +5,7 @@ import { refreshStashComposites } from '../graph/policySources';
 import { parseGraph, toDocument } from '../graph/model';
 import { typedConnectionProblem } from '../graph/connectionTypes';
 import type { NodeKind, StashLink } from '../graph/types';
-import { jsonRecord, ownValue } from '../graph/xrayJson';
+import { jsonArray, jsonRecord, ownValue } from '../graph/xrayJson';
 import {
   composePoolLayers,
   isLayer,
@@ -78,27 +78,41 @@ function readDelivery(value: Record<string, unknown>): PoolDelivery {
   if (typeof value.version === 'number' && value.version > 2)
     throw new Error('This delivery requires a newer version of Wayrill.');
   if (
+    value.format !== 'wayrill.pool.catalog' ||
     (value.version !== 1 && value.version !== 2) ||
     (value.poolName !== undefined &&
       (typeof value.poolName !== 'string' ||
         !value.poolName.trim() ||
         value.poolName.length > 128)) ||
     !id(value.defaultGraph) ||
-    !Array.isArray(value.graphs) ||
+    !jsonArray(value.graphs) ||
     !value.graphs.length ||
-    !value.graphs.every((item) => jsonRecord(item) && id(item.id)) ||
-    !Array.isArray(value.layers) ||
+    !jsonArray(value.layers) ||
     !value.layers.every(
-      (item) =>
+      (item): item is PoolLayer =>
         jsonRecord(item) && id(item.id) && typeof item.name === 'string' && isLayer(item.data),
     ) ||
-    !Array.isArray(value.defaultLayers) ||
+    !jsonArray(value.defaultLayers) ||
     !value.defaultLayers.every(
-      (item) => jsonRecord(item) && id(item.id) && (item.target === undefined || id(item.target)),
+      (item): item is LayerAssignment =>
+        jsonRecord(item) && id(item.id) && (item.target === undefined || id(item.target)),
     )
   )
     throw new Error('Invalid Wayrill Pool layer delivery.');
-  return value as unknown as PoolDelivery;
+  const graphs = value.graphs.map((item) => {
+    if (!jsonRecord(item) || !id(item.id)) throw new Error('Invalid Wayrill Pool layer delivery.');
+    return { ...item, id: item.id, bundle: parsePoolBundle(item.bundle) };
+  });
+  return {
+    ...value,
+    format: value.format,
+    version: value.version,
+    poolName: value.poolName,
+    defaultGraph: value.defaultGraph,
+    graphs,
+    layers: value.layers,
+    defaultLayers: value.defaultLayers,
+  };
 }
 
 export function resolvePoolDelivery(
@@ -130,7 +144,7 @@ export function resolvePoolDelivery(
     );
   const choice = selected ?? delivery.graphs.find(({ id }) => id === delivery.defaultGraph);
   if (!choice) throw new Error('The Pool delivery has no default graph.');
-  const base = parsePoolBundle(choice.bundle);
+  const base = choice.bundle;
   const graph = parseGraph(base.graph);
   const layerById = new Map(delivery.layers.map((item) => [item.id, item]));
   const deviceLayers = delivery.layers.flatMap(({ id, name, data }) =>

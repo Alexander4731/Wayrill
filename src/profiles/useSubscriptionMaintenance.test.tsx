@@ -140,7 +140,7 @@ it('retries lost context and synchronizes the latest inputs with a replacement s
   mocks.context.mockRejectedValueOnce({ code: 'TIMEOUT', message: 'Lost reply' });
   await act(() => root.render(<Harness />));
   await act(() => vi.advanceTimersByTimeAsync(2000));
-  expect(latest.statuses.service?.message).toBe('Lost reply');
+  expect(latest.statuses.service).toMatchObject({ message: 'Lost reply' });
   await act(() => vi.advanceTimersByTimeAsync(18000));
   expect(mocks.context).toHaveBeenCalledTimes(2);
   expect(latest.statuses.service).toBeUndefined();

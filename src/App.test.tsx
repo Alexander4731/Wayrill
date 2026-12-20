@@ -97,7 +97,7 @@ afterEach(async () => {
 });
 const button = (text: string) =>
   [...host.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === text || button.getAttribute('aria-label') === text,
+    (button) => button.textContent.trim() === text || button.getAttribute('aria-label') === text,
   )!;
 
 function delayedRead() {

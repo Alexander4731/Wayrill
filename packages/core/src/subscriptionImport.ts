@@ -3,7 +3,15 @@ import { protocolLink } from './protocolLinks';
 import type { SettingValue } from './settings';
 import { isSip008Server, sip008Outbound, sip008Rows } from './sip008';
 import { boundedText } from './text';
-import { jsonArray, jsonRecord, jsonText, parseJson } from './xrayJson';
+import {
+  recordOrEmpty as record,
+  ownValue,
+  stringRecord,
+  jsonArray,
+  jsonRecord,
+  jsonText,
+  parseJson,
+} from './xrayJson';
 
 export const MAX_IMPORT = 32 * 1024 * 1024;
 export const MAX_STASH = 64 * 1024 * 1024;
@@ -44,8 +52,6 @@ export interface ProfileImportResult<G> {
   rejected: number;
   problems: string[];
 }
-const record = (x: unknown): Record<string, unknown> =>
-  x && typeof x === 'object' && !jsonArray(x) ? (x as Record<string, unknown>) : {};
 const str = (x: unknown) => (typeof x === 'string' ? x : '');
 const json = (x: unknown) => JSON.stringify(x);
 const label = (x: string, fallback: string) => boundedText(x.trim(), 128) || fallback;
@@ -190,7 +196,7 @@ export function createSubscriptionImporter<P extends ImportedProfile>({
           result.address = jsonText(record(parsed.config.settings).address ?? result.address);
         }
       }
-      result.address = String(result.profile.settings.address ?? result.address);
+      result.address = String(ownValue(result.profile.settings, 'address') ?? result.address);
     } catch (problem) {
       result.problem = problem instanceof Error ? problem.message : 'Could not map configuration.';
     }
@@ -221,9 +227,8 @@ export function createSubscriptionImporter<P extends ImportedProfile>({
     if (headers) {
       let h: unknown = headers;
       if (typeof headers === 'string') h = parseJson(headers);
-      if (!Object.values(record(h)).every((v) => typeof v === 'string'))
-        throw new Error('Request headers must contain text values.');
-      group.headers = record(h) as Record<string, string>;
+      if (!stringRecord(h)) throw new Error('Request headers must contain text values.');
+      group.headers = h;
     }
     return group;
   }
@@ -266,7 +271,7 @@ export function createSubscriptionImporter<P extends ImportedProfile>({
         throw new Error('Invalid subscription/configuration JSON.');
       }
       const o = record(value);
-      if (jsonRecord(o) && o.format === 'wayrill.stash')
+      if (o.format === 'wayrill.stash')
         return { ...parseStash(text), duplicates: 0, rejected: 0, problems: [] };
       const servers = sip008Rows(value);
       if (servers) rows = servers;

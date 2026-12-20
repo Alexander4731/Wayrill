@@ -1,7 +1,10 @@
+import { settingText } from '@wayrill/core/settings';
+import { mapChanged } from '@wayrill/core/collections';
+import { isProfile } from '@wayrill/core/profileImport';
 import { policyProfileId, policyProfileIdentity, stableProfileKey } from './profileIdentity';
 import { compactTagId } from './tags';
 export { policyProfileId, policyProfileIdentity } from './profileIdentity';
-import { jsonArray, parseJson } from './xrayJson';
+import { oneOf, jsonArray, parseJson } from './xrayJson';
 import { allOutboundNodes } from './nativePool';
 import { LIMITS, OUTBOUND_LIMIT_LABEL } from '../limits';
 import { getDefinition, makeNode, validateSettings } from './catalog';
@@ -82,14 +85,7 @@ export function validPolicyReference(v: unknown): v is PolicyReference {
     /^[a-f0-9]{32}$/.test(v.id) &&
     text(v.name) &&
     !!v.name.trim() &&
-    record(v.profile) &&
-    isOutboundKind(String(v.profile.kind)) &&
-    record(v.profile.settings) &&
-    Object.values(v.profile.settings).every(
-      (s) =>
-        ['string', 'number', 'boolean'].includes(typeof s) &&
-        (typeof s !== 'number' || Number.isFinite(s)),
-    ) &&
+    isProfile(v.profile) &&
     JSON.stringify(v.profile).length <=
       (['policy-group', 'proxy-chain'].includes(String(v.profile.kind))
         ? 64 * 1024 * 1024
@@ -97,10 +93,15 @@ export function validPolicyReference(v: unknown): v is PolicyReference {
   );
 }
 export function readPolicySources(data: RuleNodeData): PolicySources {
-  const json = String(data.settings.sources ?? '');
+  const json = settingText(data.settings, 'sources');
   const previous = sourceCache.get(data.settings);
   if (previous?.json === json) return previous.value;
-  const v: unknown = parseJson(json);
+  const value = parseJson(json);
+  validateSources(value);
+  sourceCache.set(data.settings, { json, value });
+  return value;
+}
+function validateSources(v: unknown): asserts v is PolicySources {
   if (
     !record(v) ||
     v.version !== 1 ||
@@ -123,7 +124,7 @@ export function readPolicySources(data: RuleNodeData): PolicySources {
       groups.has(s.groupId) ||
       !text(s.name) ||
       !record(s.filter) ||
-      !['contains', 'glob'].includes(String(s.filter.mode)) ||
+      !oneOf(['contains', 'glob'], s.filter.mode) ||
       !['name', 'exclude', 'address', 'protocol'].every((k) => text(filter[k], 4096)) ||
       !jsonArray(s.entries) ||
       !s.entries.every((e) => validPolicyReference(e) && e.type === 'profile') ||
@@ -141,9 +142,6 @@ export function readPolicySources(data: RuleNodeData): PolicySources {
     total += s.entries.length;
   }
   if (total > 50000) throw new Error('A policy group supports at most 50,000 source entries.');
-  const value = v as unknown as PolicySources;
-  sourceCache.set(data.settings, { json, value });
-  return value;
 }
 
 export function policyProfile(entry: StashEntry, source?: StashLink): PolicyProfile {
@@ -406,10 +404,8 @@ export function refreshPreparedReference(
 }
 /** Explicit edits propagate through locked snapshots only for the edited source groups. */
 export function refreshStashComposites(stash: Stash, editedGroups?: ReadonlySet<string>): Stash {
-  let changed = false;
-  const groups = stash.groups.map((group) => {
-    let groupChanged = false;
-    const entries = group.entries.map((entry) => {
+  const groups = mapChanged(stash.groups, (group) => {
+    const entries = mapChanged(group.entries, (entry) => {
       if (
         (entry.locked && !editedGroups) ||
         !entry.profile ||
@@ -423,16 +419,15 @@ export function refreshStashComposites(stash: Stash, editedGroups?: ReadonlySet<
       }
       const after = refreshPreparedReference(before, stash, 0, editedGroups);
       if (after === before || after.type !== 'profile') return entry;
-      groupChanged = changed = true;
       return {
         ...entry,
         profile: after.profile,
         ...(entry.draft ? { draft: { ...entry.draft, settings: after.profile.settings } } : {}),
       };
     });
-    return groupChanged ? { ...group, entries } : group;
+    return entries === group.entries ? group : { ...group, entries };
   });
-  return changed ? { ...stash, groups } : stash;
+  return groups === stash.groups ? stash : { ...stash, groups };
 }
 export interface PolicyRefreshPatch {
   id: string;
@@ -453,14 +448,12 @@ export function refreshPolicyGraph(
   scope?: ReadonlySet<string>,
   availability?: ReadonlySet<string>,
 ): GraphState {
-  let changed = false;
-  const nodes = graph.nodes.map((node) => {
+  const nodes = mapChanged(graph.nodes, (node) => {
     const patch = scope ? undefined : preparedRefreshes.get(stash)?.get(node.id);
     if (patch && patch.kind === node.data.kind) {
       const value = node.data.settings[patch.field];
       if (value === patch.after) return node;
       if (value === patch.before) {
-        changed = true;
         return {
           ...node,
           data: { ...node.data, settings: { ...node.data.settings, [patch.field]: patch.after } },
@@ -475,7 +468,6 @@ export function refreshPolicyGraph(
           outbound: refreshPreparedReference(s.outbound, stash, 0, scope, availability),
         }));
         if (steps.every((s, i) => s.outbound === chain.steps[i].outbound)) return node;
-        changed = true;
         return {
           ...node,
           data: {
@@ -497,7 +489,6 @@ export function refreshPolicyGraph(
         sourceCache.set(node.data.settings, { json, value: next });
         return node;
       }
-      changed = true;
       const data = { ...node.data, settings: { ...node.data.settings, sources: json } };
       sourceCache.set(data.settings, { json, value: next });
       return { ...node, data };
@@ -505,7 +496,7 @@ export function refreshPolicyGraph(
       return node; /* Invalid drafts remain visible and diagnosed. */
     }
   });
-  return changed ? { ...graph, nodes } : graph;
+  return nodes === graph.nodes ? graph : { ...graph, nodes };
 }
 
 // Configuration identity still validates/deduplicates profiles. A linked
@@ -575,7 +566,7 @@ export function policyReferenceSet(
         (n) =>
           isOutboundKind(n.data.kind) &&
           n.data.kind !== 'policy-group' &&
-          prefixes.some((p) => String(n.data.settings.tag ?? '').startsWith(p)),
+          prefixes.some((p) => settingText(n.data.settings, 'tag').startsWith(p)),
       )
       .map((node) => ({
         reference: { type: 'node' as const, nodeId: node.id },

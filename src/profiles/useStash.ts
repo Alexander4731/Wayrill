@@ -1,3 +1,4 @@
+import { effectLifetime } from '../effectLifetime';
 import { defaultGroup } from './stashModel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeLibrary, writeServiceStash } from './serviceSubscriptions';
@@ -63,14 +64,14 @@ export default function useStash(initial?: Stash, blocked = false) {
   );
   useEffect(() => {
     if (initial) return;
-    let active = true;
+    const lifetime = effectLifetime();
     let syncing = Promise.resolve();
     const remove = subscribeLibrary((change) => {
       const synchronize = async () => {
-        while (active) {
+        while (lifetime.active()) {
           const snapshot = current.current;
           const parsed = await mergeServiceStash(change.base, snapshot, change.text);
-          if (!active) return;
+          if (!lifetime.active()) return;
           if (current.current !== snapshot) continue;
           source.current = change.text;
           setBase(change.text);
@@ -81,7 +82,7 @@ export default function useStash(initial?: Stash, blocked = false) {
       };
       const next = syncing.then(synchronize);
       syncing = next.catch((error: unknown) => {
-        if (active)
+        if (lifetime.active())
           setServiceError(
             error instanceof Error ? error.message : 'Could not synchronize the service library.',
           );
@@ -89,7 +90,7 @@ export default function useStash(initial?: Stash, blocked = false) {
       return next;
     });
     return () => {
-      active = false;
+      lifetime.dispose();
       remove();
     };
   }, [initial]);

@@ -1,7 +1,7 @@
+import { settingText } from '@wayrill/core/settings';
 import { mainOutbound } from '../quickSwitch';
 import { captureNodeName, nativeValue, protocolJson, setNative } from './protocols';
 import { isTunKind } from './tun';
-import { isOutboundKind } from './outbounds';
 import { icsNodeProblems } from './internetSharing';
 import { dnsCaptureProblems } from './dnsCapture';
 import { jsonArray, jsonRecord, parseJson } from './xrayJson';
@@ -30,7 +30,7 @@ import {
   validateSettings,
   portLabel,
 } from './catalog';
-import { isExecutableOutboundKind, outboundProblems } from './outbounds';
+import { isOutboundKind, isExecutableOutboundKind, outboundProblems } from './outbounds';
 import { fieldProblem } from './settingValidation';
 import { inboundEndpoints, inboundProblems, isInboundKind } from './inbounds';
 import { ruleTableProblems } from './rules';
@@ -389,7 +389,7 @@ export function parseGraph(text: string): GraphState {
   return resolveGraph(graph);
 }
 
-import { expandCompositeOutbounds, compositeDiagnostics } from './composites';
+import { expandCompositeOutbounds, graphError, compositeDiagnostics } from './composites';
 
 export function diagnoseGraph(graph: GraphState): Diagnostic[] {
   const duplicates = graph.nodes.filter((n) => n.data.kind === 'ics-tun');
@@ -404,15 +404,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
     const expansion = expandCompositeOutbounds(resolveGraph(graph));
     if (expansion.changed) return compositeDiagnostics(expansion, diagnoseGraph(expansion.graph));
   } catch (error) {
-    const problem = error as Error & { nodeId?: string; fieldKey?: string };
-    return [
-      {
-        severity: 'error',
-        message: problem.message,
-        nodeId: problem.nodeId,
-        fieldKey: problem.fieldKey,
-      },
-    ];
+    return [{ severity: 'error', ...graphError(error) }];
   }
   if (graph.xray) {
     const resolved = resolveGraph(graph);
@@ -529,7 +521,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
         message: `${node.data.label}: outbound tag ${tag} is already used.`,
       });
     if (isExecutableOutboundKind(node.data.kind)) {
-      const via = String(node.data.settings.dialerProxy ?? '');
+      const via = settingText(node.data.settings, 'dialerProxy');
       if (via) {
         const visited = new Set<string>([String(tag)]);
         let next = via;
@@ -556,7 +548,7 @@ export function diagnoseGraph(graph: GraphState): Diagnostic[] {
             });
             break;
           }
-          next = String(target.data.settings.dialerProxy ?? '');
+          next = settingText(target.data.settings, 'dialerProxy');
         }
       }
     }

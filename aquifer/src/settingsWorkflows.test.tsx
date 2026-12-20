@@ -289,7 +289,7 @@ it('retains configuration sections and graph routing when editing a global optio
 it('keeps known native fields aligned with the pinned schema', () => {
   const structures: Record<string, Record<string, string>> = names.structures;
   for (const [schema, fields] of Object.entries(settingsStructures))
-    if (structures[schema])
+    if (Object.hasOwn(structures, schema))
       for (const field of fields)
         expect(Object.hasOwn(structures[schema], field.key), `${schema}.${field.key}`).toBe(true);
 });

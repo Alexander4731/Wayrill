@@ -34,11 +34,11 @@ const group = (name: string) =>
   )!;
 const check = (groupName: string, label: string) =>
   [...group(groupName).querySelectorAll('label')]
-    .find((row) => row.textContent?.trim() === label)!
+    .find((row) => row.textContent.trim() === label)!
     .querySelector('input')!;
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find(
-    (row) => row.textContent?.includes(name) || row.getAttribute('aria-label') === name,
+    (row) => row.textContent.includes(name) || row.getAttribute('aria-label') === name,
   )!;
 const render = async () =>
   act(async () => root.render(<DiagnosticsDialog maskAddress="full" onClose={() => {}} />));
@@ -59,18 +59,19 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   vi.mocked(invoke).mockImplementation(async (_method, args) => ({
-    sources: (args as { retained?: boolean })?.retained
-      ? [
-          source(
-            'service',
-            [
-              entry('older retained event example.com:443'),
-              entry('older warning', 'attribution', 'warning'),
-            ].join('\n'),
-          ),
-          source('desktop', entry('retained desktop', 'renderer')),
-        ]
-      : recent(),
+    sources:
+      args && 'retained' in args && args.retained
+        ? [
+            source(
+              'service',
+              [
+                entry('older retained event example.com:443'),
+                entry('older warning', 'attribution', 'warning'),
+              ].join('\n'),
+            ),
+            source('desktop', entry('retained desktop', 'renderer')),
+          ]
+        : recent(),
   }));
 });
 afterEach(async () => {

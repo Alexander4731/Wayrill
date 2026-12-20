@@ -1,3 +1,4 @@
+import { mapChanged } from '@wayrill/core/collections';
 import { policyProfileId } from '../graph/profileIdentity';
 import { protectedSubscriptionEntries, stashLinkKey } from './subscriptionReferences';
 import type { HealthObservation } from './subscriptionState';
@@ -15,14 +16,16 @@ export function applySubscriptionHealth(
 ): Stash {
   const updates = new Map(observations.map((r) => [r.entryId, r.health]));
   const protectedIds = removeDead ? protectedSubscriptionEntries(stash, graph) : new Set<string>();
-  let changed = false;
-  const groups = stash.groups.map((group) => {
+  const groups = mapChanged(stash.groups, (group) => {
     if (group.id !== groupId) return group;
-    let membershipChanged = false;
-    const entries = group.entries.flatMap((entry) => {
+    const entries: typeof group.entries = [];
+    let changed = false;
+    for (const entry of group.entries) {
       const health = updates.get(entry.id);
-      if (!health || !entry.profile || policyProfileId(entry.profile) !== health.profileId)
-        return [entry];
+      if (!health || !entry.profile || policyProfileId(entry.profile) !== health.profileId) {
+        entries.push(entry);
+        continue;
+      }
       changed = true;
       if (
         removeDead &&
@@ -30,16 +33,14 @@ export function applySubscriptionHealth(
         !entry.locked &&
         !entry.manual &&
         !protectedIds.has(stashLinkKey({ groupId, entryId: entry.id }))
-      ) {
-        membershipChanged = true;
-        return [];
-      }
-      return [{ ...entry, health }];
-    });
+      )
+        continue;
+      entries.push({ ...entry, health });
+    }
     if (!changed) return group;
     const next = { ...group, entries };
-    if (!membershipChanged) reusePolicyMembership(group, next);
+    if (entries.length === group.entries.length) reusePolicyMembership(group, next);
     return next;
   });
-  return changed ? { ...stash, groups } : stash;
+  return groups === stash.groups ? stash : { ...stash, groups };
 }

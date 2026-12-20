@@ -66,15 +66,14 @@ export default function RemoteSettings({
   const [listenerDraft, setListenerDraft] = useState(apiListeners ?? []);
   const inbound = schema === 'InboundDetourConfig' && editableInbound(draft);
   const protocol = jsonRecord(draft) ? jsonText(get(draft, 'protocol') ?? '').toLowerCase() : '';
-  const tabs =
-    inbound && editableInbound(draft)
-      ? inboundTabs(draft)
-      : schema === 'OutboundDetourConfig' && ['block', 'blackhole', 'loopback'].includes(protocol)
-        ? ['Server']
-        : schema === 'OutboundDetourConfig' &&
-            ['freedom', 'direct', 'dns', 'wireguard'].includes(protocol)
-          ? ['Server', 'Advanced']
-          : (sections[schema] ?? []);
+  const tabs = inbound
+    ? inboundTabs(draft)
+    : schema === 'OutboundDetourConfig' && ['block', 'blackhole', 'loopback'].includes(protocol)
+      ? ['Server']
+      : schema === 'OutboundDetourConfig' &&
+          ['freedom', 'direct', 'dns', 'wireguard'].includes(protocol)
+        ? ['Server', 'Advanced']
+        : (sections[schema] ?? []);
   const [selectedTab, setTab] = useState(tabs[0] ?? '');
   const tab = tabs.includes(selectedTab) ? selectedTab : (tabs[0] ?? '');
   const [issues, setIssues] = useState<InboundIssue[]>([]);
@@ -327,7 +326,7 @@ export default function RemoteSettings({
                 outputs={outputs}
                 onOutputsChange={(next) => {
                   setOutputs(next);
-                  if (validated && jsonRecord(draft))
+                  if (validated)
                     setIssues([
                       ...ruleIssues(draft, destinations),
                       ...outputIssues(next, destinations),
@@ -359,7 +358,7 @@ export default function RemoteSettings({
                 fieldSets={settingsStructures}
                 onChange={updateDraft}
               />
-            ) : nodeSettingsTabs[schema] ? (
+            ) : Object.hasOwn(nodeSettingsTabs, schema) ? (
               <RemoteNodeSettings
                 schema={schema}
                 value={draft}

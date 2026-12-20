@@ -110,7 +110,7 @@ describe('Generated native DNS graph offline compatibility', () => {
       });
       writeFileSync(
         join(fixtureDir!, `${name}.log`),
-        `${result.stdout ?? ''}\n${result.stderr ?? ''}`,
+        `${result.stdout || ''}\n${result.stderr || ''}`,
       );
       expect(result.error).toBeUndefined();
       expect(result.status, `${name}: ${result.stdout}\n${result.stderr}`).toBe(0);
@@ -226,7 +226,7 @@ describe('Xray source-pinned offline compatibility', () => {
       });
       writeFileSync(
         join(fixtureDir!, `${fixture.name}.log`),
-        `${result.stdout ?? ''}\n${result.stderr ?? ''}`,
+        `${result.stdout || ''}\n${result.stderr || ''}`,
       );
       expect(result.error, `${fixture.name}: ${result.error}`).toBeUndefined();
       expect(result.status, `${fixture.name}: ${result.stdout}\n${result.stderr}`).toBe(0);

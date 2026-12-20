@@ -1,3 +1,4 @@
+import { ownValue } from '@wayrill/core/xrayJson';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { StashGroup } from '../profiles/import';
@@ -112,7 +113,7 @@ export default function SubscriptionGroups({
         {items.map((group) => {
           const summary = summaries.get(group.id)!;
           const settings = group.maintenance ?? maintenanceDefaults;
-          const status = statuses[group.id];
+          const status = ownValue(statuses, group.id);
           const running = status && ['testing', 'refreshing'].includes(status.state);
           return (
             <article key={group.id} role="listitem" className="subscription-group-row">
