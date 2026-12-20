@@ -1,8 +1,8 @@
 {
-  "version": "0.7.1",
+  "version": "0.7.3",
   "id": "wayrill-companion@eliotcougar.github.io",
-  "sha256": "5a5bc5d1d51dbe77eb3caf0c179169b6d6939f09e7df378d767ca1ce9cb1c0e2",
+  "sha256": "ab567856d48a7bb22685b4a681f3801810326b4e27ad39aed820947595af9fb1",
   "signedBy": "Mozilla Add-ons",
   "distribution": "unlisted",
-  "download": "https://addons.mozilla.org/firefox/downloads/file/5262852/5cdc8e225bf54a9eb9e3-0.7.1.xpi"
+  "download": "https://addons.mozilla.org/firefox/downloads/file/5437496/5cdc8e225bf54a9eb9e3-0.7.3.xpi"
 }
