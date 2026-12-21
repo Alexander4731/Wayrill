@@ -13,6 +13,37 @@ import { readRuleTable, tableSettings } from './rules';
 import { createPolicyExample } from './policyExample';
 import { policyReferenceSet } from './policySources';
 import { resetNodeDefaults, resolveGraph } from './defaults';
+import { editGraphNode } from './nodeEditing';
+import { editableTag } from './nodeTags';
+
+it('keeps an imported group and its observer on the same servers after a tag reset', () => {
+  const selectors = ['first', 'second'];
+  const source = {
+    outbounds: [...selectors, 'backup'].map((tag) => ({ tag, protocol: 'freedom' })),
+    routing: {
+      balancers: [{ tag: 'balance', selector: selectors }],
+      rules: [{ type: 'field', network: 'tcp', balancerTag: 'balance' }],
+    },
+    observatory: {
+      subjectSelector: selectors,
+      probeURL: 'https://example.org/',
+      probeInterval: '1m',
+    },
+  };
+  const graph = importXrayConfig(JSON.stringify(source));
+  const second = graph.nodes.find((n) => n.data.settings.tag === 'second')!;
+  const tag = editableTag(second.data, second.id)!;
+  const rename = (value: string) =>
+    editGraphNode(graph, second.id, { settings: tag.settingsFor(value) });
+  expect(() => rename('back')).toThrow('another outbound');
+  const saved = parseGraph(serializeGraph(rename(tag.automatic)));
+  const expected = ['first', tag.automatic];
+  expect(compileXrayGraph(saved).config).toMatchObject({
+    routing: { balancers: [{ selector: expected }] },
+    observatory: { subjectSelector: expected },
+  });
+  expect(compileXrayGraph(graph).config).toMatchObject(source);
+});
 
 function chainGraph() {
   const graph = importXrayConfig(JSON.stringify(nativeLiveFixture('noauth')));

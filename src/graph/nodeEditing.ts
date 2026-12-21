@@ -56,8 +56,9 @@ export function editGraphNode(
     const tag = editableTag(changed.data, id);
     if (old && tag && old.namespace === tag.namespace && old.value !== tag.value && tag.value) {
       // An imported duplicate cannot identify which of its owners a reference meant.
-      if (!occupiedTags(graph, old.namespace, id).has(old.value))
-        next = remapGraphTag(next, tag.namespace, old.value, tag.value);
+      const others = occupiedTags(graph, old.namespace, id);
+      if (!others.has(old.value))
+        next = remapGraphTag(next, tag.namespace, old.value, tag.value, others);
       next = {
         ...next,
         nodes: next.nodes.map((item) => {

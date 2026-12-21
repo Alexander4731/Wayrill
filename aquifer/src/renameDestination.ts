@@ -1,3 +1,4 @@
+import { renameSelectorPrefixes } from '@wayrill/core/prefixSelectors';
 import { jsonArray, jsonRecord } from './graph/xrayJson';
 import { get, objectAt, propertyKey } from './nativeProperties';
 
@@ -44,12 +45,12 @@ export function renameDestination(
         streams.push(objectAt(parent, 'downloadSettings'));
     }
   }
-  // Prefix selectors must keep exactly the same membership after a rename. Only an
-  // isolated exact tag can be rewritten automatically; broad prefixes need intent.
-  const before = outbounds
-    .map((item) => get(item, 'tag'))
-    .filter((tag): tag is string => typeof tag === 'string');
-  const after = before.map((tag) => (tag === oldTag ? newTag : tag));
+  const others = new Set(
+    outbounds
+      .map((item) => get(item, 'tag'))
+      .filter((tag, i): tag is string => i !== index && typeof tag === 'string'),
+  );
+  const rename = { previous: oldTag, tag: newTag, others };
   for (const [item, key] of [
     ...groups.map((item) => [item, 'selector'] as const),
     ...[objectAt(config, 'observatory'), objectAt(config, 'burstObservatory')].map(
@@ -63,26 +64,8 @@ export function renameDestination(
         : jsonArray(value)
           ? value.filter((item): item is string => typeof item === 'string')
           : [];
-    if (!prefixes.length) continue;
-    const select = (tags: string[], prefixes: string[]) =>
-      tags.filter((tag) => prefixes.some((prefix) => tag.startsWith(prefix)));
-    const expected = new Set(
-      select(before, prefixes).map((tag) => (tag === oldTag ? newTag : tag)),
-    );
-    const same = (prefixes: string[]) => {
-      const selected = select(after, prefixes);
-      return selected.length === expected.size && selected.every((tag) => expected.has(tag));
-    };
-    if (same(prefixes)) continue;
-    const updated = prefixes.map((prefix) =>
-      prefix === oldTag && before.filter((tag) => tag.startsWith(prefix)).length === 1
-        ? newTag
-        : prefix,
-    );
-    if (!same(updated))
-      throw new Error(
-        'This rename changes policy group or observatory prefix membership. Adjust those prefixes first, or keep a tag matching the existing prefixes.',
-      );
+    const updated = renameSelectorPrefixes(prefixes, rename);
+    if (updated === prefixes) continue;
     item[propertyKey(item, key)] = typeof value === 'string' ? updated[0] : updated;
   }
 }

@@ -7,6 +7,7 @@ import {
   tagOverrideProblem,
 } from '../graph/nodeTags';
 import type { GraphState, RuleNode, RuleNodeData } from '../graph/types';
+import { policyTagEdits } from '../graph/tagRemap';
 
 type Props = {
   graph: GraphState;
@@ -25,6 +26,7 @@ export default function NodeTagEditor(props: Props) {
 
 function TagInput({ graph, node, tag, onUpdate }: Props) {
   const [draft, setDraft] = useState(tag.value);
+  const [conflict, setConflict] = useState('');
   const id = useId();
   const used = useMemo(
     () => occupiedTags(graph, tag.namespace, node.id),
@@ -33,7 +35,15 @@ function TagInput({ graph, node, tag, onUpdate }: Props) {
   const automatic = availableAutomaticTag(tag.automatic, used);
   const value = draft.trim();
   const problem = value !== tag.value && tagOverrideProblem(value, automatic, used, tag.maxLength);
-  const set = (value: string) => onUpdate(node.id, { settings: tag.settingsFor(value) });
+  function set(value: string) {
+    try {
+      if (tag.namespace === 'outbound' && tag.value && !used.has(tag.value))
+        policyTagEdits(graph, { previous: tag.value, tag: value, others: used });
+      onUpdate(node.id, { settings: tag.settingsFor(value) });
+    } catch (error) {
+      setConflict(error instanceof Error ? error.message : 'Could not update this tag.');
+    }
+  }
   return (
     <div className="field">
       <label htmlFor={id}>Xray tag</label>
@@ -42,16 +52,19 @@ function TagInput({ graph, node, tag, onUpdate }: Props) {
         value={draft}
         maxLength={tag.maxLength}
         autoComplete="off"
-        aria-invalid={!!problem}
+        aria-invalid={!!(problem || conflict)}
         aria-describedby={id + '-hint'}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setConflict('');
+          setDraft(event.target.value);
+        }}
       />
       <small className="field-help" id={id + '-hint'}>
         Automatic tag · {automatic}
       </small>
-      {problem && (
+      {(problem || conflict) && (
         <small className="field-message error" role="alert">
-          {problem}
+          {problem || conflict}
         </small>
       )}
       <div className="action-row field-action-row">
@@ -68,8 +81,10 @@ function TagInput({ graph, node, tag, onUpdate }: Props) {
           className="secondary-button button--small"
           disabled={tag.value === automatic && draft === automatic}
           onClick={() => {
-            if (tag.value === automatic) setDraft(automatic);
-            else set(automatic);
+            if (tag.value === automatic) {
+              setConflict('');
+              setDraft(automatic);
+            } else set(automatic);
           }}
         >
           Reset to automatic

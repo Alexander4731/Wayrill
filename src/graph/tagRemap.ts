@@ -1,6 +1,7 @@
 import { jsonRecord, jsonArray, jsonEqual, parseXrayJson } from './xrayJson';
 import { nativeKey } from '@wayrill/core/nativeProperties';
 import { remapOutboundReferences } from '@wayrill/core/outboundReferences';
+import { renameSelectorPrefixes, type OutboundRename } from '@wayrill/core/prefixSelectors';
 import { readRuleTable, tableSettings, listEntries } from './rules';
 import { editSourcedRule } from './trafficRuleSource';
 import type { GraphState, RuleNodeData, SettingValue } from './types';
@@ -103,13 +104,36 @@ export function remapNodeTagReferences(
   }
 }
 
+/** Plan the entire edit before writing any references. The inspector uses
+ * the same check before dispatching the edit to a deferred state updater. */
+export function policyTagEdits(graph: GraphState, rename: OutboundRename) {
+  const edits = new Map<string, Partial<RuleNodeData['settings']>>();
+  for (const { id, data } of graph.nodes) {
+    const s = data.settings;
+    if (
+      (data.kind === 'policy-group' && s.selection === 'prefixes') ||
+      (data.kind === 'observatory' && s.subjects === 'prefixes')
+    ) {
+      const prefixes = listEntries(String(s.selectorPrefixes ?? ''));
+      const updated = renameSelectorPrefixes(prefixes, rename);
+      if (updated !== prefixes) edits.set(id, { selectorPrefixes: updated.join('\n') });
+    }
+  }
+  return edits;
+}
+
 export function remapGraphTag(
   graph: GraphState,
   namespace: TagNamespace,
   previous: string,
   tag: string,
+  others?: ReadonlySet<string>,
 ): GraphState {
   if (!previous || !tag || previous === tag) return graph;
+  const policies =
+    namespace === 'outbound' && others
+      ? policyTagEdits(graph, { previous, tag, others })
+      : undefined;
   const empty: TagMap = new Map();
   const pair = new Map([[previous, tag]]);
   const inbound = namespace === 'inbound' ? pair : empty;
@@ -126,6 +150,7 @@ export function remapGraphTag(
     nodes: graph.nodes.map((node) => {
       const data = structuredClone(node.data);
       remapNodeTagReferences(data, inbound, outbound, balancer);
+      Object.assign(data.settings, policies?.get(node.id));
       return jsonEqual(data, node.data) ? node : { ...node, data };
     }),
     ...(graph.xray?.outboundPool && namespace !== 'balancer'

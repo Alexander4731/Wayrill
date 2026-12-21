@@ -1,3 +1,32 @@
+export interface OutboundRename {
+  previous: string;
+  tag: string;
+  others: ReadonlySet<string>;
+}
+
+/** Preserve prefix queries. Only a selector naming one isolated outbound is
+ * safe to rewrite. Check both the renamed member and any new prefix matches. */
+export function renameSelectorPrefixes(
+  prefixes: string[],
+  { previous, tag, others }: OutboundRename,
+) {
+  const selects = (name: string) => prefixes.some((p) => name.startsWith(p));
+  if (prefixes.includes(previous) && ![...others].some((name) => name.startsWith(previous))) {
+    for (const name of others) {
+      if (name.startsWith(tag) && !selects(name))
+        throw new Error(
+          'This tag would add another outbound to a policy group or observatory. Choose a more specific tag.',
+        );
+    }
+    return prefixes.map((p) => (p === previous ? tag : p));
+  }
+  if (selects(previous) !== selects(tag))
+    throw new Error(
+      'This rename changes policy group or observatory prefix membership. Adjust those prefixes first, or keep a tag matching the existing prefixes.',
+    );
+  return prefixes;
+}
+
 // Xray matches outbound tags by prefix. Sorted exclusions let us preserve an
 // exact set without checking every selected tag against every other outbound.
 export function prefixMatches(sorted: readonly string[], prefix: string): boolean {
