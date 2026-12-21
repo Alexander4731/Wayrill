@@ -101,6 +101,7 @@ const outboundConfig = {
       streamSettings: {
         sockopt: { dialerProxy: 'relay-eu' },
         xhttpSettings: { extra: { downloadSettings: { sockopt: { dialerProxy: 'relay-eu' } } } },
+        splithttpSettings: { downloadSettings: { sockopt: { dialerProxy: 'relay-eu' } } },
       },
     },
   ],

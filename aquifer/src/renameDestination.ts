@@ -1,3 +1,4 @@
+import { remapOutboundReferences } from '@wayrill/core/outboundReferences';
 import { renameSelectorPrefixes } from '@wayrill/core/prefixSelectors';
 import { renamePolicyWeights } from '@wayrill/core/policyWeights';
 import { jsonArray, jsonRecord } from './graph/xrayJson';
@@ -33,19 +34,9 @@ export function renameDestination(
   if (group) return;
   for (const item of groups) replace(item, 'fallbackTag');
   replace(objectAt(config, 'geodata'), 'outbound');
-  const streams: Settings[] = [];
-  for (const item of [...outbounds, ...objects(get(config, 'inbounds'))]) {
-    replace(objectAt(item, 'proxySettings'), 'tag');
-    if (jsonRecord(get(item, 'streamSettings'))) streams.push(objectAt(item, 'streamSettings'));
-  }
-  for (const stream of streams) {
-    replace(objectAt(stream, 'sockopt'), 'dialerProxy');
-    const xhttp = objectAt(stream, 'xhttpSettings');
-    for (const parent of [xhttp, objectAt(xhttp, 'extra')]) {
-      if (jsonRecord(get(parent, 'downloadSettings')))
-        streams.push(objectAt(parent, 'downloadSettings'));
-    }
-  }
+  const tags = new Map([[oldTag, newTag]]);
+  for (const item of [...outbounds, ...objects(get(config, 'inbounds'))])
+    remapOutboundReferences(item, tags);
   const others = new Set(
     outbounds
       .map((item) => get(item, 'tag'))
