@@ -26,6 +26,19 @@ export function canonicalIp(address: string): string | undefined {
 }
 export const isIpLiteral = (address: string): boolean => canonicalIp(address) !== undefined;
 
+// Custom URL schemes leave Unicode names percent-encoded. Let the special URL
+// host parser decode once and apply IDNA, without promoting escapes to delimiters.
+export function canonicalHost(host: string): string | undefined {
+  if (host.includes(':'))
+    return canonicalIp(host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host);
+  if (!host || /[\s/\\?#@[\]]/.test(host)) return;
+  try {
+    return new URL(`https://${host}/`).hostname;
+  } catch {
+    return;
+  }
+}
+
 // Xray's net.IPAddress converts IPv4-mapped addresses before interpreting the
 // prefix length. Interface and FakeDNS ranges retain all 128 bits.
 export function xrayIp(value: string) {

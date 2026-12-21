@@ -1,20 +1,9 @@
-import { canonicalIp } from './addressValidation';
+import { canonicalHost } from './addressValidation';
 
-// Custom URL schemes leave Unicode names percent-encoded. Let the special URL
-// host parser decode them once and apply IDNA. Decoding before interpolation
-// could turn an escaped character into a new authority or a path.
 export function serverAddress(host: string): string {
-  if (host.includes(':')) {
-    const ip = canonicalIp(host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host);
-    if (ip) return ip;
-  } else if (host && !/[\s/\\?#@[\]]/.test(host)) {
-    try {
-      return new URL(`https://${host}/`).hostname;
-    } catch {
-      // Report the same error for invalid hostnames and malformed IP literals.
-    }
-  }
-  throw new Error('Invalid server address. Original retained.');
+  const address = canonicalHost(host);
+  if (!address) throw new Error('Invalid server address. Original retained.');
+  return address;
 }
 
 const streamKeys = [

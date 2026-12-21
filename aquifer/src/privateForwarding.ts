@@ -9,6 +9,7 @@ import {
   type PrivateRelay,
 } from '@wayrill/core/privateForwarding';
 import { outboundReferences } from '@wayrill/core/outboundReferences';
+import { canonicalHost, isIpLiteral } from '@wayrill/core/addressValidation';
 import { inboundObjects, inboundUsers, record, scalarText, settingsOf } from './users/model';
 import { generatePoolConnections } from './users/poolConnections';
 import type { NginxRoute } from './nginxRoutes';
@@ -231,6 +232,20 @@ export function addPrivateForwards(config: Record<string, unknown>, value: Priva
   inbound.settings = { ...settings, [userKey]: [...accounts, ...generated] };
 }
 
+// The service consumes ASCII DNS labels or a concrete IP. Validate after IDNA
+// conversion since a short Unicode label may exceed DNS limits on the wire.
+function relayHost(value: unknown, field: string) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  // Keep an existing ASCII spelling, including the case of REALITY server names.
+  const host = /^[a-z0-9.-]+$/i.test(text) ? text : !text.includes('%') && canonicalHost(text);
+  if (host && host !== '::' && host !== '0.0.0.0' && host.length <= 253) {
+    if (isIpLiteral(host)) return host;
+    const labels = host.replace(/\.$/, '').split('.');
+    if (labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return host;
+  }
+  throw new Error(`Enter a valid ${field} without a port or path.`);
+}
+
 export async function privateProfile(
   plan: PrivateForwarding,
   item: Publisher | Viewer,
@@ -276,11 +291,11 @@ export async function privateProfile(
   if (transport.header || transport.headers || (network === 'ws' && security !== 'tls'))
     throw new Error('This relay uses transport options that require a different VLESS inbound.');
   const relay: PrivateRelay = {
-    address: String(settings.address),
+    address: relayHost(settings.address, 'relay address'),
     port: Number(settings.port),
     security,
     network,
-    serverName: String(secure.serverName),
+    serverName: relayHost(secure.serverName, 'server name'),
   };
   if (security === 'reality') {
     relay.publicKey = String(secure.password);
@@ -295,8 +310,19 @@ export async function privateProfile(
     relay.alpn = protocols;
   }
   if (network !== 'raw') {
-    if (typeof transport.path === 'string' && transport.path) relay.path = transport.path;
-    if (typeof transport.host === 'string' && transport.host) relay.host = transport.host;
+    if (typeof transport.path === 'string' && transport.path) {
+      if (
+        !transport.path.startsWith('/') ||
+        new TextEncoder().encode(transport.path).length > 512 ||
+        /\p{Cc}/u.test(transport.path)
+      )
+        throw new Error(
+          'The relay path must start with / and fit within 512 bytes without control characters.',
+        );
+      relay.path = transport.path;
+    }
+    if (typeof transport.host === 'string' && transport.host)
+      relay.host = relayHost(transport.host, 'HTTP host');
   }
   if (network === 'xhttp' && transport.mode) {
     if (!oneOf(['auto', 'packet-up', 'stream-up', 'stream-one'], transport.mode))

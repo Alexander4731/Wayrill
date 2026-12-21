@@ -3,6 +3,7 @@ import { serverPublicKey } from '../serverKeys';
 import type { NginxRoute } from '../nginxRoutes';
 import { xrayTransport } from '../xrayIngress';
 import { isPrivateForwardingAccount } from '@wayrill/core/privateForwarding';
+import { canonicalHost } from '@wayrill/core/addressValidation';
 import {
   inboundUserProtocol,
   record,
@@ -31,18 +32,10 @@ function fields(value: unknown, keys: readonly string[]) {
 }
 
 function endpoint(host: string, port: number) {
-  const address = host.trim().replace(/^\[|\]$/g, '');
-  if (
-    !address ||
-    /[\s/?#@\\%]/.test(address) ||
-    !Number.isInteger(port) ||
-    port < 1 ||
-    port > 65535
-  )
+  const address = !host.includes('%') && canonicalHost(host.trim());
+  if (!address || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error('Enter the public hostname or IP address and port.');
-  const url = new URL(`https://${address.includes(':') ? `[${address}]` : address}`);
-  if (url.port || url.pathname !== '/') throw new Error('Enter the port separately from the host.');
-  return url.hostname.replace(/^\[|\]$/g, '');
+  return address;
 }
 
 export async function generatePoolConnections(

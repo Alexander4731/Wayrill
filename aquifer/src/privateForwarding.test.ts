@@ -7,6 +7,34 @@ import { privateProfile, type PrivateForwarding } from './privateForwarding';
 import { observedPoolAccounts } from './users/observedPoolAccounts';
 import type { SavedSession } from './remoteClient';
 
+test('exports internationalized relay names in the form the service accepts', async () => {
+  const host = { id: newId(), credential: newId(), name: 'Desktop', localPort: 5900 };
+  const plan = { inboundTag: 'relay', publishers: [host], viewers: [] };
+  const profile = (name: string) =>
+    privateProfile(
+      plan,
+      host,
+      {
+        port: 8443,
+        tag: 'relay',
+        protocol: 'vless',
+        settings: { decryption: 'none', clients: [] },
+        streamSettings: {
+          network: 'ws',
+          security: 'tls',
+          wsSettings: { path: '/socket', host: 'münchen.example' },
+        },
+      },
+      { address: '[2001:db8::1]', port: 8443, serverName: name },
+    );
+  expect((await profile('münchen.example')).relay).toMatchObject({
+    address: '2001:db8::1',
+    serverName: 'xn--mnchen-3ya.example',
+    host: 'xn--mnchen-3ya.example',
+  });
+  await expect(profile('bad.example:443')).rejects.toThrow('server name');
+});
+
 test('private forwards survive deployment readback and keep scoped credentials out of the Pool cache', async () => {
   const ordinary = newId();
   const view = remoteView(
