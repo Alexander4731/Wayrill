@@ -1,4 +1,5 @@
 import { renameSelectorPrefixes } from '@wayrill/core/prefixSelectors';
+import { renamePolicyWeights } from '@wayrill/core/policyWeights';
 import { jsonArray, jsonRecord } from './graph/xrayJson';
 import { get, objectAt, propertyKey } from './nativeProperties';
 
@@ -65,6 +66,13 @@ export function renameDestination(
           ? value.filter((item): item is string => typeof item === 'string')
           : [];
     const updated = renameSelectorPrefixes(prefixes, rename);
+    if (key === 'selector' && prefixes.some((p) => oldTag.startsWith(p))) {
+      const strategy = objectAt(item, 'strategy');
+      const settings = objectAt(strategy, 'settings');
+      const costs = get(settings, 'costs');
+      if (String(get(strategy, 'type')).toLowerCase() === 'leastload' && costs != null)
+        settings[propertyKey(settings, 'costs')] = renamePolicyWeights(costs, rename);
+    }
     if (updated === prefixes) continue;
     item[propertyKey(item, key)] = typeof value === 'string' ? updated[0] : updated;
   }

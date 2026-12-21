@@ -29,6 +29,7 @@
     "./xrayJson": "./src/xrayJson.ts",
     "./portRanges": "./src/portRanges.ts",
     "./prefixSelectors": "./src/prefixSelectors.ts",
+    "./policyWeights": "./src/policyWeights.ts",
     "./addressValidation": "./src/addressValidation.ts",
     "./text": "./src/text.ts",
     "./nativeFields": "./src/nativeFields.ts",

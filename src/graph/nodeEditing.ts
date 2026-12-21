@@ -6,7 +6,7 @@ import { updateGraphNode } from './model';
 import type { GraphState, RuleNodeData } from './types';
 import { ensureNodeTags } from './tags';
 import { editableTag, occupiedTags } from './nodeTags';
-import { remapGraphTag } from './tagRemap';
+import { policyTagEdits, remapGraphTag } from './tagRemap';
 import { forceProjectionFields } from './xrayProjection';
 
 /** Shared editing semantics for graph and library editors. */
@@ -57,8 +57,13 @@ export function editGraphNode(
     if (old && tag && old.namespace === tag.namespace && old.value !== tag.value && tag.value) {
       // An imported duplicate cannot identify which of its owners a reference meant.
       const others = occupiedTags(graph, old.namespace, id);
-      if (!others.has(old.value))
-        next = remapGraphTag(next, tag.namespace, old.value, tag.value, others);
+      if (!others.has(old.value)) {
+        const edits =
+          tag.namespace === 'outbound'
+            ? policyTagEdits(graph, { previous: old.value, tag: tag.value, others })
+            : undefined;
+        next = remapGraphTag(next, tag.namespace, old.value, tag.value, edits);
+      }
       next = {
         ...next,
         nodes: next.nodes.map((item) => {

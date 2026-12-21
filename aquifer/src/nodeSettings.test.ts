@@ -127,6 +127,35 @@ it('renames an outbound and its exact selectors, fallback, routes, resources and
   );
   expect(view.original).toEqual(outboundConfig);
 });
+it('preserves automatic Least Load costs and rejects changes to shared weight patterns', () => {
+  const rename = (match: string, regexp: boolean) => {
+    const view = remoteView(
+      JSON.stringify({
+        outbounds: ['relay2', 'relay4'].map((tag) => ({ tag, protocol: 'freedom' })),
+        routing: {
+          balancers: [
+            {
+              tag: 'group',
+              selector: ['relay'],
+              strategy: { type: 'leastLoad', settings: { costs: [{ match, regexp, value: 0 }] } },
+            },
+          ],
+        },
+      }),
+    );
+    const value = nodeSettings(view, 'native-out-0')!.value as object;
+    return replaceNodeSettings(view, 'native-out-0', { ...value, tag: 'relay3' }).original;
+  };
+  expect(rename('relay2', false)).toMatchObject({
+    routing: {
+      balancers: [
+        { strategy: { settings: { costs: [{ match: 'relay3', regexp: false, value: 2 }] } } },
+      ],
+    },
+  });
+  expect(() => rename('relay[0-9]', true)).toThrow('Least Load weight');
+});
+
 it('renames policy group references independently from outbound tags and selector prefixes', () => {
   const view = remoteView(JSON.stringify(outboundConfig));
   const next = replaceNodeSettings(view, 'native-balancer-0', {

@@ -2,6 +2,8 @@ import { jsonRecord, jsonArray, jsonEqual, parseXrayJson } from './xrayJson';
 import { nativeKey } from '@wayrill/core/nativeProperties';
 import { remapOutboundReferences } from '@wayrill/core/outboundReferences';
 import { renameSelectorPrefixes, type OutboundRename } from '@wayrill/core/prefixSelectors';
+import { renamePolicyWeights } from '@wayrill/core/policyWeights';
+import { policyCandidates } from './policySources';
 import { readRuleTable, tableSettings, listEntries } from './rules';
 import { editSourcedRule } from './trafficRuleSource';
 import type { GraphState, RuleNodeData, SettingValue } from './types';
@@ -108,7 +110,8 @@ export function remapNodeTagReferences(
  * the same check before dispatching the edit to a deferred state updater. */
 export function policyTagEdits(graph: GraphState, rename: OutboundRename) {
   const edits = new Map<string, Partial<RuleNodeData['settings']>>();
-  for (const { id, data } of graph.nodes) {
+  for (const node of graph.nodes) {
+    const { id, data } = node;
     const s = data.settings;
     if (
       (data.kind === 'policy-group' && s.selection === 'prefixes') ||
@@ -117,6 +120,17 @@ export function policyTagEdits(graph: GraphState, rename: OutboundRename) {
       const prefixes = listEntries(String(s.selectorPrefixes ?? ''));
       const updated = renameSelectorPrefixes(prefixes, rename);
       if (updated !== prefixes) edits.set(id, { selectorPrefixes: updated.join('\n') });
+    }
+    if (data.kind === 'policy-group' && s.strategy === 'leastLoad' && s.costs) {
+      const members = policyCandidates(graph, node);
+      const member = members.find(
+        (c) => c.reference.type === 'node' && c.weightTag === rename.previous,
+      );
+      if (!member) continue;
+      const others = new Set(members.filter((c) => c !== member).map((c) => c.weightTag));
+      const costs = parseXrayJson(String(s.costs));
+      const updated = renamePolicyWeights(costs, { ...rename, others });
+      if (updated !== costs) edits.set(id, { ...edits.get(id), costs: JSON.stringify(updated) });
     }
   }
   return edits;
@@ -127,13 +141,9 @@ export function remapGraphTag(
   namespace: TagNamespace,
   previous: string,
   tag: string,
-  others?: ReadonlySet<string>,
+  policies?: ReturnType<typeof policyTagEdits>,
 ): GraphState {
   if (!previous || !tag || previous === tag) return graph;
-  const policies =
-    namespace === 'outbound' && others
-      ? policyTagEdits(graph, { previous, tag, others })
-      : undefined;
   const empty: TagMap = new Map();
   const pair = new Map([[previous, tag]]);
   const inbound = namespace === 'inbound' ? pair : empty;
