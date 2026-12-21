@@ -1,4 +1,5 @@
 import { settingText } from '@wayrill/core/settings';
+import { validWeights, policyWeight } from '@wayrill/core/policyWeights';
 import { jsonText, jsonArray, parseJson } from './xrayJson';
 import { copyOutboundBundle, ProfileDialerTags } from '@wayrill/core/outboundReferences';
 import { generatedTag, generatedTagPrefixes, observedTag, ensureNodeTags } from './tags';
@@ -144,7 +145,7 @@ const groupFields: SettingDefinition[] = [
       'costs',
       'Destination weights',
       '',
-      'Array of {"match":"tag-text","regexp":false,"value":1}. First match wins; text matches a substring, regexp uses Go syntax. Zero extracts a number from the matched text.',
+      'First match wins. Use [{"match":"relay","value":2}] for a substring or add "regexp":true for a Go expression. An omitted or zero value uses the first number in the match, defaulting to 1.',
     ),
     jsonShape: 'array',
   },
@@ -343,7 +344,10 @@ export function policyProblems(data: RuleNodeData): Diagnostic[] {
         if (lines(s.baselines).some((v) => !(durationValue(v) > 0)))
           add('baselines', 'Baselines must be positive durations.');
         if (s.costs && !validWeights(parseJson(String(s.costs))))
-          add('costs', 'Use an array of match, regexp and nonnegative numeric value fields.');
+          add(
+            'costs',
+            'Each weight needs a match. Optional fields are a boolean regexp and a nonnegative numeric value.',
+          );
       }
       extras(data, 'extra', ['tag', 'selector', 'strategy', 'fallbackTag']);
       extras(data, 'strategyExtra', ['costs', 'baselines', 'expected', 'maxRTT', 'tolerance']);
@@ -473,23 +477,6 @@ export interface PolicyCompilation {
   outbounds: Record<string, unknown>[];
   observation: Record<string, unknown>;
   warnings: string[];
-}
-function validWeights(
-  value: unknown,
-): value is { match: string; regexp: boolean; value: number }[] {
-  return (
-    jsonArray(value) &&
-    value.every(
-      (w) =>
-        jsonRecord(w) &&
-        typeof w.match === 'string' &&
-        w.match.length > 0 &&
-        typeof w.regexp === 'boolean' &&
-        typeof w.value === 'number' &&
-        Number.isFinite(w.value) &&
-        w.value >= 0,
-    )
-  );
 }
 export function compilePolicies(
   graph: GraphState,
@@ -669,12 +656,7 @@ export function compilePolicies(
           `${data.label}: regular-expression weights need unambiguous outbound tags or native-prefix selection; a generated alias would change their meaning.`,
         );
       const weights = remapped.map(({ node: n, weightTag }) => {
-        const weight = costs.find((w) => weightTag.includes(w.match));
-        const value = weight
-          ? weight.value > 0
-            ? weight.value
-            : Number(weight.match.match(/\d+(\.\d+)?/)?.[0] ?? 1)
-          : 1;
+        const value = policyWeight(costs, weightTag);
         if (value === 0)
           throw new Error(
             `${data.label}: an automatic zero weight requires unambiguous outbound tags or native-prefix selection.`,

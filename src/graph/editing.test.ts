@@ -21,7 +21,16 @@ it('keeps an imported group and its observer on the same servers after a tag res
   const source = {
     outbounds: [...selectors, 'backup'].map((tag) => ({ tag, protocol: 'freedom' })),
     routing: {
-      balancers: [{ tag: 'balance', selector: selectors }],
+      balancers: [
+        {
+          tag: 'balance',
+          selector: selectors,
+          strategy: {
+            type: 'leastLoad',
+            settings: { costs: [{ match: 'second', value: 9 }, { match: 'first' }] },
+          },
+        },
+      ],
       rules: [{ type: 'field', network: 'tcp', balancerTag: 'balance' }],
     },
     observatory: {
@@ -39,7 +48,16 @@ it('keeps an imported group and its observer on the same servers after a tag res
   const saved = parseGraph(serializeGraph(rename(tag.automatic)));
   const expected = ['first', tag.automatic];
   expect(compileXrayGraph(saved).config).toMatchObject({
-    routing: { balancers: [{ selector: expected }] },
+    routing: {
+      balancers: [
+        {
+          selector: expected,
+          strategy: {
+            settings: { costs: [{ match: tag.automatic, value: 9 }, { match: 'first' }] },
+          },
+        },
+      ],
+    },
     observatory: { subjectSelector: expected },
   });
   expect(compileXrayGraph(graph).config).toMatchObject(source);
