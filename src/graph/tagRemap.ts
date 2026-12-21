@@ -3,6 +3,7 @@ import { nativeKey } from '@wayrill/core/nativeProperties';
 import { remapOutboundReferences } from '@wayrill/core/outboundReferences';
 import { renameSelectorPrefixes, type OutboundRename } from '@wayrill/core/prefixSelectors';
 import { renamePolicyWeights } from '@wayrill/core/policyWeights';
+import { settingText } from '@wayrill/core/settings';
 import { policyCandidates } from './policySources';
 import { readRuleTable, tableSettings, listEntries } from './rules';
 import { editSourcedRule } from './trafficRuleSource';
@@ -117,7 +118,7 @@ export function policyTagEdits(graph: GraphState, rename: OutboundRename) {
       (data.kind === 'policy-group' && s.selection === 'prefixes') ||
       (data.kind === 'observatory' && s.subjects === 'prefixes')
     ) {
-      const prefixes = listEntries(String(s.selectorPrefixes ?? ''));
+      const prefixes = listEntries(settingText(s, 'selectorPrefixes'));
       const updated = renameSelectorPrefixes(prefixes, rename);
       if (updated !== prefixes) edits.set(id, { selectorPrefixes: updated.join('\n') });
     }
