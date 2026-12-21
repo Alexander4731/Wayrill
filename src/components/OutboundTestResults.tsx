@@ -95,11 +95,17 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
             <span role="columnheader" aria-label="Test actions" />
           </div>
           {items.map((row) => {
-            const emptyGroup = row.kind === 'policy-group' ? { ...row, targets: [] } : row;
-            const delay = summarizeTest(latencyRows.get(row.key) ?? emptyGroup, latency.results);
-            // Latency expands a policy into its candidates; a speed test measures
-            // its current winner. Those two target sets are not interchangeable.
-            const speedRow = speedRows.get(row.key) ?? emptyGroup;
+            // Plan errors belong to one mode. Only individual targets share an
+            // identity across modes, since delay tests expand a group into members.
+            const untested: TestRow = {
+              key: row.key,
+              name: row.name,
+              kind: row.kind,
+              targets: row.kind === 'policy-group' ? [] : row.targets,
+            };
+            const delayRow = latencyRows.get(row.key) ?? untested;
+            const speedRow = speedRows.get(row.key) ?? untested;
+            const delay = summarizeTest(delayRow, latency.results);
             const download = summarizeTest(speedRow, speed.results, 'speed');
             const target = view === 'unique' ? targets.get(row.key) : undefined;
             const selection: TestSelection | undefined =
@@ -129,7 +135,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
                     className="icon-button"
                     title="Test delay / UDP"
                     aria-label={`Test delay / UDP for ${row.name}`}
-                    disabled={tests.busy || !tests.desktop || !!row.error || !selection}
+                    disabled={tests.busy || !tests.desktop || !!delayRow.error || !selection}
                     onClick={() => selection && void tests.retest(selection, 'latency')}
                   >
                     <Timer size={16} />
@@ -138,7 +144,7 @@ export default function OutboundTestResults({ tests }: { tests: OutboundTests })
                     className="icon-button"
                     title="Speed test"
                     aria-label={`Speed test ${row.name}`}
-                    disabled={tests.busy || !tests.desktop || !!row.error || !selection}
+                    disabled={tests.busy || !tests.desktop || !!speedRow.error || !selection}
                     onClick={() => selection && void tests.retest(selection, 'speed')}
                   >
                     <Gauge size={16} />

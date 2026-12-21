@@ -147,6 +147,35 @@ it('retests both measurements in-place and keeps the dialog, other results and i
   expect(latest.records.latency.results.size).toBe(2);
   expect(host.querySelector('dialog')).toBe(dialog);
 });
+it('lets a group test individual delays when the group speed route lacks an observer', async () => {
+  const draft = createPolicyExample();
+  draft.edges = draft.edges.filter((edge) => edge.sourceHandle !== 'observation');
+  respondToTests((id) => ({
+    id,
+    latencyMs: 42,
+    error: null,
+    countryError: null,
+    ip: null,
+    country: null,
+  }));
+  await act(() => root.render(<Probe g={draft} show />));
+  await act(() => latest.start(undefined, ['test-group'], 'speed'));
+  const speed = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Speed test Test policy group"]',
+  )!;
+  const delay = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Test delay / UDP for Test policy group"]',
+  )!;
+  expect(speed.disabled).toBe(true);
+  expect(delay.disabled).toBe(false);
+  expect(host.textContent).toContain('Not tested');
+  await act(() => delay.click());
+  expect(host.textContent).toContain('Avg 42 ms');
+  expect(host.textContent).toContain('Connect the policy group to its observatory');
+  expect(speed.disabled).toBe(true);
+  expect(delay.disabled).toBe(false);
+});
+
 it('cleans up a failed draft upload immediately and permits a later test', async () => {
   vi.useFakeTimers();
   await act(() => root.render(<Probe />));
