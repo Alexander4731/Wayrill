@@ -3,8 +3,9 @@
 # Wayrill
 
 **Visual traffic and DNS routing for Windows, powered by Xray-core.**
-The entire application, apart from Xray-core and third-party dependencies, was
-vibe-coded using **OpenAI Codex GPT-6.2 Sol and GPT-6.3 Astra**.
+We vibe-coded the entire application, apart from Xray-core and third-party
+dependencies, with **OpenAI Codex**, most recently using **GPT-6.2 Sol** and
+**GPT-6.3 Astra**.
 
 Build a graph that shows how traffic enters your PC, which rules it matches,
 and where it leaves. Keep local destinations on your normal connection, send
@@ -12,7 +13,8 @@ selected apps through a proxy, and give DNS its own rules. Wayrill runs the grap
 as a Windows service. The bundled **Wayrill Aquifer** uses the same editing
 approach to manage Xray on a Linux server over SSH.
 
-[**Download the Windows beta**](https://github.com/eliotcougar/Wayrill/releases) ·
+[**Download Wayrill 0.42.6 for Windows x64**](https://github.com/eliotcougar/Wayrill/releases/download/v0.42.6/Wayrill_0.42.6_x64-setup.exe) ·
+[What’s new](https://github.com/eliotcougar/Wayrill/releases/tag/v0.42.6) ·
 [Getting started](docs/guide/getting-started.md) ·
 [Documentation](docs/README.md) ·
 [Report a problem](https://github.com/eliotcougar/Wayrill/issues)
@@ -29,7 +31,7 @@ Windows 10/11 · x64 · Public beta
 - **I have a server or subscription.** [Connect one app](docs/guide/getting-started.md) and verify its route before capturing the whole PC.
 - **Someone sent me an invitation.** [Join a Pool](docs/guide/join-pool.md) and choose which local traffic it should handle.
 - **I maintain a server.** [Import a server into Aquifer](docs/guide/aquifer.md), inspect its public entry points and validate a change.
-- **I already run Wayrill.** [Back up and upgrade](docs/guide/upgrades.md). Older graphs using WinDivert need a new entry point.
+- **I already run Wayrill.** [Back up your configuration](docs/guide/upgrades.md) and open **Help → Check for updates**. Older graphs using WinDivert need a new entry point.
 
 These guides follow the source tree. See [Releases](https://github.com/eliotcougar/Wayrill/releases) for changes included in each published installer.
 
@@ -61,10 +63,9 @@ Purple Resolver links show activity on the DNS paths the core actually uses.
 Open **Tools → Wayrill Aquifer** and import saved WinSCP or PuTTY profiles.
 Reorder the server cards and refresh them together to check for pending updates
 and required restarts. Read an existing Linux Xray configuration or start one
-in the editor, then configure
-inbounds, users, routing rules, DNS and outbounds. Aquifer validates the generated
-configuration on the server before you deploy it. It backs up the previous
-configuration and can restore it if deployment fails.
+in the editor, then configure inbounds, users, routing rules, DNS and outbounds.
+Before deployment, Aquifer validates the configuration on the server and
+backs up the previous version so you can restore it if deployment fails.
 
 When Nginx sits in front of Xray, Aquifer shows the HTTP and stream routes it
 recognizes on a movable, read-only graph node. It uses the public ingress details
@@ -103,10 +104,11 @@ editor, even when only the service is running. Choose an exact-domain or
 subdomain match, edit the entry yourself, or find a GeoSite group containing it.
 Review the change in your draft, then **Apply** when ready.
 
-**Companion** ships for Firefox and Chromium. Both offer the routing popup
-and **Time Zone** controls. Install or update Firefox Companion
-through the Add-ons Manager using the bundled Mozilla-signed XPI. Chromium
-browsers load the included extension folder.
+Open **Tools → Browser Companion** to set up Firefox or Chromium. Both include
+the routing popup and **Time Zone** controls. Firefox users can install the
+bundled Mozilla-signed XPI through the Add-ons Manager. Upgrading Wayrill
+alone leaves the installed Firefox add-on unchanged. Chromium browsers load
+the included extension folder.
 
 Destination data stays on your computer. The popup matches recent routes by
 destination across this PC’s apps and tabs. [Set up Companion](docs/guide/browser-companion.md).
@@ -129,7 +131,11 @@ Traffic filters contain ordered rules: the first match wins, followed by an
 explicit **Unmatched traffic** route. Match domains, IP ranges, GeoSite/GeoIP
 groups, ports and protocols. Host TUN also supports executable names,
 paths and folders, child processes, Windows services and packaged apps.
-Chain filters when it makes a large ruleset easier to organize.
+Chain filters when it makes a large ruleset easier to organize. For example,
+one filter can send a browser to a second filter that checks destination
+subnets. With [IPIfNonMatch](docs/guide/traffic-rules.md#when-a-destination-is-a-name),
+the second filter can resolve a name and retry its IP rules while keeping
+the first filter’s decision.
 
 Each traffic filter has a live log showing the destination, matched rule, and
 chosen output. It can also show the process or ancestor that matched and the
@@ -151,9 +157,11 @@ used entries and mark an outbound as **Main** to switch it from the tray.
 **Replace** applies that route immediately, preserving its connections and leaving
 unrelated graph edits unapplied.
 
-Subscriptions have individual refresh schedules and can remove unreachable
-servers after testing. Locked entries and explicitly used profiles are protected
-from deletion during updates.
+Import [VMess links and Shadowsocks SIP008 subscriptions](docs/guide/stash.md)
+alongside your other profiles. With stable SIP008 server IDs, stars and graph
+links follow each server through name and password changes. You can schedule
+refreshes per subscription and remove unreachable servers after testing.
+Updates preserve locked entries and profiles in use.
 
 ### Choose how traffic enters
 
@@ -168,6 +176,20 @@ environment variables, WinHTTP and AppContainer loopback permissions. The
 [protocol reference](docs/reference/protocols.md) covers the other Xray inbound
 and outbound editors.
 
+### Keep selected apps on their intended routes
+
+Under **Settings → System traffic capture → App protection**, choose the
+executables or Windows packages you want to protect. Look for **TUN bypass
+protection active**. If the host TUN disappears, Windows blocks those apps
+from reaching destinations assigned to it over another interface.
+Xray can still use **Direct** when a rule calls for it. More specific routes,
+such as a route to a printer on your LAN, stay available during recovery.
+
+During planned restarts and upgrades, Wayrill temporarily blocks all
+non-loopback traffic for those apps. With only a proxy or ICS TUN, protection
+applies during those transitions only. **Stop** releases protection.
+[How app protection works](docs/guide/capture.md#loopback-permissions-and-app-protection)
+
 ### Maintain and diagnose a working setup
 
 - **Test the actual route.** Check delay, exit IP, optional UDP connectivity and
@@ -178,7 +200,9 @@ and outbound editors.
   refreshes. Browse GeoSite/GeoIP contents and update resource files from the app.
 - **Carry your configuration with you.** Back up the full setup, a graph, Stash
   or an individual filter, with optional password encryption. Import and export
-  supported Xray JSON configurations and compatible v2rayN traffic rules.
+  supported Xray JSON configurations and [v2rayN traffic rules](docs/guide/traffic-rules.md).
+  Choose the v2rayN version when importing a plain rule list so that combined
+  conditions match as the author intended.
 
 A Windows service owns routing, system changes, scheduled maintenance and
 recovery. These continue with the editor closed. Optional startup before sign-in
@@ -213,9 +237,7 @@ sharing combinations. Back up a working setup before experimenting. Keep another
 way to reach a PC you manage remotely. The current installer is unsigned.
 
 Sharing uses Windows ICS and supports destination-based rules. Selecting individual
-shared clients by IP or MAC is not available. [App protection](docs/guide/capture.md#loopback-permissions-and-app-protection)
-keeps selected apps from bypassing a failed host TUN while preserving split
-routes and Xray’s Direct outbound. See [beta limitations](docs/BETA.md) and the
+shared clients by IP or MAC is not available. See [beta limitations](docs/BETA.md) and the
 [sharing guide](docs/guide/sharing.md) before relying on those features.
 
 Wayrill ships custom Xray builds for its Windows integration and FakeDNS diagnostics.
